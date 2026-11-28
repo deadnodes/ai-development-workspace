@@ -22,7 +22,7 @@ func TestBothSkillsAdoptIdenticalRawAndRejectUnmanagedDifferences(t *testing.T) 
 	var skillPaths []string
 	for _, dir := range []string{".agents", ".claude"} {
 		for _, skill := range agentguide.Get().AllSkills() {
-			skillPaths = append(skillPaths, filepath.Join(dir, "skills", skill.Name, "SKILL.md"))
+			skillPaths = append(skillPaths, dir+"/skills/"+skill.Name+"/SKILL.md")
 		}
 	}
 	for _, path := range skillPaths {
