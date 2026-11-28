@@ -155,6 +155,17 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 		}
 		return nil
 	})
+	if err == nil && name == "get_question" {
+		if scoped, ok := s.store.(interface {
+			UpdateScoped(context.Context, domain.StateMutationScope, func(*domain.State) error) error
+		}); ok {
+			reader := workUser(ctx)
+			err = scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"execution_events"}, AppendCollections: []string{"events"}}, func(st *domain.State) error {
+				resolveQuestionContinuationRead(st, input, reader, nowUTC())
+				return nil
+			})
+		}
+	}
 	return output, err
 }
 

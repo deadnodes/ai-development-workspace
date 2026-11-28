@@ -561,7 +561,7 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				if err := requireExecutionEventUser(ctx, st, ev); err != nil {
 					return err
 				}
-				if x.SupervisorID == "" || ev.Resolution.ResolvedAt != nil || now.Before(ev.Delivery.NextAttemptAt) || !groupWakeCurrent(st, *ev) || !registrationEventEligible(st, *ev) {
+				if x.SupervisorID == "" || ev.Resolution.ResolvedAt != nil || ev.Delivery.Terminal || now.Before(ev.Delivery.NextAttemptAt) || !groupWakeCurrent(st, *ev) || !registrationEventEligible(st, *ev) {
 					return invalid("INVALID_STATE")
 				}
 				idleEvent := domain.IsGroupIdleEvent(ev.Type)
@@ -682,6 +682,7 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				}
 				if x.Outcome == "unsupported" {
 					ev.EscalationRequired = true
+					ev.Delivery.Terminal = true
 				}
 				out = *ev
 				appendExecutionEventAudit(st, *ev, "execution_event_acknowledged", x.SupervisorID, now, map[string]any{"delivery_id": x.DeliveryID, "outcome": x.Outcome, "detail": x.Detail})
@@ -720,7 +721,8 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 					return invalid("INVALID_STATE")
 				}
 				ex := executionFor(st, ev.IntegrationID)
-				if ex == nil || ex.Fence != x.Fence || ex.Reconciliation.ActionRequired && ex.Reconciliation.Generation == ev.ConditionGeneration {
+				questionContinuationCleared := ev.Cause == domain.ExecutionCauseQuestionContinuation && allContinuationQuestionsResolved(st, *ev)
+				if ex == nil || ex.Fence != x.Fence || !questionContinuationCleared && ex.Reconciliation.ActionRequired && ex.Reconciliation.Generation == ev.ConditionGeneration {
 					return invalid("INVALID_STATE")
 				}
 				t := now
