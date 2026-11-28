@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -51,7 +52,7 @@ func installPaths() []string {
 	paths := []string{".codex/config.toml", ".agents/skills/rcp-handoff/SKILL.md", "AGENTS.md", ".release-control.json", ".agents/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md", ".claude/skills/rcp-execution/SKILL.md", ".mcp.json", ".claude/settings.json", "CLAUDE.md"}
 	for _, dir := range []string{".agents", ".claude"} {
 		for _, name := range []string{agentguide.OrchestratorSkillName, agentguide.WorkerSkillName, agentguide.OwnerQuestionsSkillName} {
-			paths = append(paths, filepath.Join(dir, "skills", name, "SKILL.md"))
+			paths = append(paths, path.Join(dir, "skills", name, "SKILL.md"))
 		}
 	}
 	return paths
@@ -335,7 +336,7 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		}
 	}
 	for _, skill := range agentKit.AllSkills() {
-		for _, target := range []string{filepath.Join(".agents", "skills", skill.Name, "SKILL.md"), filepath.Join(".claude", "skills", skill.Name, "SKILL.md")} {
+		for _, target := range []string{path.Join(".agents", "skills", skill.Name, "SKILL.md"), path.Join(".claude", "skills", skill.Name, "SKILL.md")} {
 			pathIndex := -1
 			for i, path := range installPaths() {
 				if path == target {
