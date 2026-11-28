@@ -93,6 +93,7 @@ type ExecutionReconciliation struct {
 	Generation     uint64              `json:"generation"`
 }
 type ExecutionEventDelivery struct {
+	Terminal       bool       `json:"terminal,omitempty"`
 	Attempts       int        `json:"attempts"`
 	LastAttemptAt  *time.Time `json:"last_attempt_at,omitempty"`
 	NextAttemptAt  time.Time  `json:"next_attempt_at"`
@@ -120,6 +121,7 @@ type ExecutionEvent struct {
 	ProductID           string                     `json:"product_id"`
 	FeatureID           string                     `json:"feature_id,omitempty"`
 	QuestionIDs         []string                   `json:"question_ids,omitempty"`
+	ReadQuestionIDs     []string                   `json:"read_question_ids,omitempty"`
 	IntegrationID       string                     `json:"integration_id"`
 	GroupIDs            []string                   `json:"group_ids"`
 	Type                string                     `json:"type"`

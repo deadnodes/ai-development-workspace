@@ -235,6 +235,21 @@ func registrationEventEligible(st *domain.State, event domain.ExecutionEvent) bo
 
 func reconcileUserWork(st *domain.State, now time.Time) bool {
 	changed := false
+	for index := range st.ExecutionEvents {
+		event := &st.ExecutionEvents[index]
+		if event.Cause != domain.ExecutionCauseQuestionContinuation || event.Resolution.ResolvedAt != nil {
+			continue
+		}
+		child := integration(st, event.IntegrationID)
+		terminal := event.IntegrationID != "" && child == nil || child != nil && (child.Status == "closed" || child.Status == "cancelled" || child.Status == "completed")
+		if execution := executionFor(st, event.IntegrationID); child != nil && execution != nil {
+			terminal = terminal || execution.State == "completed" || execution.DesiredState == "completed" && statusReachedIntegration(child.Status, "ready") || statusReachedIntegration(child.Status, execution.DesiredState)
+		}
+		if terminal {
+			retireExecutionEvent(st, event, now, "integration no longer requires question continuation")
+			changed = true
+		}
+	}
 	for index := range st.UserOrchestrators {
 		registration := &st.UserOrchestrators[index]
 		if registration.UnregisteredAt != nil {
@@ -266,6 +281,59 @@ func reconcileUserWork(st *domain.State, now time.Time) bool {
 		}
 		if available != registration.Available {
 			registration.Available, registration.UpdatedAt, changed = available, now, true
+		}
+	}
+	return changed
+}
+
+func allContinuationQuestionsResolved(st *domain.State, event domain.ExecutionEvent) bool {
+	if len(event.QuestionIDs) == 0 {
+		return false
+	}
+	for _, questionID := range event.QuestionIDs {
+		question := questionByID(st, questionID)
+		if question == nil || question.Status != "answered" && question.Status != "withdrawn" {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveQuestionContinuationRead(st *domain.State, questionID, reader string, now time.Time) bool {
+	changed := false
+	for index := range st.ExecutionEvents {
+		event := &st.ExecutionEvents[index]
+		if event.Cause != domain.ExecutionCauseQuestionContinuation || event.Resolution.ResolvedAt != nil || !slices.Contains(event.QuestionIDs, questionID) {
+			continue
+		}
+		holder := reader != "" && event.Owner == reader
+		if !holder && reader != "" && event.RegistrationID != "" {
+			for _, registration := range st.UserOrchestrators {
+				if registration.ID == event.RegistrationID && registration.UserID == reader && registration.UnregisteredAt == nil && registrationVisible(st, registration, event.ProductID) {
+					holder = true
+					break
+				}
+			}
+		}
+		if !holder {
+			continue
+		}
+		if !slices.Contains(event.ReadQuestionIDs, questionID) {
+			event.ReadQuestionIDs = append(slices.Clone(event.ReadQuestionIDs), questionID)
+			changed = true
+		}
+		if len(event.ReadQuestionIDs) >= len(event.QuestionIDs) {
+			allRead := true
+			for _, requiredID := range event.QuestionIDs {
+				if !slices.Contains(event.ReadQuestionIDs, requiredID) {
+					allRead = false
+					break
+				}
+			}
+			if allRead {
+				retireExecutionEvent(st, event, now, "owner read linked question")
+				changed = true
+			}
 		}
 	}
 	return changed

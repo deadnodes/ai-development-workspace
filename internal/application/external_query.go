@@ -304,7 +304,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			if options.Cursor != "" && (ev.CreatedAt.Before(cursorTime) || ev.CreatedAt.Equal(cursorTime) && ev.ID <= cursorID) {
 				continue
 			}
-			if options.DueOnly && (ev.Resolution.ResolvedAt != nil || now.Before(ev.Delivery.NextAttemptAt) || !groupWakeCurrent(&authoritative, ev) || (domain.IsGroupIdleEvent(ev.Type) && !groupIdleEventCurrent(&authoritative, ev, now))) {
+			if options.DueOnly && (ev.Resolution.ResolvedAt != nil || ev.Delivery.Terminal || now.Before(ev.Delivery.NextAttemptAt) || !groupWakeCurrent(&authoritative, ev) || (domain.IsGroupIdleEvent(ev.Type) && !groupIdleEventCurrent(&authoritative, ev, now))) {
 				continue
 			}
 			ev.OrchestratorSkill = ""

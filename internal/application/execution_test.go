@@ -368,10 +368,6 @@ func TestExecutionEventAckDoesNotResolveAndUnsupportedEscalates(t *testing.T) {
 	if m.state.ExecutionEvents[0].Resolution.ResolvedAt != nil || !m.state.ExecutionEvents[0].EscalationRequired {
 		t.Fatalf("ack state: %+v", m.state.ExecutionEvents[0])
 	}
-	m.state.ExecutionEvents[0].Delivery.NextAttemptAt = time.Now().Add(-time.Second)
-	if _, err := s.Execute(context.Background(), domain.Command{Action: "claim_execution_event_delivery", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": "ev", "supervisor_id": "sup"}}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.Execute(context.Background(), domain.Command{Action: "resolve_execution_event", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": "ev", "supervisor_id": "sup", "fence": float64(0), "evidence": "cleared"}}); err == nil || !strings.Contains(err.Error(), "INVALID_STATE") {
 		t.Fatalf("resolved active condition: %v", err)
 	}
@@ -397,6 +393,108 @@ func TestExecutionEventAckDoesNotResolveAndUnsupportedEscalates(t *testing.T) {
 	}
 	if !hasAuditAction(m.state.Events, "execution_event_resolved") {
 		t.Fatal("resolution audit absent")
+	}
+}
+
+func TestUnsupportedDeliveryIsTerminalButRemainsAttention(t *testing.T) {
+	s, m := fixture(t)
+	event := domain.ExecutionEvent{ID: "no-target", ProductID: "p", IntegrationID: "i", Type: "execution_unassigned", EscalationRequired: true, Delivery: domain.ExecutionEventDelivery{NextAttemptAt: time.Now().Add(-time.Second)}}
+	m.state.ExecutionEvents = append(m.state.ExecutionEvents, event)
+	delivery := exec(t, s, domain.Command{Action: "claim_execution_event_delivery", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "sup"}}).(string)
+	exec(t, s, domain.Command{Action: "ack_execution_event", ProductID: "p", Data: map[string]any{"event_id": event.ID, "delivery_id": delivery, "supervisor_id": "sup", "outcome": "unsupported", "detail": "missing valid orchestrator target"}})
+	got := m.state.ExecutionEvents[0]
+	if !got.Delivery.Terminal || !got.EscalationRequired || got.Resolution.ResolvedAt != nil {
+		t.Fatalf("unsupported event state: %+v", got)
+	}
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "claim_execution_event_delivery", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "sup"}}); err == nil || !strings.Contains(err.Error(), "INVALID_STATE") {
+		t.Fatalf("terminal event was claimable: %v", err)
+	}
+	items, err := s.Query(context.Background(), "list_attention", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items.([]map[string]any) {
+		if item["execution_event_id"] == event.ID {
+			return
+		}
+	}
+	t.Fatal("unsupported escalation disappeared from attention")
+}
+
+func TestQuestionContinuationResolvedWhenEveryQuestionAnswered(t *testing.T) {
+	s, m := fixture(t)
+	question := domain.Memory{Meta: domain.Meta{ID: "q", ProductID: "p", FeatureID: "f"}, Kind: "question", Status: "answered", Question: &domain.QuestionDetails{}}
+	m.state.Memories = append(m.state.Memories, question)
+	m.state.IntegrationExecutions = append(m.state.IntegrationExecutions, domain.IntegrationExecution{ID: "ex", ProductID: "p", IntegrationID: "i", Fence: 4, Reconciliation: domain.ExecutionReconciliation{ActionRequired: true, Generation: 7}})
+	event := domain.ExecutionEvent{ID: "continuation", ProductID: "p", FeatureID: "f", IntegrationID: "i", Type: "execution_continuation_required", Cause: domain.ExecutionCauseQuestionContinuation, QuestionIDs: []string{"q"}, Fence: 4, ConditionGeneration: 0}
+	m.state.ExecutionEvents = append(m.state.ExecutionEvents, event)
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "resolve_execution_event", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "orch", "fence": float64(4), "evidence": "questions answered"}}); err != nil {
+		t.Fatalf("resolve answered continuation: %v", err)
+	}
+	resolved := findEventByID(&m.state, event.ID)
+	if resolved == nil || resolved.Resolution.ResolvedAt == nil || !hasAuditAction(m.state.Events, "execution_event_resolved") {
+		t.Fatalf("resolution/audit missing: %+v", resolved)
+	}
+}
+
+func TestFeatureLevelQuestionContinuationResolvesWithoutExecution(t *testing.T) {
+	s, m := fixture(t)
+	question := domain.Memory{Meta: domain.Meta{ID: "feature-q", ProductID: "p", FeatureID: "f"}, Kind: "question", Status: "answered", Question: &domain.QuestionDetails{}}
+	m.state.Memories = append(m.state.Memories, question)
+	event := domain.ExecutionEvent{ID: "feature-continuation", ProductID: "p", FeatureID: "f", Owner: "agent", Type: "work_available", Cause: domain.ExecutionCauseQuestionContinuation, QuestionIDs: []string{question.ID}}
+	m.state.ExecutionEvents = append(m.state.ExecutionEvents, event)
+	if _, err := s.Execute(userCtx("agent", "agent", "agent", "admin"), domain.Command{Action: "resolve_execution_event", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "orch", "fence": float64(0), "evidence": "questions answered"}}); err != nil {
+		t.Fatalf("resolve feature-level continuation without execution: %v", err)
+	}
+	if got := findEventByID(&m.state, event.ID); got == nil || got.Resolution.ResolvedAt == nil {
+		t.Fatalf("feature-level continuation was not resolved: %+v", got)
+	}
+}
+
+func findEventByID(st *domain.State, eventID string) *domain.ExecutionEvent {
+	for index := range st.ExecutionEvents {
+		if st.ExecutionEvents[index].ID == eventID {
+			return &st.ExecutionEvents[index]
+		}
+	}
+	return nil
+}
+
+func TestQuestionContinuationRetiredWhenIntegrationIsTerminalOrMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		child *domain.Integration
+	}{
+		{name: "ready", child: &domain.Integration{Meta: domain.Meta{ID: "i", ProductID: "p"}, Status: "ready"}},
+		{name: "cancelled", child: &domain.Integration{Meta: domain.Meta{ID: "i", ProductID: "p"}, Status: "cancelled"}},
+		{name: "completed", child: &domain.Integration{Meta: domain.Meta{ID: "i", ProductID: "p"}, Status: "ready"}},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := fixture(t)
+			if tc.child != nil {
+				for index := range m.state.Integrations {
+					if m.state.Integrations[index].ID == "i" {
+						m.state.Integrations[index] = *tc.child
+					}
+				}
+			} else {
+				m.state.Integrations = nil
+			}
+			execution := domain.IntegrationExecution{ID: "ex", ProductID: "p", IntegrationID: "i", DesiredState: "ready"}
+			if tc.name == "completed" {
+				execution.DesiredState, execution.State = "completed", "completed"
+			}
+			m.state.IntegrationExecutions = append(m.state.IntegrationExecutions, execution)
+			m.state.ExecutionEvents = append(m.state.ExecutionEvents, domain.ExecutionEvent{ID: "continuation", ProductID: "p", IntegrationID: "i", Type: "work_available", Cause: domain.ExecutionCauseQuestionContinuation})
+			if err := s.ReconcileExecutionsOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			resolved := findEventByID(&m.state, "continuation")
+			if resolved == nil || resolved.Resolution.ResolvedAt == nil || !hasAuditAction(m.state.Events, "execution_event_resolved") {
+				t.Fatalf("terminal continuation was not retired: %+v", resolved)
+			}
+		})
 	}
 }
 
