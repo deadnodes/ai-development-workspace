@@ -92,7 +92,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Installed local SQLite MCP configuration for %s. No server or token is needed.\n%s\n", o.Harness, agentguide.RoleInstructions)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Connected project to Product %s at %s.\nInstalled MCP configuration, three built-in skills, turn-end hook wiring, and agent instructions for %s.\n%s\n%s\n", binding.ProductID, binding.URL, o.Harness, agentguide.RoleInstructions, roleCalls(binding))
+	_, err = fmt.Fprintf(out, "Connected project to Product %s at %s.\nInstalled MCP configuration, all six built-in skills, turn-end hook wiring, and agent instructions for %s.\n%s\n%s\n", binding.ProductID, binding.URL, o.Harness, agentguide.RoleInstructions, roleCalls(binding))
 	if err == nil && (o.Harness == "codex" || o.Harness == "both") {
 		_, err = fmt.Fprintf(out, "Codex turn-end hook line: %s\n", codexNotifyLine(o))
 	}

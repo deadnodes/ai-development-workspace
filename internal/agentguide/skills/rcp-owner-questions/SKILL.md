@@ -5,7 +5,7 @@ description: Ask the owner through RCP's durable question queue and resume from 
 
 # RCP owner questions
 
-Ask the owner only through RCP. Call `ask_question` with both `feature_id` and `integration_id`, and `blocking: true`. Write a self-contained question: what decision/action is needed, why, options with consequences, recommendation, and `context_refs` to RCP records.
+Ask the owner only through RCP. The holder of the Integration claim (normally the orchestrator) should call `ask_question` with both `feature_id` and `integration_id`, and `blocking: true`. A worker may make the call only if the server accepts it; shared-principal workers may be accepted, while a separate principal can be rejected with `ACTIVE_EXECUTION`. If rejected, do not retry: send the complete question text and context through `record_progress` for the orchestrator to ask. If `record_progress` is also rejected, relay the question and rejection details to the orchestrator through your available orchestration channel. Write a self-contained question: what decision/action is needed, why, options with consequences, recommendation, and `context_refs` to RCP records.
 
 For an owner action, use `kind: owner_action` with either a ready-to-run `script` or `url` plus `look_for`, and include `why`, `blocks` and `verify`. Record the question ID in `record_progress`.
 
