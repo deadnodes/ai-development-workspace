@@ -19,7 +19,13 @@ import (
 )
 
 func TestBothSkillsAdoptIdenticalRawAndRejectUnmanagedDifferences(t *testing.T) {
-	for _, path := range []string{".agents/skills/rcp-handoff/SKILL.md", ".agents/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md", ".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-execution/SKILL.md"} {
+	var skillPaths []string
+	for _, dir := range []string{".agents", ".claude"} {
+		for _, skill := range agentguide.Get().AllSkills() {
+			skillPaths = append(skillPaths, filepath.Join(dir, "skills", skill.Name, "SKILL.md"))
+		}
+	}
+	for _, path := range skillPaths {
 		for _, identical := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/identical=%t", path, identical), func(t *testing.T) {
 				server := kitServer(t, 1, "")
@@ -101,6 +107,11 @@ func TestProjectHarnessConfigsAndGlobalHookAreInstalled(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(workspace, dir, "rcp-execution/SKILL.md")); err != nil {
 			t.Fatal("execution skill missing", dir, err)
 		}
+		for _, name := range []string{"rcp-orchestrator", "rcp-worker", "rcp-owner-questions"} {
+			if _, err := os.Stat(filepath.Join(workspace, dir, name, "SKILL.md")); err != nil {
+				t.Fatal("role skill missing", dir, name, err)
+			}
+		}
 	}
 	configPath := filepath.Join(home, ".config/release-control/turn-end-p0.json")
 	config, err := os.ReadFile(configPath)
@@ -174,7 +185,7 @@ func TestBothSkillIdentitiesAndChecksumsValidatedBeforeWrites(t *testing.T) {
 }
 
 func TestAllProjectPathsRollbackAtEveryReplacement(t *testing.T) {
-	for failure := 8; failure <= 14; failure++ {
+	for failure := 8; failure <= len(installPaths())+1; failure++ {
 		t.Run(fmt.Sprint(failure), func(t *testing.T) {
 			directory := t.TempDir()
 			root, err := os.OpenRoot(directory)
@@ -272,7 +283,7 @@ func TestSkillTargetSymlinkRefusesAllWrites(t *testing.T) {
 }
 
 func TestFreshProjectInstallRollsBackAllDirectories(t *testing.T) {
-	for failure := 8; failure <= 14; failure++ {
+	for failure := 8; failure <= len(installPaths())+1; failure++ {
 		t.Run(fmt.Sprint(failure), func(t *testing.T) {
 			directory := t.TempDir()
 			root, err := os.OpenRoot(directory)

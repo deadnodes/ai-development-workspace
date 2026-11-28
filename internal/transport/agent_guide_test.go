@@ -76,7 +76,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 	if len(resource.Contents) != 1 || resource.Contents[0].Text != kit.Skill.Content {
 		t.Fatal("MCP resource differs")
 	}
-	for _, skill := range []agentguide.Skill{kit.Skill, kit.DeliverySkill} {
+	for _, skill := range kit.AllSkills() {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_agent_skill", Arguments: map[string]any{"name": skill.Name}})
 		if err != nil || result.IsError {
 			t.Fatalf("skill fetch failed %s: %v", skill.Name, err)
@@ -98,8 +98,10 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 	}
 	found := map[string]bool{}
 	for _, r := range resources.Resources {
-		if r.URI == agentguide.SkillURI || r.URI == agentguide.DeliverySkillURI {
-			skill, _ := agentguide.Lookup(r.Name)
+		if skill, ok := agentguide.Lookup(r.Name); ok {
+			if r.URI != "rcp://skills/"+skill.Name+"/SKILL.md" {
+				t.Fatal("built-in URI differs")
+			}
 			if r.Meta["sha256"] != skill.SHA256 || r.Size != int64(len(skill.Content)) {
 				t.Fatal("resource checksum/size differs")
 			}
@@ -109,7 +111,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 			found[r.URI] = true
 		}
 	}
-	if len(found) != 2 {
+	if len(found) != 6 {
 		t.Fatal("fixed resources missing")
 	}
 	for _, name := range []string{"", "rcp-delivery/SKILL.md", "RCP-DELIVERY", "other"} {
@@ -124,7 +126,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 	for _, command := range []map[string]any{
 		{"action": "create_product", "id": "p", "data": map[string]any{"name": "Product"}},
 		{"action": "upsert_agent_skill", "product_id": "p", "data": map[string]any{"name": "team-orchestrator", "description": "Coordinate workers", "body": "Read check.sh", "files": map[string]string{"check.sh": "echo ready"}}},
-		{"action": "set_product_agent_roles", "product_id": "p", "data": map[string]any{"orchestrator_skill": "team-orchestrator", "worker_skill": "rcp-execution"}},
+		{"action": "set_product_agent_roles", "product_id": "p", "data": map[string]any{"orchestrator_skill": "rcp-orchestrator", "worker_skill": "rcp-worker"}},
 		{"action": "create_feature", "id": "f", "product_id": "p", "data": map[string]any{"title": "Feature", "problem": "Context is lost", "goal": "Handoff"}},
 		{"action": "create_integration", "id": "i", "feature_id": "f", "data": map[string]any{"title": "Work", "objective": "Continue"}},
 		{"action": "handoff", "feature_id": "f", "integration_id": "i", "data": map[string]any{"completed": []string{"Implemented API"}, "current": "Tests pending", "remaining": []string{"Acceptance check"}, "next": []string{"Run acceptance"}, "body": "Suggested skills: rcp-handoff; References: docs/CONTRACT.md"}},
@@ -147,7 +149,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 		}},
 		{"get_agent_kit", map[string]any{"product_id": "p"}, func(raw []byte) bool {
 			var scoped agentguide.Kit
-			return json.Unmarshal(raw, &scoped) == nil && scoped.AgentRoles != nil && scoped.AgentRoles.OrchestratorSkill == "team-orchestrator" && len(scoped.Skills) == 4 && scoped.Skills[3].Description == "Coordinate workers"
+			return json.Unmarshal(raw, &scoped) == nil && scoped.AgentRoles != nil && scoped.AgentRoles.OrchestratorSkill == "rcp-orchestrator" && scoped.AgentRoles.WorkerSkill == "rcp-worker" && len(scoped.Skills) == 7
 		}},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: query.name, Arguments: query.args})
@@ -157,6 +159,18 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil || !query.check(raw) {
 			t.Fatalf("%s returned unexpected content: %v %s", query.name, err, raw)
+		}
+	}
+	for _, name := range []string{agentguide.OrchestratorSkillName, agentguide.WorkerSkillName, agentguide.OwnerQuestionsSkillName} {
+		for _, args := range []map[string]any{{"name": name}, {"name": name, "product_id": "p"}} {
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_agent_skill", Arguments: args})
+			if err != nil || result.IsError {
+				t.Fatalf("built-in skill %s failed for scope %+v: %v", name, args, err)
+			}
+			encoded, _ := json.Marshal(result.StructuredContent)
+			if !strings.Contains(string(encoded), "name: "+name) {
+				t.Fatalf("built-in skill %s body missing: %s", name, encoded)
+			}
 		}
 	}
 	resumed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "resume", Arguments: map[string]any{"feature_id": "f"}})

@@ -32,7 +32,7 @@ Run once in the project that agents will edit:
   --harness both
 ```
 
-The `connect` command does not start a server or open a database. The server must already be running. Without `--product-id`, automatic selection uses only the existing bounded MCP `get_state {"limit":2}` query. It requires exactly one valid Product, Product scope with no foreign parents, a present `has_more:false` and consistent count/cursor metadata. Unavailable, ambiguous or malformed discovery requires an explicit Product ID; there is no `/api/state` fallback. The installer checks `/api/agent-kit`, validates the three built-in skill names, frontmatter and content checksums, then checks the selected Product's scoped context identity before any file writes. Explicit Product selection skips listing and retains the 2-MiB scoped context response limit. Duplicate JSON fields and invalid encoding in discovery or context are refused before installation.
+The `connect` command does not start a server or open a database. The server must already be running. Without `--product-id`, automatic selection uses only the existing bounded MCP `get_state {"limit":2}` query. It requires exactly one valid Product, Product scope with no foreign parents, a present `has_more:false` and consistent count/cursor metadata. Unavailable, ambiguous or malformed discovery requires an explicit Product ID; there is no `/api/state` fallback. The installer checks `/api/agent-kit`, validates all six built-in skill names, frontmatter and content checksums, then checks the selected Product's scoped context identity before any file writes. Explicit Product selection skips listing and retains the 2-MiB scoped context response limit. Duplicate JSON fields and invalid encoding in discovery or context are refused before installation.
 
 ## Sign in an independent agent
 
@@ -102,8 +102,14 @@ when present and otherwise connects to a local server without a credential.
 | `.agents/skills/rcp-delivery/SKILL.md` | Distinct Feature-delivery skill preserving repository adoption and existing execution policy. |
 | `.claude/skills/rcp-handoff/SKILL.md` | The same canonical handoff skill for the project skill directory. |
 | `.claude/skills/rcp-delivery/SKILL.md` | The same canonical delivery skill for the project skill directory. |
-| `.agents/skills/rcp-execution/SKILL.md` | Execution lifecycle and orchestration guidance. |
+| `.agents/skills/rcp-execution/SKILL.md` | Fenced execution protocol. |
 | `.claude/skills/rcp-execution/SKILL.md` | The same canonical execution skill for Claude Code. |
+| `.agents/skills/rcp-orchestrator/SKILL.md` | RCP execution-group, supervisor and worker coordination mechanics. |
+| `.claude/skills/rcp-orchestrator/SKILL.md` | The same canonical orchestrator mechanics for Claude Code. |
+| `.agents/skills/rcp-worker/SKILL.md` | RCP Integration progress and handoff mechanics for assigned workers. |
+| `.claude/skills/rcp-worker/SKILL.md` | The same canonical worker mechanics for Claude Code. |
+| `.agents/skills/rcp-owner-questions/SKILL.md` | RCP owner question queue protocol. |
+| `.claude/skills/rcp-owner-questions/SKILL.md` | The same canonical owner question protocol for Claude Code. |
 | `.mcp.json` | Project-scoped Claude Code stdio MCP server entry. |
 | `.claude/settings.json` | Merged Claude Code `Stop` hook configuration. |
 | `AGENTS.md` | Managed block binding this project to the Product and instructing agents to resume, record progress, and hand off. |

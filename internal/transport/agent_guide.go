@@ -84,7 +84,8 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 	}) (*mcp.CallToolResult, any, error) {
 		return nil, agentguide.ToolGuide(in.Name), nil
 	})
-	for _, resource := range []struct{ name, uri string }{{agentguide.SkillName, agentguide.SkillURI}, {agentguide.DeliverySkillName, agentguide.DeliverySkillURI}, {agentguide.ExecutionSkillName, agentguide.ExecutionSkillURI}} {
+	for _, skill := range agentguide.Get().AllSkills() {
+		resource := struct{ name, uri string }{skill.Name, "rcp://skills/" + skill.Name + "/SKILL.md"}
 		skill, _ := agentguide.Lookup(resource.name)
 		meta := mcp.Meta{"sha256": skill.SHA256}
 		server.AddResource(&mcp.Resource{URI: resource.uri, Name: resource.name, Description: "Canonical workflow skill; guidance grants no external authority", MIMEType: "text/markdown", Size: int64(len(skill.Content)), Meta: meta}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
