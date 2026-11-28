@@ -309,15 +309,7 @@ func resolveQuestionContinuationRead(st *domain.State, questionID, reader string
 		holder := reader != "" && event.Owner == reader
 		if !holder && reader != "" && event.RegistrationID != "" {
 			for _, registration := range st.UserOrchestrators {
-				if registration.ID == event.RegistrationID && registration.UserID == reader && registration.UnregisteredAt == nil {
-					holder = true
-					break
-				}
-			}
-		}
-		if !holder && reader != "" && event.WakeTarget.Source == "group_orchestrator" {
-			for _, group := range st.ExecutionGroups {
-				if group.ID == event.WakeTarget.GroupID && group.ProductID == event.ProductID && (group.Owner == reader || group.OrchestratorID == reader) {
+				if registration.ID == event.RegistrationID && registration.UserID == reader && registration.UnregisteredAt == nil && registrationVisible(st, registration, event.ProductID) {
 					holder = true
 					break
 				}
@@ -326,8 +318,23 @@ func resolveQuestionContinuationRead(st *domain.State, questionID, reader string
 		if !holder {
 			continue
 		}
-		retireExecutionEvent(st, event, now, "owner read linked question")
-		changed = true
+		if !slices.Contains(event.ReadQuestionIDs, questionID) {
+			event.ReadQuestionIDs = append(slices.Clone(event.ReadQuestionIDs), questionID)
+			changed = true
+		}
+		if len(event.ReadQuestionIDs) >= len(event.QuestionIDs) {
+			allRead := true
+			for _, requiredID := range event.QuestionIDs {
+				if !slices.Contains(event.ReadQuestionIDs, requiredID) {
+					allRead = false
+					break
+				}
+			}
+			if allRead {
+				retireExecutionEvent(st, event, now, "owner read linked question")
+				changed = true
+			}
+		}
 	}
 	return changed
 }

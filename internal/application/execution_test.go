@@ -437,6 +437,20 @@ func TestQuestionContinuationResolvedWhenEveryQuestionAnswered(t *testing.T) {
 	}
 }
 
+func TestFeatureLevelQuestionContinuationResolvesWithoutExecution(t *testing.T) {
+	s, m := fixture(t)
+	question := domain.Memory{Meta: domain.Meta{ID: "feature-q", ProductID: "p", FeatureID: "f"}, Kind: "question", Status: "answered", Question: &domain.QuestionDetails{}}
+	m.state.Memories = append(m.state.Memories, question)
+	event := domain.ExecutionEvent{ID: "feature-continuation", ProductID: "p", FeatureID: "f", Owner: "agent", Type: "work_available", Cause: domain.ExecutionCauseQuestionContinuation, QuestionIDs: []string{question.ID}}
+	m.state.ExecutionEvents = append(m.state.ExecutionEvents, event)
+	if _, err := s.Execute(userCtx("agent", "agent", "agent", "admin"), domain.Command{Action: "resolve_execution_event", Actor: "agent", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "orch", "fence": float64(0), "evidence": "questions answered"}}); err != nil {
+		t.Fatalf("resolve feature-level continuation without execution: %v", err)
+	}
+	if got := findEventByID(&m.state, event.ID); got == nil || got.Resolution.ResolvedAt == nil {
+		t.Fatalf("feature-level continuation was not resolved: %+v", got)
+	}
+}
+
 func findEventByID(st *domain.State, eventID string) *domain.ExecutionEvent {
 	for index := range st.ExecutionEvents {
 		if st.ExecutionEvents[index].ID == eventID {

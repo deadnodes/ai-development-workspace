@@ -145,9 +145,11 @@ func TestReadingLinkedQuestionResolvesContinuation(t *testing.T) {
 	work := ownerWorkReviewFixture(t)
 	work.register(work.owner, "orchestrator")
 	question := work.run(work.owner, "ask_question", "p", "f", "i", "", reviewQuestion(false)).(domain.Memory)
+	secondQuestion := work.run(work.owner, "ask_question", "p", "f", "i", "", reviewQuestion(false)).(domain.Memory)
+	thirdQuestion := work.run(work.owner, "ask_question", "p", "f", "i", "", reviewQuestion(false)).(domain.Memory)
 	work.store.state.IntegrationExecutions = append(work.store.state.IntegrationExecutions, domain.IntegrationExecution{ID: "ex", ProductID: "p", IntegrationID: "i", Fence: 3})
 	registrationID := work.store.state.UserOrchestrators[0].ID
-	work.store.state.ExecutionEvents = append(work.store.state.ExecutionEvents, domain.ExecutionEvent{ID: "wake", ProductID: "p", FeatureID: "f", IntegrationID: "i", Owner: "alice", RegistrationID: registrationID, WakeTarget: domain.ExecutionWakeTarget{Source: "user_orchestrator"}, Fence: 3, Type: "work_available", Cause: domain.ExecutionCauseQuestionContinuation, QuestionIDs: []string{question.ID}})
+	work.store.state.ExecutionEvents = append(work.store.state.ExecutionEvents, domain.ExecutionEvent{ID: "wake", ProductID: "p", FeatureID: "f", IntegrationID: "i", Owner: "alice", RegistrationID: registrationID, WakeTarget: domain.ExecutionWakeTarget{Source: "user_orchestrator"}, Fence: 3, Type: "work_available", Cause: domain.ExecutionCauseQuestionContinuation, QuestionIDs: []string{question.ID, secondQuestion.ID}})
 	if _, err := work.service.Query(work.bob, "get_question", question.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +157,22 @@ func TestReadingLinkedQuestionResolvesContinuation(t *testing.T) {
 		t.Fatal("unrelated reader resolved continuation")
 	}
 	if _, err := work.service.Query(work.owner, "get_question", question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEventByID(&work.store.state, "wake"); got.Resolution.ResolvedAt != nil || len(got.ReadQuestionIDs) != 1 || got.ReadQuestionIDs[0] != question.ID {
+		t.Fatalf("continuation should stay open until every question is read: %+v", got)
+	}
+	mergeWakeQuestions(&work.store.state, findEventByID(&work.store.state, "wake"), []string{thirdQuestion.ID}, time.Now())
+	if got := findEventByID(&work.store.state, "wake"); got.Resolution.ResolvedAt != nil || len(got.QuestionIDs) != 3 || len(got.ReadQuestionIDs) != 1 {
+		t.Fatalf("newly merged question must remain unread: %+v", got)
+	}
+	if _, err := work.service.Query(work.owner, "get_question", secondQuestion.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := findEventByID(&work.store.state, "wake"); got.Resolution.ResolvedAt != nil {
+		t.Fatalf("continuation resolved before merged question was read: %+v", got)
+	}
+	if _, err := work.service.Query(work.owner, "get_question", thirdQuestion.ID); err != nil {
 		t.Fatal(err)
 	}
 	got := findEventByID(&work.store.state, "wake")
@@ -167,8 +185,8 @@ func TestReadingLinkedQuestionResolvesContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	groupWake := findEventByID(&work.store.state, "group-wake")
-	if groupWake == nil || groupWake.Resolution.ResolvedAt == nil {
-		t.Fatalf("group orchestrator did not resolve continuation: %+v", groupWake)
+	if groupWake == nil || groupWake.Resolution.ResolvedAt != nil || len(groupWake.ReadQuestionIDs) != 0 {
+		t.Fatalf("reader other than event owner resolved continuation: %+v", groupWake)
 	}
 }
 

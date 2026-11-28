@@ -722,7 +722,7 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				}
 				ex := executionFor(st, ev.IntegrationID)
 				questionContinuationCleared := ev.Cause == domain.ExecutionCauseQuestionContinuation && allContinuationQuestionsResolved(st, *ev)
-				if ex == nil || ex.Fence != x.Fence || !questionContinuationCleared && ex.Reconciliation.ActionRequired && ex.Reconciliation.Generation == ev.ConditionGeneration {
+				if (!questionContinuationCleared && ex == nil) || (ex != nil && ex.Fence != x.Fence) || (!questionContinuationCleared && ex != nil && ex.Reconciliation.ActionRequired && ex.Reconciliation.Generation == ev.ConditionGeneration) {
 					return invalid("INVALID_STATE")
 				}
 				t := now
