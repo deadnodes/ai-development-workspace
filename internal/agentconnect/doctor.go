@@ -172,16 +172,23 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if rootErr == nil {
 		for _, h := range []string{"codex", "claude"} {
-			paths := []string{".agents/skills/rcp-handoff/SKILL.md", ".agents/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md"}
+			paths := make([]string, 0, len(agentguide.Get().AllSkills()))
+			dir := ".agents"
 			if h == "claude" {
-				paths = []string{".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-execution/SKILL.md"}
+				dir = ".claude"
+			}
+			for _, skill := range agentguide.Get().AllSkills() {
+				paths = append(paths, filepath.Join(dir, "skills", skill.Name, "SKILL.md"))
 			}
 			var e error
 			kit := agentguide.Get()
 			if serverKit != nil { // connect installs the server's kit; compare against the same source.
 				kit = *serverKit
 			}
-			expected := map[string]string{kit.Skill.Name: kit.Skill.Content, kit.DeliverySkill.Name: kit.DeliverySkill.Content, kit.ExecutionSkill.Name: kit.ExecutionSkill.Content}
+			expected := map[string]string{}
+			for _, skill := range kit.AllSkills() {
+				expected[skill.Name] = skill.Content
+			}
 			for _, p := range paths {
 				b, er := os.ReadFile(filepath.Join(root, p))
 				if er != nil {

@@ -22,5 +22,29 @@
     "path": "internal/agentguide/skills/rcp-execution/SKILL.md",
     "sha256": "937d201d2adf45b7cf82bea0243eb9123c0eeca19b5f24b47005ed2f0c220f12",
     "local_amendments": "New execution protocol maintained in this repository."
+  },
+  {
+    "name": "rcp-orchestrator",
+    "repository": "https://github.com/deadnodes/ai-tools",
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-orchestrator/SKILL.md",
+    "sha256": "d7ffe239d52467ad8dc2167c60d77b145184db8ee238855373f84f7f87a6a0db",
+    "local_amendments": "RCP role interaction guidance maintained in this repository."
+  },
+  {
+    "name": "rcp-worker",
+    "repository": "https://github.com/deadnodes/ai-tools",
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-worker/SKILL.md",
+    "sha256": "3aee5ac30dee89344f8c30c699d09befa8eb6785e9ed88eb8310cc1a00f1785f",
+    "local_amendments": "RCP role interaction guidance maintained in this repository."
+  },
+  {
+    "name": "rcp-owner-questions",
+    "repository": "https://github.com/deadnodes/ai-tools",
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-owner-questions/SKILL.md",
+    "sha256": "b4c8860d017911053222f8b0c2538868c0dcf139ebc920f6207ea5accdd8ee61",
+    "local_amendments": "RCP role interaction guidance maintained in this repository."
   }
 ]

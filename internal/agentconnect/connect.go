@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -48,7 +49,13 @@ type Binding struct {
 type kit = agentguide.Kit
 
 func installPaths() []string {
-	return []string{".codex/config.toml", ".agents/skills/rcp-handoff/SKILL.md", "AGENTS.md", ".release-control.json", ".agents/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md", ".claude/skills/rcp-execution/SKILL.md", ".mcp.json", ".claude/settings.json", "CLAUDE.md"}
+	paths := []string{".codex/config.toml", ".agents/skills/rcp-handoff/SKILL.md", "AGENTS.md", ".release-control.json", ".agents/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md", ".claude/skills/rcp-execution/SKILL.md", ".mcp.json", ".claude/settings.json", "CLAUDE.md"}
+	for _, dir := range []string{".agents", ".claude"} {
+		for _, name := range []string{agentguide.OrchestratorSkillName, agentguide.WorkerSkillName, agentguide.OwnerQuestionsSkillName} {
+			paths = append(paths, path.Join(dir, "skills", name, "SKILL.md"))
+		}
+	}
+	return paths
 }
 
 func Run(ctx context.Context, args []string, out io.Writer) error {
@@ -86,7 +93,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "Installed local SQLite MCP configuration for %s. No server or token is needed.\n%s\n", o.Harness, agentguide.RoleInstructions)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Connected project to Product %s at %s.\nInstalled MCP configuration, three built-in skills, turn-end hook wiring, and agent instructions for %s.\n%s\n%s\n", binding.ProductID, binding.URL, o.Harness, agentguide.RoleInstructions, roleCalls(binding))
+	_, err = fmt.Fprintf(out, "Connected project to Product %s at %s.\nInstalled MCP configuration, all six built-in skills, turn-end hook wiring, and agent instructions for %s.\n%s\n%s\n", binding.ProductID, binding.URL, o.Harness, agentguide.RoleInstructions, roleCalls(binding))
 	if err == nil && (o.Harness == "codex" || o.Harness == "both") {
 		_, err = fmt.Fprintf(out, "Codex turn-end hook line: %s\n", codexNotifyLine(o))
 	}
@@ -216,29 +223,29 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return binding, errors.New("invalid agent kit JSON")
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(kitJSON, &fields) != nil || !exactFields(fields, "skill", "delivery_skill", "execution_skill", "instructions", "skills") {
+	if json.Unmarshal(kitJSON, &fields) != nil || !exactFields(fields, "skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "instructions", "skills") {
 		return binding, errors.New("invalid agent kit fields")
 	}
-	for _, role := range []string{"skill", "delivery_skill", "execution_skill"} {
+	for _, role := range []string{"skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill"} {
 		var identity map[string]json.RawMessage
 		if json.Unmarshal(fields[role], &identity) != nil || !exactFields(identity, "name", "content", "sha256") {
 			return binding, errors.New("invalid agent skill fields")
 		}
 	}
-	for _, expected := range []struct {
-		skill agentguide.Skill
-		name  string
-	}{{agentKit.Skill, agentguide.SkillName}, {agentKit.DeliverySkill, agentguide.DeliverySkillName}, {agentKit.ExecutionSkill, agentguide.ExecutionSkillName}} {
-		digest := sha256.Sum256([]byte(expected.skill.Content))
-		if expected.skill.Name != expected.name || expected.skill.Content == "" || expected.skill.SHA256 != hex.EncodeToString(digest[:]) {
+	for index, skill := range agentKit.AllSkills() {
+		if skill.Name != agentguide.Get().AllSkills()[index].Name {
+			return binding, errors.New("agent kit skill identity is invalid")
+		}
+		digest := sha256.Sum256([]byte(skill.Content))
+		if skill.Name == "" || skill.Content == "" || skill.SHA256 != hex.EncodeToString(digest[:]) {
 			return binding, errors.New("agent kit identity or checksum is invalid")
 		}
-		front, ok := strings.CutPrefix(skillLF(expected.skill.Content), "---\n")
+		front, ok := strings.CutPrefix(skillLF(skill.Content), "---\n")
 		front, _, closed := strings.Cut(front, "\n---\n")
 		var identity struct {
 			Name string `yaml:"name"`
 		}
-		if !ok || !closed || yaml.Unmarshal([]byte(front), &identity) != nil || identity.Name != expected.name {
+		if !ok || !closed || yaml.Unmarshal([]byte(front), &identity) != nil || identity.Name != skill.Name {
 			return binding, errors.New("agent skill frontmatter identity is invalid")
 		}
 	}
@@ -328,18 +335,27 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 			}
 		}
 	}
-	for _, target := range []struct {
-		index int
-		skill agentguide.Skill
-	}{{1, agentKit.Skill}, {4, agentKit.DeliverySkill}, {5, agentKit.Skill}, {6, agentKit.DeliverySkill}, {7, agentKit.ExecutionSkill}, {8, agentKit.ExecutionSkill}} {
-		plan := &plans[target.index]
-		existing := skillLF(string(plan.before))
-		if plan.exists && !strings.HasSuffix(existing, skillMarker) && existing != skillLF(target.skill.Content) {
-			return Binding{}, fmt.Errorf("unmanaged %s skill exists; no files changed", target.skill.Name)
-		}
-		plan.after = installedSkill(target.skill.Content)
-		if plan.exists && existing == string(plan.after) {
-			plan.after = plan.before
+	for _, skill := range agentKit.AllSkills() {
+		for _, target := range []string{path.Join(".agents", "skills", skill.Name, "SKILL.md"), path.Join(".claude", "skills", skill.Name, "SKILL.md")} {
+			pathIndex := -1
+			for i, path := range installPaths() {
+				if path == target {
+					pathIndex = i
+					break
+				}
+			}
+			if pathIndex < 0 {
+				return Binding{}, errors.New("agent skill install path missing")
+			}
+			plan := &plans[pathIndex]
+			existing := skillLF(string(plan.before))
+			if plan.exists && !strings.HasSuffix(existing, skillMarker) && existing != skillLF(skill.Content) {
+				return Binding{}, fmt.Errorf("unmanaged %s skill exists; no files changed", skill.Name)
+			}
+			plan.after = installedSkill(skill.Content)
+			if plan.exists && existing == string(plan.after) {
+				plan.after = plan.before
+			}
 		}
 	}
 	// Claude Code reads project MCP servers from .mcp.json. Decode and merge the

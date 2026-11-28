@@ -135,8 +135,8 @@ identities and do not grant permissions. Historical attribution remains unchange
 
 ## Workspace agent kit
 
-`GET /api/agent-kit` and MCP `get_agent_kit` ship `rcp-handoff`, `rcp-delivery`
-and `rcp-execution` with exact Markdown content and SHA-256 digests. Each built-in
+`GET /api/agent-kit` and MCP `get_agent_kit` ship `rcp-handoff`, `rcp-delivery`,
+`rcp-execution`, `rcp-orchestrator`, `rcp-worker` and `rcp-owner-questions` with exact Markdown content and SHA-256 digests. Each built-in
 has a fixed `rcp://skills/<name>/SKILL.md` resource. The optional MCP `product_id`
 adds visible product skills (name, description, when to load) and `agent_roles`.
 `get_agent_skill` takes `name` and optional `product_id`. A product skill returns
@@ -156,7 +156,7 @@ names must resolve. Change a role before deleting its assigned skill. Nothing
 is seeded. See [AGENT_CONNECT.md](AGENT_CONNECT.md) for publishing and loading.
 
 `connect` validates built-in skill identities, frontmatter and checksums before
-writes. It installs the three bundled skills and project-local harness setup.
+writes. It installs all six bundled skills and project-local harness setup.
 It preserves managed blocks, unrelated configuration, file modes and token-name/
 credential-profile semantics; no credentials or global harness configuration
 are installed. Identical raw canonical skill bytes may be adopted; differing

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"releasecontrol/internal/agentguide"
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 )
@@ -72,7 +73,7 @@ func TestProductAgentSkillsStoreMatrix(t *testing.T) {
 			_, err := work.apply(work.owner, "upsert_agent_skill", "p", "", "", "", map[string]any{"name": test.name, "description": "Test description", "body": test.body, "files": test.files})
 			expectWorkError(t, err, test.err)
 		}
-		roles := map[string]any{"orchestrator_skill": updated.Name, "worker_skill": "rcp-execution"}
+		roles := map[string]any{"orchestrator_skill": "rcp-orchestrator", "worker_skill": "rcp-worker"}
 		if _, err := work.apply(admin, "set_product_agent_roles", "p", "", "", "", roles); !errors.Is(err, auth.ErrForbidden) {
 			t.Fatalf("non-owner admin changed roles: %v", err)
 		}
@@ -83,8 +84,26 @@ func TestProductAgentSkillsStoreMatrix(t *testing.T) {
 			t.Fatalf("unknown role skill accepted: %v", err)
 		}
 		work.run(work.owner, "set_product_agent_roles", "p", "", "", "", roles)
+		for _, name := range []string{"rcp-orchestrator", "rcp-worker", "rcp-owner-questions"} {
+			for _, scope := range []string{"", "p"} {
+				got, err := work.service.AgentSkill(work.agent, scope, name)
+				if err != nil {
+					t.Fatalf("built-in %s with product scope %q: %v", name, scope, err)
+				}
+				var body string
+				switch value := got.(type) {
+				case agentguide.Skill:
+					body = value.Content
+				case domain.ProductAgentSkill:
+					body = value.Body
+				}
+				if body == "" {
+					t.Fatalf("empty built-in %s with product scope %q", name, scope)
+				}
+			}
+		}
 		kit, err := work.service.AgentKit(work.agent, "p")
-		if err != nil || kit.AgentRoles == nil || kit.AgentRoles.OrchestratorSkill != updated.Name || len(kit.Skills) != 4 || kit.Skills[3].Description != updated.Description || !strings.Contains(kit.Skills[3].When, "orchestrator") || !strings.Contains(kit.Skills[2].When, "worker") {
+		if err != nil || kit.AgentRoles == nil || kit.AgentRoles.OrchestratorSkill != "rcp-orchestrator" || kit.AgentRoles.WorkerSkill != "rcp-worker" || len(kit.Skills) != 7 {
 			t.Fatalf("bad scoped agent kit: %+v %v", kit, err)
 		}
 		context, err := work.service.ProjectContextSummary(work.agent, "p")
@@ -92,6 +111,7 @@ func TestProductAgentSkillsStoreMatrix(t *testing.T) {
 			t.Fatalf("context missing roles: %v %v", context, err)
 		}
 		name := map[string]any{"name": updated.Name}
+		work.run(work.owner, "set_product_agent_roles", "p", "", "", "", map[string]any{"orchestrator_skill": updated.Name, "worker_skill": "rcp-worker"})
 		_, err = work.apply(work.owner, "delete_agent_skill", "p", "", "", "", name)
 		expectWorkError(t, err, "assigned to a product role")
 		work.run(work.owner, "set_product_agent_roles", "p", "", "", "", map[string]any{"orchestrator_skill": "rcp-handoff", "worker_skill": "rcp-execution"})
