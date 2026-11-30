@@ -48,6 +48,9 @@ if [ "$brief_path" != "$target" ]; then
 fi
 
 if tmux has-session -t "$session" 2>/dev/null; then
+  if [ -x "$HOME/bin/rcp-quota-fallback" ]; then
+    "$HOME/bin/rcp-quota-fallback" --reconcile-worker "$session" "$target" >/dev/null
+  fi
   echo "уже есть: $session (tmux attach -t $session)"
   exit 0
 fi
@@ -62,7 +65,9 @@ provider=$("$router" --select-provider) || {
   exit 1
 }
 case "$provider" in
-  codex) tmux new-session -d -s "$session" -c "$work_root" /opt/homebrew/bin/codex "$prompt" ;;
+  codex)
+    "$router" --launch-codex-worker "$session" "$target"
+    ;;
   claude_code) tmux new-session -d -s "$session" -c "$work_root" "$HOME/.local/bin/claude" "$prompt" ;;
   *) echo "неизвестный провайдер: $provider" >&2; exit 1 ;;
 esac

@@ -83,20 +83,34 @@ func (a ExecAdapter) Wake(ctx context.Context, req WakeRequest) WakeResult {
 }
 
 func (a ExecAdapter) wakeTmux(ctx context.Context, req WakeRequest, paneID string) WakeResult {
+	if a.Config.QuotaFallbackPath == "" || (req.Kind != "claude_code" && req.Kind != "codex") {
+		return a.wakeTmuxSelected(ctx, req, paneID)
+	}
 	before, err := a.capture(ctx, paneID)
 	if err != nil {
 		return WakeResult{Outcome: Failed, Detail: "tmux pane unavailable"}
 	}
-	// Quota failures are not accepted turns. Never keep submitting to a blocked
-	// provider, including when fallback is deliberately disabled.
-	if req.Kind == "claude_code" && req.Confirmation == "" && a.Config.QuotaFallbackPath != "" {
+	// The helper resolves a complete route once. Do not recursively invoke it
+	// after switching: that would permit an unbounded Claude/Codex chain.
+	if (req.Kind == "claude_code" || req.Kind == "codex") && a.Config.QuotaFallbackPath != "" {
 		routed, routeErr := a.quotaFallback(ctx, req, paneID, before)
 		if routeErr != nil {
 			return WakeResult{Outcome: Failed, Detail: "quota fallback unavailable"}
 		}
 		if routed != nil {
-			return a.wakeTmux(ctx, *routed, routed.tmux.pane)
+			return a.wakeTmuxSelected(ctx, *routed, routed.tmux.pane)
 		}
+	}
+	return a.wakeTmuxSelected(ctx, req, paneID)
+}
+
+func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, paneID string) WakeResult {
+	before, err := a.capture(ctx, paneID)
+	if err != nil {
+		return WakeResult{Outcome: Failed, Detail: "tmux pane unavailable"}
+	}
+	if req.Confirmation != "" && req.Kind != "claude_code" {
+		return WakeResult{Outcome: Unsupported, Detail: "MCP reconnect requires Claude Code"}
 	}
 	if paneQuotaBlocked(before) {
 		return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}

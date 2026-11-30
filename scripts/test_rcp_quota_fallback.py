@@ -2,8 +2,13 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import types
+import sys
+import io
+from contextlib import redirect_stdout
 import unittest
 from unittest.mock import patch
+from unittest.mock import Mock
 
 SPEC = importlib.util.spec_from_file_location('quota', Path(__file__).with_name('rcp-quota-fallback.py'))
 quota = importlib.util.module_from_spec(SPEC)
@@ -19,7 +24,7 @@ class HandoffTests(unittest.TestCase):
                            safe_mcp_commands=['/mcp'])
         self.request = dict(kind='claude_code', tmux_target='orch-rcp:0.0', pane_id='%1', quota_blocked=False)
         self.route = dict(source_pid=101, source_pgid=101, source_start='start',
-                          source_target='orch-rcp:0.0', source_pane='%1', stage='suspended')
+                          source_target='orch-rcp:0.0', source_pane='%1', source_session='old-claude', stage='suspended')
 
     def test_healthy_source_does_not_probe_or_freeze(self):
         with patch.object(quota, 'quota') as probe, patch.object(quota.os, 'killpg') as stop:
@@ -56,7 +61,9 @@ class HandoffTests(unittest.TestCase):
         table = {101: dict(pid=101, ppid=1, pgid=101, status='T', command='/claude'),
                  102: dict(pid=102, ppid=101, pgid=102, status='S', command='/test-runner')}
         with patch.object(quota, 'process_table', return_value=table), \
-                patch.object(quota, 'run', return_value='start'):
+                patch.object(quota, 'run', side_effect=['101','start']), \
+                patch.object(quota, 'verify_source_binding'), \
+                patch.object(quota, 'executable_is', side_effect=lambda p, path: table[p]['command'] == path):
             with self.assertRaisesRegex(RuntimeError, 'children are not safely frozen'):
                 quota.verify_stopped(self.route, self.config)
 
@@ -64,7 +71,8 @@ class HandoffTests(unittest.TestCase):
         route = dict(target='fallback:0.0', target_pane='%2', target_pid=201,
                      target_start='start', thread_id='thread')
         with patch.object(quota, 'run', side_effect=['%2', '201']), \
-                patch.object(quota, 'process_table', return_value={201: {'command': '/bin/zsh'}}):
+                patch.object(quota, 'process_table', return_value={201: {'command': '/bin/zsh'}}), \
+                patch.object(quota, 'executable_is', return_value=False):
             with self.assertRaisesRegex(RuntimeError, 'not Codex'):
                 quota.verify_replacement(route, self.config)
 
@@ -73,6 +81,185 @@ class HandoffTests(unittest.TestCase):
         quota.save(path, {'stage': 'prepared'})
         self.assertEqual(json.loads(path.read_text()), {'stage': 'prepared'})
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
+class ReturnTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = dict(state_file=str(Path(self.temp.name)/'routes.json'), workspace=self.temp.name,
+                           tmux_path='/tmux', claude_path='/claude', codex_path='/codex', return_idle_seconds=0)
+        self.route = dict(source_target='orch:0.0', source_pane='%1', source_pid=101,
+                          target='codex:0.0', target_pane='%2', target_pid=201, thread_id='thread',
+                          group_id='group', executor_kind='orchestrator', stage='started', created_at=0)
+        self.journal = {'route': self.route}
+        self.snapshot = dict(turn_id='turn1', backend_pid=301, backend_start='start', summary='latest checkpoint')
+        self.runtime = types.SimpleNamespace(checkpoint=Mock(return_value=self.snapshot), wait_unloaded=Mock())
+        self.module = patch.dict(sys.modules, {'rcp_codex_runtime':self.runtime})
+        self.module.start()
+        self.addCleanup(self.module.stop)
+
+    def test_active_codex_is_never_interrupted_for_return(self):
+        self.runtime.checkpoint.side_effect = RuntimeError('active')
+        with patch.object(quota, 'verify_stopped'), patch.object(quota, 'verify_replacement'), \
+                patch.object(quota.os, 'kill') as signals, patch.object(quota, 'claude_health') as health:
+            self.assertIsNone(quota.maybe_return(self.route, self.config, self.journal))
+        signals.assert_not_called()
+        health.assert_not_called()
+
+    def test_rejected_claude_probe_keeps_codex_running(self):
+        with patch.object(quota, 'verify_stopped'), patch.object(quota, 'verify_replacement'), \
+                patch.object(quota.os, 'kill') as signals, \
+                patch.object(quota, 'claude_health', return_value={'available':False}):
+            self.assertIsNone(quota.maybe_return(self.route, self.config, self.journal))
+        signals.assert_not_called()
+        self.assertEqual(self.route['stage'], 'started')
+
+    def test_race_new_turn_unfreezes_tui_without_stopping_backend(self):
+        self.runtime.checkpoint.side_effect = [self.snapshot, self.snapshot, dict(self.snapshot, turn_id='newturn')]
+        with patch.object(quota, 'verify_stopped'), patch.object(quota, 'verify_replacement'), \
+                patch.object(quota, 'claude_health', return_value={'available':True}), \
+                patch.object(quota, 'run', side_effect=['idle', 'idle', '']), \
+                patch.object(quota, 'process_table', return_value={201:{}}), patch.object(quota.os, 'kill') as signals:
+            self.assertIsNone(quota.maybe_return(self.route, self.config, self.journal))
+        self.assertEqual(signals.call_args_list, [unittest.mock.call(201, quota.signal.SIGSTOP),
+                                                unittest.mock.call(201, quota.signal.SIGCONT)])
+        self.assertEqual(self.route['stage'], 'started')
+
+    def test_not_unloaded_cannot_start_claude(self):
+        self.route.update(stage='return_waiting_unload', return_turn_id='turn1')
+        self.runtime.wait_unloaded.side_effect = RuntimeError('still loaded')
+        with patch.object(quota, 'run') as commands:
+            with self.assertRaisesRegex(RuntimeError, 'still loaded'):
+                quota.maybe_return(self.route, self.config, self.journal)
+        commands.assert_not_called()
+
+    def test_expired_readiness_cannot_start_claude(self):
+        self.route.update(stage='return_stopped', return_turn_id='turn1')
+        with patch.object(quota, 'claude_health', return_value={'available':False}), patch.object(quota, 'run') as commands, \
+                patch.object(quota, 'rollback_codex') as rollback:
+            with self.assertRaisesRegex(RuntimeError, 'availability expired'):
+                quota.maybe_return(self.route, self.config, self.journal)
+        commands.assert_not_called()
+        rollback.assert_called_once()
+
+    def test_completed_route_resolves_old_codex_to_claude_without_transition(self):
+        self.route.update(stage='returned', return_session='claude-id', return_target='claude:0.0', return_pane='%3')
+        req=dict(kind='codex', tmux_target='codex:0.0', pane_id='%2', route_only=True)
+        with patch.object(quota, 'verify_returned'), patch.object(quota, 'maybe_return') as switch:
+            self.assertEqual(quota.handoff(req,self.config,self.journal),
+                             dict(kind='claude_code',session_ref='claude-id',tmux_target='claude:0.0'))
+        switch.assert_not_called()
+
+    def test_return_disallowed_does_not_run_transition(self):
+        req=dict(kind='codex',tmux_target='codex:0.0',pane_id='%2',allowed_kinds=['codex'])
+        with patch.object(quota, 'verify_stopped'), patch.object(quota, 'verify_replacement'), \
+                patch.object(quota,'quota',return_value={'available':True}),patch.object(quota,'maybe_return') as switch:
+            self.assertEqual(quota.handoff(req,self.config,self.journal)['kind'],'codex')
+        switch.assert_not_called()
+
+    def test_route_cycle_is_rejected(self):
+        self.route.update(stage='superseded',successor_key='route')
+        with self.assertRaisesRegex(RuntimeError, 'route cycle'):
+            quota.resolve_route(dict(tmux_target='codex:0.0',pane_id='%2'),self.journal)
+
+    def test_recreated_source_name_does_not_adopt_old_route(self):
+        req=dict(tmux_target='orch:0.0',pane_id='%999',session_ref='new-session')
+        with self.assertRaisesRegex(RuntimeError, 'pane or session changed'):
+            quota.resolve_route(req,self.journal)
+
+    def test_same_pane_with_different_registered_session_is_rejected(self):
+        req=dict(tmux_target='codex:0.0',pane_id='%2',session_ref='other-thread')
+        with self.assertRaisesRegex(RuntimeError, 'pane or session changed'):
+            quota.resolve_route(req,self.journal)
+
+    def test_rollback_refuses_any_existing_claude_session(self):
+        self.route['return_tmux_session']='claude-return'
+        with patch.object(quota.subprocess,'run',return_value=types.SimpleNamespace(returncode=0)), \
+                patch.object(quota,'run') as command:
+            with self.assertRaisesRegex(RuntimeError,'rollback forbidden'):
+                quota.rollback_codex(self.route,self.config,self.journal)
+        command.assert_not_called()
+
+    def test_worker_uuid_is_durable_before_launch_and_prompt(self):
+        path=Path(self.temp.name)/'brief.md'
+        path.write_text('smoke')
+        self.config.update(node_path='/node',probe_path='/probe',plugin_root='/plugin')
+        thread='11111111-1111-4111-8111-111111111111'
+        calls=[]
+        def command(argv,**kwargs):
+            calls.append(argv)
+            if argv[0]=='/node':return json.dumps({'threadId':thread})
+            if 'new-session' in argv:
+                saved=json.loads(Path(self.config['state_file']).read_text())
+                row=next(iter(saved.values()))
+                self.assertEqual(row['stage'],'worker_prepared')
+                self.assertEqual(row['thread_id'],thread)
+                self.assertEqual(argv[-3:],['/codex','resume',thread])
+                return '%99'
+            if argv[-1]=='#{pane_pid}':return '501'
+            if argv[0]=='/bin/ps':return 'start'
+            if argv[1]=='queue':
+                row=next(iter(json.loads(Path(self.config['state_file']).read_text()).values()))
+                self.assertEqual(row['stage'],'started')
+                self.assertTrue(row['worker_bootstrap_attempted'])
+                return 'queued'
+            raise AssertionError(argv)
+        journal={}
+        with patch.object(quota,'quota',return_value={'available':True}), \
+                patch.object(quota.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)), \
+                patch.object(quota,'verify_replacement'),patch.object(quota,'run',side_effect=command):
+            result=quota.launch_codex_worker('w-smoke',str(path),self.config,journal)
+            self.assertEqual(result['session_ref'],thread)
+            before=len(calls)
+            quota.launch_codex_worker('w-smoke',str(path),self.config,journal,reconcile=True)
+            self.assertEqual(len(calls),before)  # No second thread, prompt or process on retry.
+
+    def test_maintenance_failure_is_bounded_and_fair(self):
+        config_path=Path(self.temp.name)/'config.json'
+        config_path.write_text(json.dumps(self.config))
+        journal={str(i):dict(self.route,source_target=f'w-{i}:0.0',executor_kind='worker') for i in range(3)}
+        Path(self.config['state_file']).write_text(json.dumps(journal))
+        seen=[]
+        def fail(route,*args):
+            seen.append(route['source_target'])
+            raise RuntimeError('still loaded')
+        with patch.object(quota,'CONFIG',config_path), patch.object(sys,'argv',['router','--maintain-workers']), \
+                patch.object(quota,'maybe_return',side_effect=fail), redirect_stdout(io.StringIO()):
+            quota.main()
+            quota.main()
+        self.assertEqual(seen,['w-0:0.0','w-1:0.0'])
+
+    def test_pending_successor_retries_using_its_own_source(self):
+        parent=dict(self.route,stage='superseded',successor_key='next')
+        child=dict(self.route,stage='suspended',source_target='newclaude:0.0',source_pane='%3',source_session='claude-new')
+        request=dict(kind='codex',tmux_target='codex:0.0',pane_id='%2',session_ref='thread')
+        with patch.object(quota,'forward_handoff',return_value={'kind':'codex'}) as forward:
+            quota.handoff(request,self.config,{'parent':parent,'next':child})
+        actual=forward.call_args.args[0]
+        self.assertEqual((actual['tmux_target'],actual['pane_id'],actual['session_ref']),
+                         ('newclaude:0.0','%3','claude-new'))
+
+    def test_rollback_respawn_never_forces_a_live_pane_and_is_durable(self):
+        self.route.update(stage='return_stopped',return_tmux_session='claude-return',return_turn_id='turn1',cwd=self.temp.name)
+        commands=[]
+        def command(argv,**kwargs):
+            commands.append(argv)
+            if argv[-1]=='#{pane_id}':return '%2'
+            if argv[-1]=='#{pane_dead}':return '1'
+            if argv[1]=='respawn-pane':
+                self.assertNotIn('-k',argv)
+                row=json.loads(Path(self.config['state_file']).read_text())['route']
+                self.assertEqual(row['stage'],'rollback_prepared')
+                return ''
+            if argv[-1]=='#{pane_pid}':return '999'
+            if argv[0]=='/bin/ps':return 'new-start'
+            raise AssertionError(argv)
+        with patch.object(quota.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)), \
+                patch.object(quota,'run',side_effect=command),patch.object(quota,'verify_replacement'):
+            quota.rollback_codex(self.route,self.config,self.journal)
+        self.assertEqual(self.route['stage'],'started')
+        self.assertEqual(self.route['target_pid'],999)
 
 
 if __name__ == '__main__':

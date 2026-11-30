@@ -46,8 +46,10 @@ Once per poll cycle the supervisor reads `/healthz` and compares its
 only records the fingerprint. When it changes, the supervisor enumerates
 registered execution-group and user orchestrators for the
 configured Products. It sends `/mcp reconnect <mcp_server_name>` only to
-`claude_code` orchestrators with a valid registered tmux target. Codex and other
-harnesses are skipped. Workers are not included in the orchestrator listing.
+`claude_code` orchestrators with a valid registered tmux target. With the optional
+provider-routing hook below, Codex registrations also pass through saved-route
+resolution; the command is sent only if the selected provider is Claude Code.
+Other harnesses are skipped. Workers are not included in the orchestrator listing.
 
 Reconnect uses the same idle and busy checks as other tmux wakes. An active or
 busy pane is skipped/failed. Delivery is confirmed only when the pane capture
@@ -339,10 +341,10 @@ Product group with a harness, or a registered user orchestrator. A new claim,
 open owner question, feature closure, or completion of all integrations resolves
 the event with `feature staffed or closed` evidence.
 
-## Subscription quota fallback
+## Subscription quota routing
 
-The optional absolute executable path `quota_fallback_path` enables a host-local
-Claude Code → Codex routing hook. For example, after installing the reviewed
+The optional absolute executable path `quota_fallback_path` enables host-local
+Claude Code ↔ Codex routing. For example, after installing the reviewed
 `scripts/rcp-quota-fallback.py` helper on the Mac mini:
 
 ```json
@@ -354,57 +356,84 @@ Claude Code → Codex routing hook. For example, after installing the reviewed
 Keep the other supervisor settings. This is an external host adapter, not a
 server-side model provider or a change to release authorization. The official
 `openai/codex-plugin-cc` plugin supplies Claude-side delegation and transcript
-transfer, but the supervisor invokes its own executable hook so a new Claude
-model turn is not needed after Claude reaches its subscription limit.
+transfer. The supervisor's own executable hook resolves the available provider
+without requiring a new model turn from the exhausted provider.
 
-The supervisor calls the helper for Claude continuation wakes (not MCP reconnect)
-with one JSON object on stdin:
-
-```json
-{
-  "kind": "claude_code",
-  "session_ref": "original-session",
-  "tmux_target": "orch:0.0",
-  "pane_id": "%1",
-  "group_id": "group-id",
-  "quota_blocked": true
-}
-```
-
-The request deliberately contains no credential, event body or wake prompt.
-The helper must use host-owned configuration, validate the original process and
-pane identity, confirm the target Codex account has available subscription usage,
-and quiesce the source before authorizing a replacement. It must refuse while
-the source has active tool/executor descendants. Preserve the original transcript
-and session; never kill active work to obtain a fallback. A durable local lock
-and sticky route are required to survive supervisor restarts and concurrent
-requests. Keep the selected Codex route after Claude's reset rather than
-automatically restarting the original writer.
-
-A replacement response is:
+The supervisor calls the helper for both Claude Code and Codex tmux wakes with
+one JSON object on stdin:
 
 ```json
 {
   "kind": "codex",
-  "session_ref": "replacement-session",
-  "tmux_target": "codex-fallback:0.0"
+  "session_ref": "current-session",
+  "tmux_target": "orch:0.0",
+  "pane_id": "%1",
+  "group_id": "group-id",
+  "quota_blocked": false,
+  "allowed_kinds": ["claude_code", "codex"],
+  "route_only": false
 }
 ```
 
-The target must be a different existing pane, with an exact named
-`session:window.pane` target and valid session reference. The supervisor validates
-and binds that pane before applying its ordinary idle/paste/acceptance checks.
-The helper must not print status lines on stdout: output is one strict JSON
-object, limited to 16 KiB, and helper execution shares the wake timeout.
-An empty `{}` response means use the healthy original Claude pane; it is rejected
-when that pane shows an exhausted subscription. Nonzero exits, malformed output,
-unavailable replacement quota and invalid targets fail the wake without
-claiming delivery. The helper is called again on later Claude wakes so a saved
-route remains effective even after the source footer changes.
+The request contains no credential, event body or wake prompt. The helper must
+use host-owned configuration, validate the source process/pane and provider
+availability, and enforce `allowed_kinds` before quiescing a writer. It must
+refuse a transition while the source has active tool/executor descendants.
+Preserve the original transcript and session; never kill active work to obtain
+another provider. A durable local lock, canonical pane identity and saved routes
+prevent duplicate writers and survive supervisor restarts.
 
-Recent explicit subscription-limit UI blocks submission regardless of whether
-the hook is enabled. Old quota messages outside the recent footer do not trigger
-a switch. The replacement Codex pane is also checked before submitting and during
-acceptance verification. A quota failure never counts as a delivered turn.
-The supervisor never recursively switches a blocked Codex pane or spends API
-credits as a substitute for subscription availability.
+The helper resolves one final selected harness:
+
+```json
+{
+  "kind": "claude_code",
+  "session_ref": "replacement-session",
+  "tmux_target": "claude-return:0.0"
+}
+```
+
+Either `claude_code` or `codex` is accepted when allowed by configuration. The
+target must be an existing exact named `session:window.pane` with a valid session
+reference. An identical healthy source identity/pane means unchanged; a blocked
+source or conflicting identity in that same pane is rejected. An empty `{}`
+also means unchanged and is accepted only for a healthy source. The adapter binds
+the selected pane and applies ordinary idle/paste/acceptance checks without
+calling the helper recursively.
+
+The helper prints exactly one JSON object on stdout, limited to 16 KiB. The
+call shares the wake timeout, with at most 250 ms to close inherited output pipes
+after cancellation or process exit. Nonzero exits, malformed responses,
+unavailable provider quota and invalid targets fail without claiming delivery.
+Recent explicit subscription-limit UI blocks submission before sending and during
+acceptance verification, including when the routing hook is disabled.
+
+For MCP reconnects the helper receives `route_only: true`: it must only resolve
+an existing route and perform no quota-driven transition. The adapter sends
+`/mcp reconnect` only when the selected kind is Claude Code; it never types that
+command into Codex. A pending reconnect can retry after the active provider
+returns to Claude.
+
+### Automatic return without a wake event
+
+When the hook is configured and Claude Code is allowed, the supervisor attempts
+provider maintenance before polling Products, at most once per minute. It invokes
+the same executable with `--maintain`, with stdin:
+
+```json
+{"allowed_kinds":["claude_code","codex"]}
+```
+
+The helper returns one bounded JSON object, such as `{"maintained":0}`. This
+path does not create an execution event, claim/ACK a delivery or fabricate progress.
+The helper considers only its saved orchestrator routes, persists its own cooldown,
+and checks availability and safe idle state before a return. Active Codex work
+continues until a safe checkpoint. A return must use current RCP context or a
+verified fresh checkpoint, never resume an old Claude writer that could repeat
+stale work. The helper must freeze the selected source before starting its
+replacement and must retain recovery evidence on any partial failure.
+
+Maintenance failures are throttled for a minute and logged without provider
+output. The hook still receives subsequent normal wakes, so saved routing and
+availability checks remain effective between maintenance attempts. Provider
+routing never spends API credits as a substitute for subscription availability.

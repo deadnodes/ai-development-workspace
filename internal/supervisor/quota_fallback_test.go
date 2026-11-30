@@ -47,6 +47,8 @@ func quotaAdapter(t *testing.T, helperBody string, blocked bool) (ExecAdapter, W
 	t.Setenv("QUOTA_SOURCE", source)
 	t.Setenv("QUOTA_REPLACEMENT", replacement)
 	t.Setenv("QUOTA_REQUEST", filepath.Join(dir, "request.json"))
+	t.Setenv("QUOTA_HELPER_CALLS", filepath.Join(dir, "calls"))
+	t.Setenv("QUOTA_CONFIRM", "")
 	text := "Ready\n"
 	if blocked {
 		text = "⚠ Usage limit reached · limit resets 2pm\n"
@@ -75,10 +77,14 @@ display-message) test "$4" = %2 && printf '1\n';;
 set-buffer) exit 0;;
 send-keys)
   test "$3" = %2 || exit 9
-  case "$4" in Enter) printf 'esc to interrupt\n' > "$QUOTA_REPLACEMENT";; esac;;
+  case "$4" in Enter)
+    if [ -n "$QUOTA_CONFIRM" ]; then printf '%s\n' "$QUOTA_CONFIRM" > "$QUOTA_REPLACEMENT";
+    else printf 'esc to interrupt\n' > "$QUOTA_REPLACEMENT"; fi;;
+  esac;;
 *) exit 9;;
 esac`)
-	writeFake(t, config.QuotaFallbackPath, `cat > "$QUOTA_REQUEST"
+	writeFake(t, config.QuotaFallbackPath, `printf 'called\n' >> "$QUOTA_HELPER_CALLS"
+cat > "$QUOTA_REQUEST"
 `+helperBody)
 	request := WakeRequest{Kind: "claude_code", SessionRef: "claude-session-1234", TmuxTarget: "orch:0.0", GroupID: "group1234", Message: "[RCP supervisor] resume work"}
 	return ExecAdapter{Config: config}, request, log
@@ -118,7 +124,7 @@ func TestQuotaFallbackFailsClosed(t *testing.T) {
 		"malformed":      `printf 'not json'`,
 		"extra output":   `printf '{} {}'`,
 		"extra field":    `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0","command":"bad"}'`,
-		"wrong kind":     `printf '{"kind":"claude_code","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0"}'`,
+		"wrong kind":     `printf '{"kind":"other","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0"}'`,
 		"same pane":      `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"orch:0.0"}'`,
 		"alias only":     `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"codex-fallback"}'`,
 		"shell target":   `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0;bad"}'`,
@@ -135,37 +141,32 @@ func TestQuotaFallbackFailsClosed(t *testing.T) {
 	}
 }
 
-func TestQuotaFallbackDoesNotRunOnActiveOrMCPReconnectPane(t *testing.T) {
-	for _, reconnect := range []bool{false, true} {
-		adapter, request, log := quotaAdapter(t, "exit 9", true)
-		if reconnect {
-			request.Confirmation = "reconnected to release-control"
-		} else {
-			if err := os.WriteFile(os.Getenv("QUOTA_SOURCE"), []byte("Usage limit reached\nesc to interrupt\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		result := adapter.Wake(context.Background(), request)
-		if _, err := os.Stat(os.Getenv("QUOTA_REQUEST")); !os.IsNotExist(err) {
-			t.Fatal("helper ran during active work or MCP reconnect")
-		}
-		commands, _ := os.ReadFile(log)
-		if result.Outcome == Delivered || strings.Contains(string(commands), "send-keys") {
-			t.Fatalf("unsafe result %+v commands %s", result, commands)
-		}
+func TestQuotaFallbackDoesNotRunOnActiveQuotaPane(t *testing.T) {
+	adapter, request, log := quotaAdapter(t, "exit 9", true)
+	if err := os.WriteFile(os.Getenv("QUOTA_SOURCE"), []byte("Usage limit reached\nesc to interrupt\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := adapter.Wake(context.Background(), request)
+	if _, err := os.Stat(os.Getenv("QUOTA_REQUEST")); !os.IsNotExist(err) {
+		t.Fatal("helper ran during active work")
+	}
+	commands, _ := os.ReadFile(log)
+	if result.Outcome == Delivered || strings.Contains(string(commands), "send-keys") {
+		t.Fatalf("unsafe result %+v commands %s", result, commands)
 	}
 }
 
-func TestQuotaFallbackCodexBlockedNeverSubmits(t *testing.T) {
-	adapter, request, log := quotaAdapter(t, "exit 9", true)
+func TestQuotaFallbackCodexBlockedWithoutRouteNeverSubmits(t *testing.T) {
+	adapter, request, log := quotaAdapter(t, "printf '{}'", true)
 	request.Kind = "codex"
 	result := adapter.Wake(context.Background(), request)
 	commands, _ := os.ReadFile(log)
 	if result.Outcome != Failed || strings.Contains(string(commands), "send-keys") {
 		t.Fatalf("quota was reported accepted: %+v %s", result, commands)
 	}
-	if _, err := os.Stat(os.Getenv("QUOTA_REQUEST")); !os.IsNotExist(err) {
-		t.Fatal("Codex quota recursively invoked fallback")
+	payload, err := os.ReadFile(os.Getenv("QUOTA_REQUEST"))
+	if err != nil || !strings.Contains(string(payload), `"kind":"codex"`) {
+		t.Fatalf("Codex did not attempt reverse routing: %s %v", payload, err)
 	}
 }
 
@@ -190,16 +191,30 @@ func TestQuotaFallbackCancellationNeverSubmits(t *testing.T) {
 	}
 }
 
-func TestQuotaFallbackRespectsAllowedKindsBeforeCallingHelper(t *testing.T) {
-	adapter, request, log := quotaAdapter(t, "exit 9", true)
+func TestQuotaFallbackRejectsDisallowedFinalProvider(t *testing.T) {
+	adapter, request, log := quotaAdapter(t, `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0"}'`, true)
 	adapter.Config.AllowedKinds = []string{"claude_code"}
 	result := adapter.Wake(context.Background(), request)
 	commands, _ := os.ReadFile(log)
 	if result.Outcome != Failed || strings.Contains(string(commands), "send-keys") {
 		t.Fatalf("disallowed fallback submitted: %+v %s", result, commands)
 	}
+	var payload quotaFallbackRequest
+	data, err := os.ReadFile(os.Getenv("QUOTA_REQUEST"))
+	if err != nil || json.Unmarshal(data, &payload) != nil || len(payload.AllowedKinds) != 1 || payload.AllowedKinds[0] != "claude_code" {
+		t.Fatalf("helper did not receive allowed provider constraint: %s %v", data, err)
+	}
+}
+
+func TestQuotaFallbackRejectsDisallowedSourceBeforeHelper(t *testing.T) {
+	adapter, request, _ := quotaAdapter(t, "exit 9", true)
+	adapter.Config.AllowedKinds = []string{"codex"}
+	result := adapter.Wake(context.Background(), request)
+	if result.Outcome != Failed {
+		t.Fatalf("disallowed source accepted: %+v", result)
+	}
 	if _, err := os.Stat(os.Getenv("QUOTA_REQUEST")); !os.IsNotExist(err) {
-		t.Fatal("helper could suspend source for a disallowed provider")
+		t.Fatal("helper called for disallowed source")
 	}
 }
 
@@ -215,5 +230,76 @@ func TestQuotaFallbackInheritedPipeIsBounded(t *testing.T) {
 	commands, _ := os.ReadFile(log)
 	if result.Outcome == Delivered || strings.Contains(string(commands), "send-keys") {
 		t.Fatalf("timed out helper submitted: %+v %s", result, commands)
+	}
+}
+
+func TestQuotaFallbackReverseDeliversOnce(t *testing.T) {
+	adapter, request, log := quotaAdapter(t, `printf '{"kind":"claude_code","session_ref":"claude-reverse-1234","tmux_target":"codex-fallback:0.0"}'`, true)
+	request.Kind, request.SessionRef = "codex", "codex-original-1234"
+	result := adapter.Wake(context.Background(), request)
+	commands, _ := os.ReadFile(log)
+	calls, _ := os.ReadFile(os.Getenv("QUOTA_HELPER_CALLS"))
+	if result.Outcome != Delivered || strings.Contains(string(commands), "send-keys -t %1") || string(calls) != "called\n" {
+		t.Fatalf("reverse route recursed or failed: %+v calls=%q commands=%s", result, calls, commands)
+	}
+}
+
+func TestQuotaFallbackHealthySamePaneOnlyAcceptsSameIdentity(t *testing.T) {
+	for _, healthy := range []bool{false, true} {
+		adapter, request, _ := quotaAdapter(t, `printf '{"kind":"claude_code","session_ref":"claude-session-1234","tmux_target":"orch:0.0"}'`, !healthy)
+		before, err := os.ReadFile(os.Getenv("QUOTA_SOURCE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		route, err := adapter.quotaFallback(context.Background(), request, "%1", before)
+		if healthy && (err != nil || route != nil) {
+			t.Fatalf("healthy unchanged route rejected: %+v %v", route, err)
+		}
+		if !healthy && err == nil {
+			t.Fatal("blocked same pane accepted")
+		}
+	}
+	adapter, request, _ := quotaAdapter(t, `printf '{"kind":"claude_code","session_ref":"different-session-1234","tmux_target":"orch:0.0"}'`, false)
+	if _, err := adapter.quotaFallback(context.Background(), request, "%1", []byte("Ready")); err == nil {
+		t.Fatal("same pane with different session accepted")
+	}
+}
+
+func TestQuotaFallbackMCPReconnectRoutesOnlyToClaude(t *testing.T) {
+	for _, route := range []bool{false, true} {
+		body := "printf '{}'"
+		if route {
+			body = `printf '{"kind":"claude_code","session_ref":"claude-reverse-1234","tmux_target":"codex-fallback:0.0"}'`
+		}
+		adapter, request, log := quotaAdapter(t, body, false)
+		request.Kind, request.SessionRef = "codex", "codex-original-1234"
+		request.Confirmation, request.Message, request.IdleCheck = "reconnected to release-control", "/mcp reconnect release-control", true
+		t.Setenv("QUOTA_CONFIRM", "reconnected to release-control")
+		result := adapter.Wake(context.Background(), request)
+		commands, _ := os.ReadFile(log)
+		if route && result.Outcome != Delivered {
+			t.Fatalf("Claude MCP reconnect failed: %+v %s", result, commands)
+		}
+		if !route && (result.Outcome != Unsupported || strings.Contains(string(commands), "send-keys")) {
+			t.Fatalf("MCP command sent to Codex: %+v %s", result, commands)
+		}
+		var payload quotaFallbackRequest
+		data, err := os.ReadFile(os.Getenv("QUOTA_REQUEST"))
+		if err != nil || json.Unmarshal(data, &payload) != nil || !payload.RouteOnly {
+			t.Fatalf("MCP reconnect did not constrain helper to route-only: %s %v", data, err)
+		}
+	}
+}
+
+func TestQuotaFallbackSelectedProviderBlockedDoesNotResolveAgain(t *testing.T) {
+	adapter, request, log := quotaAdapter(t, `printf '{"kind":"codex","session_ref":"codex-session-1234","tmux_target":"codex-fallback:0.0"}'`, true)
+	if err := os.WriteFile(os.Getenv("QUOTA_REPLACEMENT"), []byte("You've hit your usage limit.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := adapter.Wake(context.Background(), request)
+	commands, _ := os.ReadFile(log)
+	calls, _ := os.ReadFile(os.Getenv("QUOTA_HELPER_CALLS"))
+	if result.Outcome != Failed || strings.Contains(string(commands), "send-keys") || string(calls) != "called\n" {
+		t.Fatalf("blocked final provider recursed or accepted: %+v calls=%q commands=%s", result, calls, commands)
 	}
 }

@@ -238,3 +238,34 @@ func TestMCPReconnectDropsTargetsThatAreNoLongerCurrent(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPReconnectIncludesCodexOnlyWithProviderHook(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		config := testConfig(t, "http://localhost:8000")
+		if enabled {
+			config.QuotaFallbackPath = "/host/helper"
+		}
+		s, err := New(config, &fakeAdapter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Client.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []domain.ExecutionHarness{
+				reconnectHarness("claude_code", "claude:0.0"),
+				reconnectHarness("codex", "codex:0.0"),
+				reconnectHarness("other", "other:0.0"),
+			}})
+		})}
+		targets, err := s.currentMCPReconnectTargets(context.Background(), "test-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, hasCodex := targets["target:codex:0.0"]
+		if hasCodex != enabled {
+			t.Fatalf("provider hook=%v reconnect targets=%+v", enabled, targets)
+		}
+		if _, hasOther := targets["target:other:0.0"]; hasOther {
+			t.Fatal("unsupported harness admitted to reconnect routing")
+		}
+	}
+}

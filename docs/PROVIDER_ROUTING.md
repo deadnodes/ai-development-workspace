@@ -1,74 +1,102 @@
 # Mac mini subscription routing
 
-The RCP supervisor wakes orchestrators only. `quota_fallback_path` enables a
-trusted, local helper. The helper uses the official `openai/codex-plugin-cc`
-plugin's transcript importer and account API. It never reads bearer tokens,
-consumes rate-limit reset credits, changes approval policy or enables paid usage.
+The supervisor wakes orchestrators. Its opt-in `quota_fallback_path` resolves
+Claude and Codex registrations to the current exact provider pane. A private
+journal retains process, session and pane identities across retries and cycles.
 
-Installed on mini:
+## Availability and automatic return
 
-- `~/bin/rcp-quota-fallback`, `~/bin/rcp-quota-probe.mjs`
-- `~/bin/rcp-start-worker`
-- private config `~/.config/release-control/quota-fallback.json`
-- private journal `~/.config/release-control/quota-routes.json`
-- supervisor config `quota_fallback_path: /Users/vtikhonov/bin/rcp-quota-fallback`
-- official plugin `codex@openai-codex`, version 1.0.6
+Claude quota exhaustion transfers an idle, MCP-only Claude process group into
+Codex through the official `openai/codex-plugin-cc` transcript importer. The
+original Claude stays frozen. Codex uses ordinary subscription windows; the router
+never enables reset credits, paid credit settings or API-key fallback.
 
-The helper freezes the exact Claude foreground process group only after its
-identity, idle status and MCP-only child tree have been checked. The full tree is
-checked again after STOP. Unknown commands, delegated jobs and source identity
-changes defer the handoff. The original Claude transcript and tmux pane remain.
-Codex resumes the imported thread in a distinct pane. Every later wake checks
-the original freeze and the replacement Codex PID, start time, thread and quota.
+Claude recovery uses a small actual request with the configured model and existing
+`claude.ai` subscription authentication: no tools/MCP, one turn, fixed response.
+`--restricted` preserves subscription login; `--bare` skips OAuth/keychain and
+cannot probe a subscription. Failure never means ready. A reported reset time
+only schedules a fresh probe. Success expires after120seconds; failed checks
+retry at most every5minutes or shortly after an explicitly reported reset.
+API-key accounts are rejected. Probes consume a small amount of subscription use.
 
-`~/bin/rcp-quota-fallback --status` reports ordinary subscription availability.
-`--routes` reports only source/replacement targets and thread IDs.
-`--select-provider` selects the provider for a NEW worker. The old installed
-`start-worker.sh` delegates to `~/bin/rcp-start-worker`; its original is backed up
-under `~/work/github/outputs/provider-fallback/backups/`.
+The native supervisor checks orchestrator return once/minute even without events.
+It never wakes or switches workers directly. The orchestrator invokes
+`~/bin/rcp-quota-fallback --maintain-workers` on wakes for worker return. Each tick
+attempts one route including failures, with a persisted round-robin cursor.
+Minimum Codex dwell is5minutes to prevent rapid provider flapping.
 
-Existing workers remain the orchestrator's responsibility. At a quota-blocked
-idle checkpoint it may run:
+The helper certifies the live Codex managed server over its private Unix
+WebSocket: runtime idle, completed last turn, no background terminals or loaded
+descendant agents. The UI must also be stable. Only the exact TUI PID is briefly
+stopped, rechecked and gracefully closed. The shared backend and unrelated
+threads receive no signals. remain-on-exit preserves the saved pane address.
+
+Claude starts only after the same completed Codex turn is actually `notLoaded`
+and absent from the backend's loaded-thread list. A fresh Claude receives a bounded
+historical checkpoint plus the authoritative RCP group or worker brief, registers
+its new harness and reads current state/fences. Old Claude is not continued with
+stale queued input. Later limits create linked cycles; stale registrations still
+resolve through saved identities to the current route.
+
+## Installation
+
+Use an isolated dependency environment, not system Python packages:
 
 ```sh
-~/bin/rcp-quota-fallback --switch-worker w-NAME:0.0
+uv venv ~/.local/share/release-control/provider-router-venv
+uv pip install --python ~/.local/share/release-control/provider-router-venv/bin/python \
+  -r scripts/requirements-provider-router.txt
 ```
 
-This performs the same safe transcript handoff and returns the replacement tmux
-target. The orchestrator then wakes that target using its existing RCP context
-and fence; it monitors the replacement from `--routes`. The supervisor does not
-wake workers. The supplemental Product skill `mac-provider-routing` stores this
-launcher and policy in RCP; Product role assignments are unchanged.
+Install scripts/rcp-quota-fallback.sh as `~/bin/rcp-quota-fallback`; install its
+Python implementation as `~/bin/rcp-quota-fallback.py`. Place rcp_codex_runtime.py,
+rcp-claude-quota-probe.py and rcp-quota-probe.mjs alongside it. Install
+rcp-start-worker.sh as `~/bin/rcp-start-worker`. Executables are mode700;
+config, journal and checkpoints are private. Preserve the old launcher backup.
 
-The choice is sticky. If Codex is unavailable, wake delivery fails and is retried
-by the normal supervisor policy; a quota error never counts as an accepted turn.
-Automatic Codex-to-Claude return is not implemented. A source Claude session
-must NEVER be continued while its Codex replacement can work.
+Private config `~/.config/release-control/quota-fallback.json` includes workspace,
+tmux/Claude/Codex/Node paths, plugin_root, probe_path, python_path,
+claude_probe_path, claude_model and state_file. Supervisor retains the absolute
+quota_fallback_path and a180second wake_timeout for graceful unloading. RCP's
+supplemental `mac-provider-routing` skill delivers the launcher/operating rules;
+Product role assignments remain unchanged.
 
-## Recovery
+## Operation and recovery
 
-The journal is fail-closed. A crash during `prepared` is retried after exact
-source identity validation. An interrupted transcript import is retried using
-the official importer. A crash between creating a tmux replacement and saving
-its identity requires operator inspection; an existing unknown session is never
-adopted. Deleted/replaced panes, changed PIDs and unexpected children also require
-inspection. Do not delete journal entries or send CONT merely to clear an error.
+```sh
+~/bin/rcp-quota-fallback --status          # Codex windows
+~/bin/rcp-quota-fallback --claude-status   # cached/fresh Claude probe
+~/bin/rcp-quota-fallback --routes          # original and returned identities
+~/bin/rcp-quota-fallback --select-provider # new independent worker preference
+```
 
-To return to Claude, first checkpoint the replacement in RCP, stop all of its
-delegated commands and exit that Codex TUI. Verify that the replacement cannot
-write, the saved source PID/start time still match, the source tree remains
-stopped, and Claude's reset time has passed. Only then may the operator continue
-that exact source group and remove its route under the helper's file lock.
-Clear any buffered prompt before using the original pane. Keep the journal
-backup and record the recovery in RCP. There is deliberately no blind rollback
-command that can create a second writer.
+New Codex workers persist a unique thread UUID BEFORE any process/model starts.
+Registration is saved before bootstrap is durably queued. Interrupted launches
+reconcile that same identity without a second writer. Existing blocked workers
+transfer through `--switch-worker w-NAME:0.0`; the returned replacement is woken
+by the orchestrator.
+
+Return stages persist before process changes. Interrupted successor transfers
+retry their saved source identity. Return retries certify the same completed
+turn/backend; recreated pane/PID/session identities are rejected. If Claude loses
+availability after Codex unloads and no Claude return pane exists, the same Codex
+thread can be restored into its verified dead pane. No force flag is used: tmux
+atomically refuses a live replacement. Rollback is journaled and retryable.
+An existing/unknown Claude pane forbids rollback. Uncertainty fails closed.
+
+Never manually CONT archived Claude or revive old Codex alongside its replacement.
+Preserve `~/.config/release-control/quota-routes.json`. Backups live under
+`~/work/github/outputs/provider-fallback/backups/`. Integrate the task branch before
+an upstream supervisor replacement drops this config/protocol support. No RCP
+server or production deployment is involved.
 
 Validation:
 
 ```sh
 go test -race ./internal/supervisor ./cmd/supervisor
-go vet ./internal/supervisor ./cmd/supervisor
-python3 -m unittest discover -s scripts -p test_rcp_quota_fallback.py
+go vet ./...
+~/.local/share/release-control/provider-router-venv/bin/python \
+  -m unittest discover -s scripts -p 'test_rcp_*.py'
 node --check scripts/rcp-quota-probe.mjs
 sh -n scripts/rcp-start-worker.sh
 ```
