@@ -35,6 +35,11 @@ def executable_is(pid, path):
     return executable_path(pid) == Path(path).resolve(strict=True)
 
 
+def process_start(pid):
+    # Fingerprints must compare across SSH/launchd languages and timezones.
+    return run(['/usr/bin/env', 'LC_ALL=C', 'TZ=UTC', '/bin/ps', '-p', str(pid), '-o', 'lstart='])
+
+
 def run(args, timeout=15, cwd=None):
     result = subprocess.run([str(a) for a in args], capture_output=True, text=True,
                             timeout=timeout, cwd=cwd, check=True)
@@ -102,8 +107,8 @@ def inspect_source(config, pane_id):
         raise RuntimeError('source has active/unknown child processes; wait for checkpoint')
     if any(v['pgid'] == pgid and p not in members for p, v in table.items()):
         raise RuntimeError('source process group has unrelated members')
-    fingerprint = run(['/bin/ps', '-p', str(claude_pid), '-o', 'lstart='])
-    if identity.get('procStart') != run(['/usr/bin/env', 'LC_ALL=C', 'TZ=UTC', '/bin/ps', '-p', str(claude_pid), '-o', 'lstart=']):
+    fingerprint = process_start(claude_pid)
+    if identity.get('procStart') != fingerprint:
         raise RuntimeError('Claude process start differs from session metadata')
     files = list((HOME / '.claude/projects').glob('*/' + sid + '.jsonl'))
     if len(files) != 1:
@@ -130,7 +135,7 @@ def verify_stopped(route, config):
     process = table.get(pid)
     if not process or process['pgid'] != route['source_pgid'] or 'T' not in process['status']:
         raise RuntimeError('original Claude is not frozen; refusing concurrent writers')
-    if run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']) != route['source_start']:
+    if process_start(pid) != route['source_start']:
         raise RuntimeError('original Claude PID was reused')
     # Re-check AFTER freeze: a child may have spawned between preflight and STOP.
     safe = set(config.get('safe_mcp_commands', [])) | {config['claude_path']}
@@ -155,7 +160,7 @@ def verify_replacement(route, config):
     command = run(['/bin/ps', '-p', str(pid), '-o', 'command='])
     if route['thread_id'] not in command.split():
         raise RuntimeError('replacement is not the imported Codex thread')
-    if run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']) != route['target_start']:
+    if process_start(pid) != route['target_start']:
         raise RuntimeError('replacement process identity changed')
 
 
@@ -255,7 +260,7 @@ def forward_handoff(request, config, journal):
                                '#{session_name}:#{window_index}.#{pane_index}'])
         route['stage'] = 'started'
         route['target_pid'] = int(run([tmux, 'display-message', '-p', '-t', pane, '#{pane_pid}']))
-        route['target_start'] = run(['/bin/ps', '-p', str(route['target_pid']), '-o', 'lstart='])
+        route['target_start'] = process_start(route['target_pid'])
         save(Path(config['state_file']), journal)
     verify_stopped(route, config)
     verify_replacement(route, config)
@@ -299,7 +304,7 @@ def verify_returned(route, config):
     table = process_table()
     if pid not in table or 'T' in table[pid]['status'] or not executable_is(pid, config['claude_path']):
         raise RuntimeError('returned Claude process unavailable')
-    if run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']) != route['return_start']:
+    if process_start(pid) != route['return_start']:
         raise RuntimeError('returned Claude process was replaced')
     identity = json.loads((HOME/'.claude/sessions'/f'{pid}.json').read_text())
     if identity.get('sessionId') != route['return_session'] or not identity.get('tmux', '').endswith('.'+pane):
@@ -441,7 +446,7 @@ def maybe_return(route, config, journal):
         route.update(return_target=run([tmux, 'display-message', '-p', '-t', pane,
                                         '#{session_name}:#{window_index}.#{pane_index}']),
                      return_pane=pane, return_pid=pid,
-                     return_start=run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']),
+                     return_start=process_start(pid),
                      stage='returned', returned_at=time.time())
         route.pop('last_return_error', None)
         save(Path(config['state_file']), journal)
@@ -467,7 +472,7 @@ def rollback_codex(route, config, journal):
         run([tmux, 'respawn-pane', '-t', route['target_pane'], '-c', route['cwd'],
              config['codex_path'], 'resume', '--no-alt-screen', route['thread_id']])
     pid = int(run([tmux, 'display-message', '-p', '-t', route['target_pane'], '#{pane_pid}']))
-    route.update(target_pid=pid, target_start=run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']))
+    route.update(target_pid=pid, target_start=process_start(pid))
     verify_replacement(route, config)
     route.update(stage='started', return_retry_at=time.time()+300)
     save(Path(config['state_file']), journal)
@@ -597,7 +602,7 @@ def launch_codex_worker(session, brief, config, journal, reconcile=False):
         while True:
             pid = int(run([tmux, 'display-message', '-p', '-t', pane, '#{pane_pid}']))
             route.update(source_pane=pane, target_pane=pane, target_pid=pid,
-                         target_start=run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']))
+                         target_start=process_start(pid))
             try:
                 verify_replacement(route, config)
                 break
@@ -668,7 +673,7 @@ def main():
             pane = run([config['tmux_path'], 'display-message', '-p', '-t', target, '#{pane_id}'])
             pid = int(run([config['tmux_path'], 'display-message', '-p', '-t', target, '#{pane_pid}']))
             route = dict(source_target=target, source_pane=pane, target=target, target_pane=pane,
-                         target_pid=pid, target_start=run(['/bin/ps', '-p', str(pid), '-o', 'lstart=']),
+                         target_pid=pid, target_start=process_start(pid),
                          thread_id=thread, cwd=config['workspace'], native_codex=True,
                          executor_kind='worker', brief_path=str(path), stage='started', created_at=time.time())
             verify_replacement(route, config)

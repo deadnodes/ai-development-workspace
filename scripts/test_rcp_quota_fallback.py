@@ -198,7 +198,7 @@ class ReturnTests(unittest.TestCase):
                 self.assertEqual(argv[-3:],['/codex','resume',thread])
                 return '%99'
             if argv[-1]=='#{pane_pid}':return '501'
-            if argv[0]=='/bin/ps':return 'start'
+            if argv[0]=='/usr/bin/env':return 'start'
             if argv[1]=='queue':
                 row=next(iter(json.loads(Path(self.config['state_file']).read_text()).values()))
                 self.assertEqual(row['stage'],'started')
@@ -253,13 +253,20 @@ class ReturnTests(unittest.TestCase):
                 self.assertEqual(row['stage'],'rollback_prepared')
                 return ''
             if argv[-1]=='#{pane_pid}':return '999'
-            if argv[0]=='/bin/ps':return 'new-start'
+            if argv[0]=='/usr/bin/env':return 'new-start'
             raise AssertionError(argv)
         with patch.object(quota.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)), \
                 patch.object(quota,'run',side_effect=command),patch.object(quota,'verify_replacement'):
             quota.rollback_codex(self.route,self.config,self.journal)
         self.assertEqual(self.route['stage'],'started')
         self.assertEqual(self.route['target_pid'],999)
+
+    def test_process_birth_fingerprint_has_explicit_c_locale_and_utc(self):
+        with patch.object(quota,'run',return_value='canonical') as run:
+            self.assertEqual(quota.process_start(201),'canonical')
+        args=run.call_args.args[0]
+        self.assertIn('LC_ALL=C',args)
+        self.assertIn('TZ=UTC',args)
 
 
 if __name__ == '__main__':
