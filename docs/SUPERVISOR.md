@@ -108,16 +108,15 @@ The supervisor resolves the registered target to a local tmux session and pane
 ID before delivery. Captures, paste, and Enter all use that pane ID even if the
 active pane changes. Rate limits use the tmux session ID, not the target alias.
 The supervisor waits for stable pane contents and checks the last 15 lines for
-the interactive busy marker before sending a literal message and Enter. It
-waits `submit_delay` (default `800ms`) after literal input and before sending
-Enter. A delivery is accepted only after observing the case insensitive
-`esc to interrupt` marker within `verify_for`. For ordinary continuation wakes,
-if the marker does not appear within three seconds, it sends Enter once more and
-continues verification. If
-the last eight pane lines already contain `[RCP supervisor]`, it sends Enter
-without typing another copy, to submit a previous pending wake. Otherwise it
-records `wake not observed`. A busy pane is acknowledged `failed` with detail
-`busy`.
+busy, permission and provider-limit indicators. Every event-backed message uses
+one bracketed paste of the exact batch followed by one Enter after
+`submit_delay` (default `800ms`). Missing bracketed paste mode sends nothing and
+retains the pending change. An old `[RCP supervisor]` transcript never substitutes
+for the new batch. Delivery requires the case-insensitive `esc to interrupt`
+marker within `verify_for`; event-backed messages never retry Enter blindly.
+Uncertain delivery remains journaled for explicit reconciliation. This records
+delivery evidence, never task completion. Legacy adapter calls without event
+provenance retain their separate interactive retry behavior.
 
 ### Idle and stuck orchestrator wakes
 
@@ -135,18 +134,22 @@ for waiting or unclaimed members. `group_member_stale` detects unfinished member
 with no `record_progress` for 15 minutes by default; the Product policy can
 override that interval or set `member_stale_after_seconds` to zero to disable it.
 
-Idle, wait-timeout, actionable-member, stalled and stale-member wakes share a per-session limit of
-one attempt per 15 minutes (`idle_rate_limit`). Owner reminders use their own
+Batches containing only group idle events share a per-session limit of one
+attempt per 15 minutes (`idle_rate_limit`). Mixed actionable batches and task
+continuations use `rate_limit`. Owner reminders use their own
 per-session limit of one per four hours (`owner_blocked_rate_limit`). Both
 timestamps survive a supervisor restart in `state_file`; an active skip does
 not use the local rate limit. Locally rate-limited events are left unclaimed.
 
-These wakes require a registered tmux pane with bracketed paste enabled; there
-is no headless fallback. The fixed prompt is at most 12 lines and includes only
-validated IDs, states, progress ages and next-action codes, never titles or
-agent text. It tells the orchestrator to reload the group; an owner reminder
-explicitly tells it not to resume work. The supervisor does not retry Enter for
-these multiline prompts. Legacy continuation still follows its existing rules.
+Guarded idle wakes require a registered tmux pane; there is no headless fallback.
+The prompt contains at most 20 unique affected task lines, aggregating reasons
+for repeated tasks. Whole previews are budgeted before claiming: an event that
+would exceed the task budget remains pending/due for a later cycle. The server
+exposes at most 10 members per idle preview. A larger `member_total` produces an
+explicit event/group lookup instruction to inspect remaining members against
+that event's condition, without restarting waiting or unrelated work. Owner
+reminders explicitly forbid resuming owner-blocked work. No agent transcript
+enters the prompt.
 If RCP supplies a configured orchestrator skill, the prompt includes the exact
 `get_agent_skill` call and asks the orchestrator to check and wake its stuck
 executors. An owner reminder still forbids waking owner-blocked work.
@@ -437,3 +440,36 @@ Maintenance failures are throttled for a minute and logged without provider
 output. The hook still receives subsequent normal wakes, so saved routing and
 availability checks remain effective between maintenance attempts. Provider
 routing never spends API credits as a substitute for subscription availability.
+
+### Targeted task change batches
+
+`batch_window` defaults to `30s` (allowed `0s`–`10m`). The clock starts at
+first observation and is not reset by each poll. The supervisor collects all
+due event pages before dispatching; each owner/target batch contains at most
+20 event changes, with at most 20 unique task lines (reasons for the same task
+share one line). Owner-blocked reminders remain separate. Overflow remains due for a later cycle. Only server-validated
+claims are sent. Task prompts name Integration, fence, condition generation and
+the specific reconciliation/report action; a stopped turn is never automatic
+completion. Existing turn-end hooks supply Stop evidence through RCP. No agent
+transcripts or session stores are inspected.
+
+The private `state_file` stores hashed semantic identities, minimal task refs,
+first-seen timestamps and `pending`, `sending`, `delivered` or `unknown` delivery
+status. Unchanged delivered conditions do not wake again after cooldown or
+restart. A new execution fence, condition generation or group progress clock
+rearms delivery. Owner escalation retains its separate periodic policy.
+Background activity, permission prompts and provider limits defer delivery.
+A persisted send intent, crash or uncertain post-send observation suppresses
+blind terminal replay and requires operator reconciliation; `unknown` is not a
+successful delivery. The supervisor logs uncertain delivery with group and item
+count. Inspect its state file and the current RCP events before manually
+recovering; do not clear the file to retry every task. A delivery ACK never
+completes an Integration or resolves its underlying condition.
+
+The delta journal retains at most 4,096 semantic identities. At capacity, new
+identities remain unclaimed in RCP and a warning reports deferred delivery;
+existing pending entries can still proceed. Delivered and unknown identities are
+never evicted automatically: absence from a due page is not proof that a task
+condition was resolved. Operator reconciliation/archival of this local journal is
+required at capacity. This deliberate backpressure preserves deduplication over
+silently replaying old work; it does not mark deferred work complete.

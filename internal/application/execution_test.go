@@ -1002,3 +1002,32 @@ func TestExecutionEventSelectsOrchestratorGroupAndOrdersWakeContext(t *testing.T
 		t.Fatalf("event routing: %+v", ev)
 	}
 }
+
+func TestSupervisorDeliveryRejectsOldConditionGenerationAndFence(t *testing.T) {
+	for _, mismatch := range []string{"current", "generation", "fence", "cleared"} {
+		t.Run(mismatch, func(t *testing.T) {
+			service, store := fixture(t)
+			exec(t, service, domain.Command{Action: "create_execution_group", ProductID: "p", Data: map[string]any{"name": "group", "orchestrator_id": "orch", "orchestrator_harness": map[string]any{"kind": "codex", "session_ref": "orchestrator-session"}, "integration_ids": []string{"i"}}})
+			exec(t, service, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker"}})
+			execution := executionFor(&store.state, "i")
+			executionCondition(&store.state, execution, "exited_incomplete", true, "turn ended with unfinished group work", time.Now().UTC())
+			event := store.state.ExecutionEvents[len(store.state.ExecutionEvents)-1]
+			switch mismatch {
+			case "generation":
+				execution.Reconciliation.Generation++
+			case "fence":
+				execution.Fence++
+			case "cleared":
+				execution.Reconciliation.ActionRequired = false
+			}
+			_, err := service.Execute(context.Background(), domain.Command{Action: "claim_execution_event_delivery", Actor: "supervisor/test", ProductID: "p", Data: map[string]any{"event_id": event.ID, "supervisor_id": "test"}})
+			if mismatch == "current" {
+				if err != nil {
+					t.Fatal("current condition rejected", err)
+				}
+			} else if err == nil {
+				t.Fatal("stale condition accepted delivery")
+			}
+		})
+	}
+}

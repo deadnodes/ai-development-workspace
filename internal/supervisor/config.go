@@ -12,6 +12,8 @@ import (
 )
 
 type Config struct {
+	BatchWindow       string        `json:"batch_window,omitempty"`
+	BatchFor          time.Duration `json:"-"`
 	RCPURL            string        `json:"rcp_url"`
 	Profile           string        `json:"profile,omitempty"`
 	TokenEnv          string        `json:"token_env,omitempty"`
@@ -83,6 +85,14 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func (c *Config) Normalize() error {
+	if c.BatchWindow == "" {
+		c.BatchWindow = "30s"
+	}
+	batch, batchErr := time.ParseDuration(c.BatchWindow)
+	if batchErr != nil || batch < 0 || batch > time.Minute*10 {
+		return errors.New("invalid batch_window")
+	}
+	c.BatchFor = batch
 	if c.QuotaFallbackPath != "" && (!filepath.IsAbs(c.QuotaFallbackPath) || strings.ContainsAny(c.QuotaFallbackPath, "\x00\r\n")) {
 		return errors.New("quota_fallback_path must be an absolute executable path")
 	}

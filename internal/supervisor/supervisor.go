@@ -69,6 +69,7 @@ type Supervisor struct {
 	wakes                 map[string]time.Time
 	mcpToolsFingerprint   string
 	mcpReconnectPending   map[string]domain.ExecutionHarness
+	observations          map[string]deltaObservation
 	providerMaintenanceAt time.Time
 }
 
@@ -149,6 +150,7 @@ func (s *Supervisor) maintainProviders(ctx context.Context) error {
 
 func (s *Supervisor) Cycle(ctx context.Context, productID, token string) error {
 	cursor := ""
+	var collected []domain.ExecutionEvent
 	limit := 100
 	seenCursors := map[string]bool{}
 	activePanes := map[string]bool{}
@@ -172,11 +174,13 @@ func (s *Supervisor) Cycle(ctx context.Context, productID, token string) error {
 		if result.NextCursor != "" && seenCursors[result.NextCursor] {
 			return errors.New("RCP cursor did not advance")
 		}
-		if err := s.dispatchPage(ctx, productID, token, result.Items, activePanes); err != nil {
-			return err
-		}
+		collected = append(collected, result.Items...)
 		if result.NextCursor == "" {
-			return nil
+			eligible, err := s.observeDeltas(productID, collected)
+			if err != nil {
+				return err
+			}
+			return s.dispatchPage(ctx, productID, token, eligible, activePanes)
 		}
 		cursor = result.NextCursor
 		seenCursors[cursor] = true
@@ -205,18 +209,11 @@ func (s *Supervisor) dispatchPage(ctx context.Context, productID, token string, 
 			}
 		}
 		category := "0|"
-		if ev.Type == domain.EventFeatureUnstaffed {
-			category = "feature-unstaffed|"
-		} else if ev.Type == domain.EventGroupOwnerBlocked {
+		if ev.Type == domain.EventGroupOwnerBlocked {
 			category = "2|owner-blocked|"
-		} else if request.IdleCheck {
-			category = "1|idle|"
 		}
-		key := category + sessionKey
+		key := productID + "|" + ev.Owner + "|" + category + sessionKey
 		batchKey := key + "|" + paneKey
-		if request.IdleCheck {
-			batchKey += "|" + wake.GroupID
-		}
 		if !validOrchestratorWake(ev) {
 			batchKey += "|unsupported"
 		}
@@ -225,6 +222,7 @@ func (s *Supervisor) dispatchPage(ctx context.Context, productID, token string, 
 			b = &sessionBatch{key: key, request: request}
 			batches[batchKey] = b
 		}
+		b.request.IdleCheck = b.request.IdleCheck || request.IdleCheck
 		b.events = append(b.events, ev)
 	}
 	keys := make([]string, 0, len(batches))
@@ -244,8 +242,18 @@ func (s *Supervisor) dispatchPage(ctx context.Context, productID, token string, 
 // deliverBatch claims every event before waking once, then records the same durable outcome for each claim.
 func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, batch *sessionBatch, activePanes map[string]bool) error {
 	request, key, events := batch.request, batch.key, batch.events
+	events = boundedDeltaEvents(events)
+	if len(events) == 0 {
+		return nil
+	}
 	if request.IdleCheck {
 		limit := s.Config.IdleRateFor
+		for _, event := range events {
+			if !domain.IsGroupIdleEvent(event.Type) {
+				limit = s.Config.RateFor
+				break
+			}
+		}
 		if events[0].Type == domain.EventGroupOwnerBlocked {
 			limit = s.Config.OwnerRateFor
 		}
@@ -290,27 +298,35 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 	} else if request.TmuxTarget == "" && request.SessionRef == "" {
 		result = WakeResult{Outcome: Unsupported, Detail: "missing session_ref and tmux_target"}
 	} else if request.IdleCheck {
-		var idleEvent domain.ExecutionEvent
-		for _, delivery := range claimed {
-			if domain.IsGroupIdleEvent(delivery.ev.Type) && (idleEvent.ID == "" || delivery.ev.Type == domain.EventGroupMemberStale) {
-				idleEvent = delivery.ev
-			}
-		}
 		now := s.Now()
-		if idleEvent.ID != "" {
-			request.GroupID = idleEvent.WakeTarget.GroupID
-			request.Message = groupIdlePrompt(idleEvent, now)
+		var affected []domain.ExecutionEvent
+		for _, delivery := range claimed {
+			affected = append(affected, delivery.ev)
+		}
+		request.GroupID = wakeGroup(affected[0])
+		if affected[0].Type == domain.EventGroupOwnerBlocked {
+			request.Message = groupIdlePrompt(affected[0], now)
 		} else {
-			event := claimed[0].ev
-			request.GroupID = wakeGroup(event)
-			request.Message = "[RCP supervisor] Execution stalled. Call next_work and follow the fenced next action."
-			if request.GroupID != "" {
-				request.Message = "[RCP supervisor] Execution stalled. Call get_execution_group with group_id=" + request.GroupID + " and follow each member's next_action."
+			request.Message = targetedDeltaPrompt(affected)
+			var answered []string
+			for _, event := range affected {
+				if workAvailabilityWake(event) {
+					request.Message += " Call next_work and list_questions as your current principal for the triggering work-availability change."
+				}
+				for _, questionID := range event.QuestionIDs {
+					if idPattern.MatchString(questionID) && !slices.Contains(answered, questionID) && len(answered) < 10 {
+						answered = append(answered, questionID)
+					}
+				}
 			}
-			if reminder := orchestratorSkillReminder(event); reminder != "" {
+			if len(answered) > 0 {
+				request.Message += " Owner answered questions: " + strings.Join(answered, ", ") + ". Call get_question for each, then reconcile only affected work."
+			}
+			if reminder := orchestratorSkillReminder(affected[0]); reminder != "" {
 				request.Message += " " + reminder
 			}
 		}
+
 		if request.Message != "" && ValidTmuxTarget(request.TmuxTarget) {
 			for _, delivery := range claimed {
 				request.Events = append(request.Events, delivery.ev)
@@ -322,7 +338,7 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 			if activePanes[paneKey] {
 				result = WakeResult{Outcome: SkippedActive, Detail: "active pane"}
 			} else {
-				result = s.Adapter.Wake(ctx, request)
+				result = s.wakeDelta(ctx, request)
 				if result.Outcome == SkippedActive {
 					activePanes[paneKey] = true
 				}
@@ -349,14 +365,12 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 		if !ValidSessionRef(request.SessionRef) && request.TmuxTarget == "" {
 			result = WakeResult{Outcome: Unsupported, Detail: "invalid session_ref"}
 		} else {
-			types := make([]string, 0, len(claimed))
-			for _, c := range claimed {
-				types = append(types, safeEventType(c.ev.Type))
+			var affected []domain.ExecutionEvent
+			for _, delivery := range claimed {
+				affected = append(affected, delivery.ev)
 			}
-			message := fmt.Sprintf("[RCP supervisor] Unfinished work in execution group %s (%d events: %s). Call get_execution_group with group_id=%s and continue every member. Work counts as done only when each Integration reaches its desired_state. For every member: follow its next_action from get_execution_group (resume with your fence if lost, claim if unassigned), transition with execution_fence, release_execution(outcome=completed) at the end.", groupID, len(claimed), strings.Join(types, ", "), groupID)
-			if groupID == "" {
-				message = "[RCP supervisor] Unfinished work. Call next_work and follow the fenced next action for the affected integration."
-			}
+			message := targetedDeltaPrompt(affected)
+
 			if resolvedBlocker && groupID == "" {
 				for _, delivery := range claimed {
 					if blockerResolutionWake(delivery.ev) {
@@ -388,7 +402,11 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 			if reminder := orchestratorSkillReminder(claimed[0].ev); reminder != "" {
 				message += " " + reminder
 			}
-			if claimed[0].ev.Type == domain.EventFeatureUnstaffed {
+			featuresOnly := true
+			for _, delivery := range claimed {
+				featuresOnly = featuresOnly && delivery.ev.Type == domain.EventFeatureUnstaffed
+			}
+			if featuresOnly {
 				message = featureUnstaffedPrompt(claimed)
 			}
 			s.mu.Lock()
@@ -403,7 +421,7 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 					request.Events = append(request.Events, c.ev)
 				}
 				request.GroupID, request.Message = groupID, message
-				result = s.Adapter.Wake(ctx, request)
+				result = s.wakeDelta(ctx, request)
 				if result.Detail != "busy" {
 					s.mu.Lock()
 					s.wakes[key] = now
@@ -432,7 +450,7 @@ func groupIdlePrompt(event domain.ExecutionEvent, now time.Time) string {
 		return ""
 	}
 	minutes := max(0, now.Sub(payload.GroupActivityAt)/time.Minute)
-	instruction := "Check each member's state and next_action, continue eligible work or report blockers."
+	instruction := "Reconcile the listed members against current state/fence; check stopped results and record outcome/status/report. Continue only actionable listed work. Stop is not completion."
 	if event.Type == domain.EventGroupOwnerBlocked {
 		instruction = "Remind the owner about the outstanding questions or blockers. Do not resume work."
 	}
@@ -629,6 +647,7 @@ func (s *Supervisor) request(ctx context.Context, method, path, token string, in
 
 type persistedState struct {
 	Wakes               map[string]time.Time               `json:"wakes"`
+	Observations        map[string]deltaObservation        `json:"observations,omitempty"`
 	MCPToolsFingerprint string                             `json:"mcp_tools_fingerprint,omitempty"`
 	MCPReconnectPending map[string]domain.ExecutionHarness `json:"mcp_reconnect_pending,omitempty"`
 }
@@ -729,7 +748,7 @@ func (s *Supervisor) reconnectMCPTools(ctx context.Context, token string) error 
 	for _, target := range keys {
 		h := targets[target]
 		request := WakeRequest{Kind: h.Kind, SessionRef: h.SessionRef, TmuxTarget: h.TmuxTarget, Message: "/mcp reconnect " + s.Config.MCPServerName, Confirmation: "reconnected to " + strings.ToLower(s.Config.MCPServerName), VerifyTimeout: mcpReconnectVerifyTimeout, IdleCheck: true}
-		result := s.Adapter.Wake(ctx, request)
+		result := s.wakeDelta(ctx, request)
 		if result.Outcome == Delivered {
 			s.mu.Lock()
 			delete(s.mcpReconnectPending, target)
@@ -770,6 +789,7 @@ func (s *Supervisor) loadState() error {
 	}
 	s.mu.Lock()
 	s.wakes = state.Wakes
+	s.observations = state.Observations
 	s.mcpToolsFingerprint = state.MCPToolsFingerprint
 	s.mcpReconnectPending = state.MCPReconnectPending
 	s.mu.Unlock()
@@ -777,7 +797,10 @@ func (s *Supervisor) loadState() error {
 }
 func (s *Supervisor) saveState() error {
 	s.mu.Lock()
-	state := persistedState{Wakes: map[string]time.Time{}, MCPToolsFingerprint: s.mcpToolsFingerprint, MCPReconnectPending: map[string]domain.ExecutionHarness{}}
+	state := persistedState{Observations: map[string]deltaObservation{}, Wakes: map[string]time.Time{}, MCPToolsFingerprint: s.mcpToolsFingerprint, MCPReconnectPending: map[string]domain.ExecutionHarness{}}
+	for k, v := range s.observations {
+		state.Observations[k] = v
+	}
 	for k, v := range s.wakes {
 		state.Wakes[k] = v
 	}

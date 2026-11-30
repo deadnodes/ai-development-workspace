@@ -112,10 +112,13 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 	if req.Confirmation != "" && req.Kind != "claude_code" {
 		return WakeResult{Outcome: Unsupported, Detail: "MCP reconnect requires Claude Code"}
 	}
+	if panePermissionBlocked(before) {
+		return WakeResult{Outcome: Failed, Detail: "permission prompt"}
+	}
 	if paneQuotaBlocked(before) {
 		return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
 	}
-	if req.IdleCheck && paneActive(before, a.Config.ActiveMarkers) {
+	if paneActive(before, a.Config.ActiveMarkers) && (req.IdleCheck || !paneBusy(before)) {
 		return WakeResult{Outcome: SkippedActive, Detail: "active pane"}
 	}
 	if paneBusy(before) {
@@ -133,19 +136,23 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 	if err != nil {
 		return WakeResult{Outcome: Failed, Detail: "tmux pane unavailable"}
 	}
+	if panePermissionBlocked(after) {
+		return WakeResult{Outcome: Failed, Detail: "permission prompt"}
+	}
 	if paneQuotaBlocked(after) {
 		return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
 	}
-	if req.IdleCheck && (paneActive(after, a.Config.ActiveMarkers) || paneHash(before) != paneHash(after)) {
+	if (req.IdleCheck && paneHash(before) != paneHash(after)) || paneActive(after, a.Config.ActiveMarkers) && (req.IdleCheck || !paneBusy(after)) {
 		return WakeResult{Outcome: SkippedActive, Detail: "active or changing pane"}
 	}
 	if paneBusy(after) || paneHash(before) != paneHash(after) {
 		return WakeResult{Outcome: Failed, Detail: "busy"}
 	}
-	if req.IdleCheck {
+	protectedPaste := req.IdleCheck || len(req.Events) > 0
+	if protectedPaste {
 		pasteMode, modeErr := a.output(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "display-message", "-p", "-t", paneID, "#{bracket_paste_flag}")
 		if modeErr != nil || strings.TrimSpace(string(pasteMode)) != "1" {
-			return WakeResult{Outcome: Unsupported, Detail: "idle wake requires bracketed paste mode"}
+			return WakeResult{Outcome: Unsupported, Detail: "event wake requires bracketed paste mode"}
 		}
 		buffer := "rcp-idle-" + rand.Text()
 		if err = a.run(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "set-buffer", "-b", buffer, req.Message, ";", "paste-buffer", "-dpr", "-b", buffer, "-t", paneID); err != nil {
@@ -159,7 +166,7 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 			return WakeResult{Outcome: Failed, Detail: "tmux submit interrupted"}
 		}
 	}
-	if req.IdleCheck && waitDuration(ctx, a.Config.SubmitFor) != nil {
+	if protectedPaste && waitDuration(ctx, a.Config.SubmitFor) != nil {
 		return WakeResult{Outcome: Failed, Detail: "tmux submit interrupted"}
 	}
 	if err = a.run(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "send-keys", "-t", paneID, "Enter"); err != nil {
@@ -179,7 +186,7 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 	for {
 		pane, e := a.capture(verifyCtx, paneID)
 		if e == nil && paneQuotaBlocked(pane) {
-			return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
+			return WakeResult{Outcome: Failed, Detail: "delivery uncertain: provider usage limit reached"}
 		}
 		if e == nil && req.Confirmation != "" && strings.Count(strings.ToLower(string(pane)), strings.ToLower(req.Confirmation)) > confirmationCount {
 			return WakeResult{Outcome: Delivered, Detail: "confirmation observed"}
@@ -187,7 +194,7 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 		if e == nil && req.Confirmation == "" && paneBusy(pane) {
 			return WakeResult{Outcome: Delivered, Detail: "tmux wake observed"}
 		}
-		if !req.IdleCheck && !retried && !time.Now().Before(retryAt) {
+		if !req.IdleCheck && len(req.Events) == 0 && !retried && !time.Now().Before(retryAt) {
 			if err = a.run(verifyCtx, a.configPath(a.Config.TmuxPath, "tmux"), "send-keys", "-t", paneID, "Enter"); err != nil {
 				return WakeResult{Outcome: Failed, Detail: "tmux retry enter failed"}
 			}
@@ -286,4 +293,14 @@ func waitDuration(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+func panePermissionBlocked(p []byte) bool {
+	lower := []byte(strings.ToLower(string(p)))
+	for _, marker := range []string{"do you want to allow", "would you like to run", "requires approval", "allow once", "allow for this session", "always allow", "mcp server to run tool", "do you want to proceed?", "yes, and don't ask again"} {
+		if containsLastLines(lower, marker, 15) {
+			return true
+		}
+	}
+	return false
 }
