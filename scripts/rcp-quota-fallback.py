@@ -291,9 +291,16 @@ def claude_health(config):
 
 def remember_claude_blocked(config):
     now = time.time()
-    save(Path(config['state_file']).with_name('claude-quota-health.json'),
-         dict(available=False, observed_at=now, reason='live_quota_footer',
-              next_probe_at=now+config.get('claude_probe_interval', 300)))
+    path = Path(config['state_file']).with_name('claude-quota-health.json')
+    old = json.loads(path.read_text()) if path.exists() else {}
+    next_probe = now+config.get('claude_probe_interval', 300)
+    # Repeated stalled panes must not slide a due recovery probe into the future.
+    if isinstance(old.get('next_probe_at'), (int, float)):
+        next_probe = min(next_probe, old['next_probe_at'])
+    value = dict(available=False, observed_at=now, reason='live_quota_footer', next_probe_at=next_probe)
+    if old.get('reset_candidate_at'):
+        value['reset_candidate_at'] = old['reset_candidate_at']
+    save(path, value)
 
 
 def verify_returned(route, config):

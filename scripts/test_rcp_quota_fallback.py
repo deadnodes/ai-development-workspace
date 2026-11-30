@@ -267,6 +267,14 @@ class ReturnTests(unittest.TestCase):
         self.assertIn('LC_ALL=C',args)
         self.assertIn('TZ=UTC',args)
 
+    def test_repeated_quota_footers_never_postpone_recovery_probe(self):
+        path=Path(self.config['state_file']).with_name('claude-quota-health.json')
+        quota.save(path,dict(available=False,next_probe_at=1100,reset_candidate_at=1090))
+        with patch.object(quota.time,'time',return_value=1080):quota.remember_claude_blocked(self.config)
+        self.assertEqual(json.loads(path.read_text())['next_probe_at'],1100)
+        with patch.object(quota.time,'time',return_value=1200):quota.remember_claude_blocked(self.config)
+        self.assertEqual(json.loads(path.read_text())['next_probe_at'],1100)
+
 
 if __name__ == '__main__':
     unittest.main()
