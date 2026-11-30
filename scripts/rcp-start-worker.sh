@@ -68,7 +68,7 @@ case "$provider" in
   codex)
     "$router" --launch-codex-worker "$session" "$target"
     ;;
-  claude_code) tmux new-session -d -s "$session" -c "$work_root" "$HOME/.local/bin/claude" "$prompt" ;;
+  claude_code) tmux new-session -d -s "$session" -c "$work_root" "$HOME/bin/rcp-agent-parent" "$HOME/.local/bin/claude" "$prompt" ;;
   *) echo "неизвестный провайдер: $provider" >&2; exit 1 ;;
 esac
 echo "запущен: $session ($provider; tmux attach -t $session)"

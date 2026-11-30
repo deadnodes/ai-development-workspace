@@ -11,6 +11,11 @@ Codex through the official `openai/codex-plugin-cc` transcript importer. The
 original Claude stays frozen. Codex uses ordinary subscription windows; the router
 never enables reset credits, paid credit settings or API-key fallback.
 
+New Claude sessions run under a persistent job-control parent with a separate
+agent PGID. The parent stays alive when the agent freezes, so tmux cannot silently
+resume it. Existing direct-pane legacy Claudes cannot safely use that freeze;
+their forward transfer remains fail-closed rather than starting a parallel writer.
+
 Claude recovery uses a small actual request with the configured model and existing
 `claude.ai` subscription authentication: no tools/MCP, one turn, fixed response.
 `--restricted` preserves subscription login; `--bare` skips OAuth/keychain and
@@ -55,6 +60,10 @@ Python implementation as `~/bin/rcp-quota-fallback.py`. Place rcp_codex_runtime.
 rcp-claude-quota-probe.py and rcp-quota-probe.mjs alongside it. Install
 rcp-start-worker.sh as `~/bin/rcp-start-worker`. Executables are mode700;
 config, journal and checkpoints are private. Preserve the old launcher backup.
+
+Install rcp-agent-parent.sh as `~/bin/rcp-agent-parent` and set claude_parent_path
+to it. The helper locates the actual Claude child by exact UUID/pane/PID metadata,
+not by assuming the pane parent is the model process.
 
 Private config `~/.config/release-control/quota-fallback.json` includes workspace,
 tmux/Claude/Codex/Node paths, plugin_root, probe_path, python_path,

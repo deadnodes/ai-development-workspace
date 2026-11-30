@@ -275,6 +275,18 @@ class ReturnTests(unittest.TestCase):
         with patch.object(quota.time,'time',return_value=1200):quota.remember_claude_blocked(self.config)
         self.assertEqual(json.loads(path.read_text())['next_probe_at'],1100)
 
+    def test_wrapped_claude_identity_uses_uuid_child_not_pane_parent(self):
+        home=Path(self.temp.name)
+        directory=home/'.claude/sessions';directory.mkdir(parents=True)
+        session='11111111-1111-4111-8111-111111111111'
+        (directory/'201.json').write_text(json.dumps(dict(pid=201,sessionId=session,tmux='claude:@1.%3')))
+        table={100:dict(ppid=1),201:dict(ppid=100),202:dict(ppid=201)}
+        with patch.object(quota,'HOME',home),patch.object(quota,'run',return_value='100'), \
+                patch.object(quota,'process_table',return_value=table), \
+                patch.object(quota,'executable_is',side_effect=lambda pid,path:pid==201):
+            self.assertEqual(quota.returned_claude_pid(self.config,'%3',session),201)
+            self.assertIsNone(quota.returned_claude_pid(self.config,'%3','other-session'))
+
 
 if __name__ == '__main__':
     unittest.main()

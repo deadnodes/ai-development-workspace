@@ -309,6 +309,9 @@ def verify_returned(route, config):
     if run([config['tmux_path'], 'display-message', '-p', '-t', route['return_target'], '#{pane_id}']) != pane:
         raise RuntimeError('returned Claude pane changed')
     table = process_table()
+    anchor = int(run([config['tmux_path'], 'display-message', '-p', '-t', pane, '#{pane_pid}']))
+    if pid not in descendants(table, anchor):
+        raise RuntimeError('returned Claude does not belong to its pane parent')
     if pid not in table or 'T' in table[pid]['status'] or not executable_is(pid, config['claude_path']):
         raise RuntimeError('returned Claude process unavailable')
     if process_start(pid) != route['return_start']:
@@ -320,6 +323,25 @@ def verify_returned(route, config):
 
 def return_result(route):
     return dict(kind='claude_code', session_ref=route['return_session'], tmux_target=route['return_target'])
+
+
+def returned_claude_pid(config, pane, session):
+    anchor = int(run([config['tmux_path'], 'display-message', '-p', '-t', pane, '#{pane_pid}']))
+    table = process_table()
+    matches = []
+    for pid in descendants(table, anchor):
+        if not executable_is(pid, config['claude_path']):
+            continue
+        path = HOME/'.claude/sessions'/f'{pid}.json'
+        if not path.exists():
+            continue
+        identity = json.loads(path.read_text())
+        if (identity.get('pid') == pid and identity.get('sessionId') == session
+                and identity.get('tmux', '').endswith('.'+pane)):
+            matches.append(pid)
+    if len(matches) > 1:
+        raise RuntimeError('multiple Claude children claim the return session')
+    return matches[0] if matches else None
 
 
 def codex_result(route):
@@ -432,19 +454,14 @@ def maybe_return(route, config, journal):
             pane = run([tmux, 'display-message', '-p', '-t', session+':0.0', '#{pane_id}'])
         else:
             pane = run([tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session,
-                        '-c', route['cwd'], config['claude_path'], '--session-id', route['return_session'],
+                        '-c', route['cwd'], config['claude_parent_path'], config['claude_path'], '--session-id', route['return_session'],
                         '--name', 'rcp-subscription-return', bootstrap(route)])
         # Idempotent crash recovery adopts only the predeclared unique session UUID.
         deadline = time.monotonic()+12
-        identity = None
         while time.monotonic() < deadline:
-            pid = int(run([tmux, 'display-message', '-p', '-t', pane, '#{pane_pid}']))
-            metadata = HOME/'.claude/sessions'/f'{pid}.json'
-            if metadata.exists():
-                identity = json.loads(metadata.read_text())
-                if identity.get('sessionId') == route['return_session'] and executable_is(pid, config['claude_path']):
-                    break
-                raise RuntimeError('existing return pane is not the predeclared Claude session')
+            pid = returned_claude_pid(config, pane, route['return_session'])
+            if pid:
+                break
             time.sleep(0.25)
         else:
             raise RuntimeError('returned Claude identity not ready')
