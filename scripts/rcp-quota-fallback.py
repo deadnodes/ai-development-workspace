@@ -390,22 +390,20 @@ def maybe_return(route, config, journal):
             # Keep a dead pane addressable so stale RCP registrations can still
             # resolve through the journal after the TUI connection closes.
             run([config['tmux_path'], 'set-option', '-p', '-t', route['target_pane'], 'remain-on-exit', 'on'])
-            # Only the exact TUI stops accepting input. The shared server stays alive.
-            os.kill(route['target_pid'], signal.SIGSTOP)
-            time.sleep(0.15)
+            # tmux auto-CONTs stopped direct pane children. Do not treat STOP as
+            # a barrier. The router lock serializes managed input; certify the
+            # completed idle turn again, close only that UI, and require actual
+            # runtime unloading before another provider can run.
             try:
                 final = checkpoint(config, route)
                 if final['turn_id'] != route['return_turn_id']:
                     raise RuntimeError('Codex turn changed during handoff')
             except Exception:
-                os.kill(route['target_pid'], signal.SIGCONT)
                 route['stage'] = 'started'
                 save(Path(config['state_file']), journal)
                 return None
-            # TERM remains pending while stopped; CONT permits a graceful UI exit.
             # No backend, tool process or unrelated thread receives a signal.
             os.kill(route['target_pid'], signal.SIGTERM)
-            os.kill(route['target_pid'], signal.SIGCONT)
         route['stage'] = 'return_waiting_unload'
         save(Path(config['state_file']), journal)
     if route['stage'] == 'return_waiting_unload':

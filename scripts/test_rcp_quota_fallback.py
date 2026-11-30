@@ -115,15 +115,14 @@ class ReturnTests(unittest.TestCase):
         signals.assert_not_called()
         self.assertEqual(self.route['stage'], 'started')
 
-    def test_race_new_turn_unfreezes_tui_without_stopping_backend(self):
+    def test_race_new_turn_never_signals_tui_or_backend(self):
         self.runtime.checkpoint.side_effect = [self.snapshot, self.snapshot, dict(self.snapshot, turn_id='newturn')]
         with patch.object(quota, 'verify_stopped'), patch.object(quota, 'verify_replacement'), \
                 patch.object(quota, 'claude_health', return_value={'available':True}), \
                 patch.object(quota, 'run', side_effect=['idle', 'idle', '']), \
                 patch.object(quota, 'process_table', return_value={201:{}}), patch.object(quota.os, 'kill') as signals:
             self.assertIsNone(quota.maybe_return(self.route, self.config, self.journal))
-        self.assertEqual(signals.call_args_list, [unittest.mock.call(201, quota.signal.SIGSTOP),
-                                                unittest.mock.call(201, quota.signal.SIGCONT)])
+        signals.assert_not_called()
         self.assertEqual(self.route['stage'], 'started')
 
     def test_not_unloaded_cannot_start_claude(self):

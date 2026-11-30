@@ -27,8 +27,10 @@ Minimum Codex dwell is5minutes to prevent rapid provider flapping.
 
 The helper certifies the live Codex managed server over its private Unix
 WebSocket: runtime idle, completed last turn, no background terminals or loaded
-descendant agents. The UI must also be stable. Only the exact TUI PID is briefly
-stopped, rechecked and gracefully closed. The shared backend and unrelated
+descendant agents. The UI must also be stable. The router lock serializes managed
+input; the completed idle turn is rechecked, then only the exact TUI is gracefully
+closed. tmux auto-resumes stopped direct pane children, so SIGSTOP is not used as
+a Codex barrier. The shared backend and unrelated
 threads receive no signals. remain-on-exit preserves the saved pane address.
 
 Claude starts only after the same completed Codex turn is actually `notLoaded`
