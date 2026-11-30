@@ -152,7 +152,7 @@ func (s *Supervisor) setDeltaStatus(events []domain.ExecutionEvent, status strin
 
 func safeBeforeSendFailure(detail string) bool {
 	switch detail {
-	case "busy", "provider usage limit reached", "quota fallback unavailable", "tmux pane unavailable", "process check failed", "idle check interrupted", "permission prompt":
+	case "busy", "provider usage limit reached", "quota fallback unavailable", "tmux pane unavailable", "process check failed", "idle check interrupted", "permission prompt", "event wake requires bracketed paste mode":
 		return true
 	}
 	return false

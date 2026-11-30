@@ -434,7 +434,13 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 		}
 	}
 	for _, c := range claimed {
-		data := map[string]any{"event_id": c.ev.ID, "delivery_id": c.id, "supervisor_id": s.Config.SupervisorID, "outcome": string(result.Outcome), "detail": result.Detail}
+		// Active-pane is a shared delivery observation; only guarded event types
+		// support skipped_active ACKs. Other tasks retain ordinary retry/backoff.
+		outcome := result.Outcome
+		if outcome == SkippedActive && !domain.IsGuardedExecutionWake(c.ev.Type) {
+			outcome = Failed
+		}
+		data := map[string]any{"event_id": c.ev.ID, "delivery_id": c.id, "supervisor_id": s.Config.SupervisorID, "outcome": string(outcome), "detail": result.Detail}
 		if err := s.request(ctx, http.MethodPost, "/api/commands", token, command("ack_execution_event", productID, s.Config.SupervisorID, data), nil); err != nil {
 			return err
 		}

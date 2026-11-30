@@ -118,6 +118,12 @@ Uncertain delivery remains journaled for explicit reconciliation. This records
 delivery evidence, never task completion. Legacy adapter calls without event
 provenance retain their separate interactive retry behavior.
 
+Missing bracketed paste mode is acknowledged as retryable `failed`, never
+terminal `unsupported`. For an active mixed batch, each guarded event receives
+`skipped_active`; ordinary task events receive retryable `failed`. Every claim
+is acknowledged using that event's supported outcome, with its server retry
+delay preserved and its local observation pending until a later delivery.
+
 ### Idle and stuck orchestrator wakes
 
 The five `group_*` idle events and legacy `execution_stalled` use the same

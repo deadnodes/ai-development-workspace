@@ -152,7 +152,7 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 	if protectedPaste {
 		pasteMode, modeErr := a.output(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "display-message", "-p", "-t", paneID, "#{bracket_paste_flag}")
 		if modeErr != nil || strings.TrimSpace(string(pasteMode)) != "1" {
-			return WakeResult{Outcome: Unsupported, Detail: "event wake requires bracketed paste mode"}
+			return WakeResult{Outcome: Failed, Detail: "event wake requires bracketed paste mode"}
 		}
 		buffer := "rcp-idle-" + rand.Text()
 		if err = a.run(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "set-buffer", "-b", buffer, req.Message, ";", "paste-buffer", "-dpr", "-b", buffer, "-t", paneID); err != nil {
