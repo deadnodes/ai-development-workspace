@@ -61,14 +61,15 @@ type sessionBatch struct {
 }
 
 type Supervisor struct {
-	Config              Config
-	Client              *http.Client
-	Adapter             Adapter
-	Now                 func() time.Time
-	mu                  sync.Mutex
-	wakes               map[string]time.Time
-	mcpToolsFingerprint string
-	mcpReconnectPending map[string]domain.ExecutionHarness
+	Config                Config
+	Client                *http.Client
+	Adapter               Adapter
+	Now                   func() time.Time
+	mu                    sync.Mutex
+	wakes                 map[string]time.Time
+	mcpToolsFingerprint   string
+	mcpReconnectPending   map[string]domain.ExecutionHarness
+	providerMaintenanceAt time.Time
 }
 
 func New(c Config, adapter Adapter) (*Supervisor, error) {
@@ -104,6 +105,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.Config.PollEvery)
 	defer ticker.Stop()
 	for {
+		if err := s.maintainProviders(ctx); err != nil {
+			slog.Error("supervisor provider maintenance deferred", "error", err)
+		}
 		for _, product := range s.Config.ProductIDs {
 			if err := s.Cycle(ctx, product, token); err != nil {
 				slog.Error("supervisor poll failed", "product_id", product, "error", err)
@@ -118,6 +122,29 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Supervisor) maintainProviders(ctx context.Context) error {
+	if s.Config.QuotaFallbackPath == "" || !s.allowed("claude_code") {
+		return nil
+	}
+	maintainer, ok := s.Adapter.(interface {
+		MaintainProviders(context.Context) error
+	})
+	if !ok {
+		return nil
+	}
+	now := s.Now()
+	s.mu.Lock()
+	if !s.providerMaintenanceAt.IsZero() && now.Sub(s.providerMaintenanceAt) < time.Minute {
+		s.mu.Unlock()
+		return nil
+	}
+	// Throttle attempts as well as successes; the helper persists its own route
+	// cooldown and crash recovery, without changing execution-event evidence.
+	s.providerMaintenanceAt = now
+	s.mu.Unlock()
+	return maintainer.MaintainProviders(ctx)
 }
 
 func (s *Supervisor) Cycle(ctx context.Context, productID, token string) error {
@@ -619,7 +646,7 @@ func (s *Supervisor) currentMCPReconnectTargets(ctx context.Context, token strin
 			return nil, err
 		}
 		for _, h := range result.Items {
-			if h.Kind != "claude_code" {
+			if !s.allowed(h.Kind) || (h.Kind != "claude_code" && !(h.Kind == "codex" && s.Config.QuotaFallbackPath != "")) {
 				slog.Info("skipping MCP reconnect for unsupported orchestrator", "kind", h.Kind)
 				continue
 			}
