@@ -326,6 +326,8 @@ Execution completion means each Integration reaches its `desired_state` and then
 idle expiry, the orchestrator checks its workers and handles any lease renewal
 or takeover before dispatching more work.
 Every fenced progress write and transition must include `execution_fence`.
+An orchestrator turn-end does not end a member execution with its own different
+harness; that executor can resume `exited_incomplete` with its valid fence.
 
 ### Features without an executor
 

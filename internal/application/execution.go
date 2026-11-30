@@ -99,6 +99,14 @@ func validExecutionHarness(harness domain.ExecutionHarness) bool {
 	return harness.Kind != "" && (harness.SessionRef != "" || harness.TmuxTarget != "") && validateExecutionHarness(harness) == nil
 }
 
+// executionHarnessMatchesTurnEnd uses the same identity rules for persisted
+// executor harnesses and an incoming turn-end harness.
+func executionHarnessMatchesTurnEnd(harness domain.ExecutionHarness, turnEnd domain.ExecutionHarness) bool {
+	return harness.Kind != "" && harness.Kind == turnEnd.Kind &&
+		((turnEnd.SessionRef != "" && harness.SessionRef == turnEnd.SessionRef) ||
+			(turnEnd.TmuxTarget != "" && harness.TmuxTarget == turnEnd.TmuxTarget))
+}
+
 func liveExecutionClaim(execution *domain.IntegrationExecution, now time.Time) bool {
 	return execution != nil && execution.State == "running" && execution.LeaseUntil != nil && now.Before(*execution.LeaseUntil)
 }
@@ -635,7 +643,7 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 			isEnd := c.Action == "report_turn_end"
 			for i := 0; isEnd && i < len(st.IntegrationExecutions); i++ {
 				e := &st.IntegrationExecutions[i]
-				if e.ProductID == c.ProductID && executionOwnedByCaller(ctx, integration(st, e.IntegrationID)) && e.Harness.Kind == x.HarnessKind && ((x.SessionRef != "" && e.Harness.SessionRef == x.SessionRef) || (x.TmuxTarget != "" && e.Harness.TmuxTarget == x.TmuxTarget)) {
+				if e.ProductID == c.ProductID && executionOwnedByCaller(ctx, integration(st, e.IntegrationID)) && executionHarnessMatchesTurnEnd(e.Harness, domain.ExecutionHarness{Kind: x.HarnessKind, SessionRef: x.SessionRef, TmuxTarget: x.TmuxTarget}) {
 					if e.TurnEndID == key {
 						matched = append(matched, e.IntegrationID)
 						continue
@@ -669,6 +677,9 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 					e := executionFor(st, iid)
 					child := integration(st, iid)
 					if e == nil || e.ProductID != c.ProductID || !groupOwnsIntegration(*g, child) || !executionOwnedByCaller(ctx, child) {
+						continue
+					}
+					if validExecutionHarness(e.Harness) && !executionHarnessMatchesTurnEnd(e.Harness, domain.ExecutionHarness{Kind: x.HarnessKind, SessionRef: x.SessionRef, TmuxTarget: x.TmuxTarget}) {
 						continue
 					}
 					if e.TurnEndID != key {
@@ -1032,13 +1043,13 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 			if executionFence(c.Data, "fence") != e.Fence {
 				return invalid("STALE_FENCE")
 			}
-			if e.State != "running" && e.State != "stalled" && e.State != "lost" {
+			if e.State != "running" && e.State != "stalled" && e.State != "lost" && e.State != "exited_incomplete" {
 				return invalid("INVALID_STATE")
 			}
 			if err := checkExecutionRenewal(ctx, st, e, now); err != nil {
 				return err
 			}
-			if e.State == "lost" || e.State == "stalled" {
+			if e.State == "lost" || e.State == "stalled" || e.State == "exited_incomplete" {
 				executionCondition(st, e, "running", false, "", now)
 			}
 			nowp := now
@@ -1472,6 +1483,10 @@ func reconcileExecutions(st *domain.State, now time.Time, globalTimeout int, deb
 			if g.OrchestratorID != source.OrchestratorID || !groupOwnsIntegration(g, integration(st, source.IntegrationID)) {
 				continue
 			}
+			turnEndHarness := source.Harness
+			if !validExecutionHarness(turnEndHarness) && g.TurnEndID == source.TurnEndID {
+				turnEndHarness = g.OrchestratorHarness
+			}
 			for _, iid := range g.MemberIntegrationIDs {
 				e := executionFor(st, iid)
 				in := integration(st, iid)
@@ -1479,6 +1494,9 @@ func reconcileExecutions(st *domain.State, now time.Time, globalTimeout int, deb
 					continue
 				}
 				if e.ClaimedAt != nil && e.ClaimedAt.After(*source.TurnEndAt) {
+					continue
+				}
+				if validExecutionHarness(e.Harness) && e.IntegrationID != source.IntegrationID && !executionHarnessMatchesTurnEnd(e.Harness, turnEndHarness) {
 					continue
 				}
 				if e.State == "exited_incomplete" && e.Reconciliation.ActionRequired && e.Reconciliation.Reason == "turn ended with unfinished group work" {

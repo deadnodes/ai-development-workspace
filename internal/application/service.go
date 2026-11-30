@@ -225,12 +225,12 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 				ex := executionFor(st, c.IntegrationID)
 				if ex != nil && executionFence(c.Data, "execution_fence") == ex.Fence {
 					now := time.Now().UTC()
-					if ex.State == "running" || ex.State == "lost" || ex.State == "stalled" {
+					if ex.State == "running" || ex.State == "lost" || ex.State == "stalled" || ex.State == "exited_incomplete" {
 						if err := checkExecutionRenewal(ctx, st, ex, now); err != nil {
 							return err
 						}
 					}
-					if ex.State == "lost" || ex.State == "stalled" {
+					if ex.State == "lost" || ex.State == "stalled" || ex.State == "exited_incomplete" {
 						executionCondition(st, ex, "running", false, "", now)
 					}
 					if ex.State == "running" {
