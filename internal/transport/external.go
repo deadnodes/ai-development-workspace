@@ -45,7 +45,7 @@ func registerQueryRoutes(mux routeRegistrar, service Service) {
 						limit = parsed
 					}
 				}
-				payload, _ := json.Marshal(map[string]any{"product_id": queryID, "cursor": q.Get("cursor"), "limit": limit, "unresolved_only": q.Get("unresolved_only") == "true", "due_only": q.Get("due_only") == "true"})
+				payload, _ := json.Marshal(map[string]any{"product_id": queryID, "type": q.Get("type"), "cursor": q.Get("cursor"), "limit": limit, "unresolved_only": q.Get("unresolved_only") == "true", "due_only": q.Get("due_only") == "true"})
 				queryID = string(payload)
 			}
 			v, e := service.Query(r.Context(), name, queryID)
@@ -129,7 +129,7 @@ func (in deployExistingInput) command() domain.Command {
 func registerProviderTools(server *mcp.Server, service Service) {
 	registerWorkTools(server, service)
 	registerBranchTools(server, service)
-	for _, action := range []string{"claim_execution", "heartbeat_execution", "report_execution", "release_execution", "takeover_execution", "set_desired_state", "create_execution_group", "add_execution_group_member", "remove_execution_group_member", "set_execution_group_harness", "set_product_stalled_timeout", "report_turn_end", "report_turn_start", "claim_execution_event_delivery", "ack_execution_event", "resolve_execution_event"} {
+	for _, action := range []string{"claim_execution", "heartbeat_execution", "report_execution", "release_execution", "takeover_execution", "set_desired_state", "create_execution_group", "add_execution_group_member", "remove_execution_group_member", "set_execution_group_harness", "set_product_stalled_timeout", "report_turn_end", "report_turn_start", "claim_execution_event_delivery", "ack_execution_event", "resolve_execution_event", "raise_unstaffed_feature_events"} {
 		registerExecutionCommandTool(server, service, action)
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "set_product_idle_policy", Description: "Set group idle and member staleness thresholds in seconds (0 disables, maximum 604800). Product owner or instance admin only."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
@@ -159,12 +159,13 @@ func registerProviderTools(server *mcp.Server, service Service) {
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "list_execution_events", Description: "List Product scoped execution events with a stable created_at,id cursor and delivery filters."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		ProductID      string `json:"product_id"`
+		Type           string `json:"type,omitempty"`
 		Cursor         string `json:"cursor,omitempty"`
 		Limit          int    `json:"limit,omitempty"`
 		UnresolvedOnly bool   `json:"unresolved_only,omitempty"`
 		DueOnly        bool   `json:"due_only,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
-		payload, _ := json.Marshal(map[string]any{"product_id": in.ProductID, "cursor": in.Cursor, "limit": in.Limit, "unresolved_only": in.UnresolvedOnly, "due_only": in.DueOnly})
+		payload, _ := json.Marshal(map[string]any{"product_id": in.ProductID, "type": in.Type, "cursor": in.Cursor, "limit": in.Limit, "unresolved_only": in.UnresolvedOnly, "due_only": in.DueOnly})
 		v, e := service.Query(ctx, "list_execution_events", string(payload))
 		return nil, v, e
 	})

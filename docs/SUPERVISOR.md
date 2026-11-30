@@ -326,3 +326,15 @@ Execution completion means each Integration reaches its `desired_state` and then
 idle expiry, the orchestrator checks its workers and handles any lease renewal
 or takeover before dispatching more work.
 Every fenced progress write and transition must include `execution_fence`.
+An orchestrator turn-end does not end a member execution with its own different
+harness; that executor can resume `exited_incomplete` with its valid fence.
+
+### Features without an executor
+
+The supervisor backfills once at startup with `raise_unstaffed_feature_events`
+for every configured Product. The event is emitted when an active feature has
+unfinished integrations and none has a live execution; one unresolved event per
+feature is delivered to the owning execution group's orchestrator, the latest
+Product group with a harness, or a registered user orchestrator. A new claim,
+open owner question, feature closure, or completion of all integrations resolves
+the event with `feature staffed or closed` evidence.

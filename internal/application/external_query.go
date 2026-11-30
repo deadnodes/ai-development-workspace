@@ -248,6 +248,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 	case "list_execution_events":
 		var options struct {
 			Cursor         string `json:"cursor"`
+			Type           string `json:"type"`
 			Limit          int    `json:"limit"`
 			UnresolvedOnly bool   `json:"unresolved_only"`
 			DueOnly        bool   `json:"due_only"`
@@ -257,6 +258,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			var envelope struct {
 				ProductID      string `json:"product_id"`
 				Cursor         string `json:"cursor"`
+				Type           string `json:"type"`
 				Limit          int    `json:"limit"`
 				UnresolvedOnly bool   `json:"unresolved_only"`
 				DueOnly        bool   `json:"due_only"`
@@ -266,6 +268,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 			productID = envelope.ProductID
 			options.Cursor = envelope.Cursor
+			options.Type = envelope.Type
 			options.Limit = envelope.Limit
 			options.UnresolvedOnly = envelope.UnresolvedOnly
 			options.DueOnly = envelope.DueOnly
@@ -293,6 +296,9 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		}
 		for _, ev := range st.ExecutionEvents {
 			if ev.ProductID != productID {
+				continue
+			}
+			if options.Type != "" && ev.Type != options.Type {
 				continue
 			}
 			if !executionEventVisibleTo(ctx, &st, ev) {

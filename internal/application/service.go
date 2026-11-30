@@ -215,17 +215,22 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 		}
 		var err error
 		result, err = applyAuthorizedOrigin(ctx, st, c, s.externalWorkers, origin)
+		if err == nil && (c.Action == "complete_integration" || c.Action == "transition_integration") {
+			if child := integration(st, c.IntegrationID); child != nil && (domain.ValidStatus("integration", child.Status) && slices.Contains([]string{"ready", "released"}, child.Status) || slices.Contains([]string{"completed", "closed", "cancelled"}, child.Status)) {
+				raiseUnstaffedFeature(st, child.FeatureID, time.Now().UTC(), child.ID)
+			}
+		}
 		if err == nil && (c.Action == "record_progress" || c.Action == "transition_integration") {
 			if _, ok := c.Data["execution_fence"]; ok {
 				ex := executionFor(st, c.IntegrationID)
 				if ex != nil && executionFence(c.Data, "execution_fence") == ex.Fence {
 					now := time.Now().UTC()
-					if ex.State == "running" || ex.State == "lost" || ex.State == "stalled" {
+					if ex.State == "running" || ex.State == "lost" || ex.State == "stalled" || ex.State == "exited_incomplete" {
 						if err := checkExecutionRenewal(ctx, st, ex, now); err != nil {
 							return err
 						}
 					}
-					if ex.State == "lost" || ex.State == "stalled" {
+					if ex.State == "lost" || ex.State == "stalled" || ex.State == "exited_incomplete" {
 						executionCondition(st, ex, "running", false, "", now)
 					}
 					if ex.State == "running" {

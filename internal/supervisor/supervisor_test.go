@@ -40,10 +40,11 @@ func (f *fakeAdapter) Wake(_ context.Context, r WakeRequest) WakeResult {
 }
 
 type fakeRCP struct {
-	mu     sync.Mutex
-	events []domain.ExecutionEvent
-	claims int
-	acks   []domain.ExecutionEventAck
+	mu        sync.Mutex
+	events    []domain.ExecutionEvent
+	claims    int
+	backfills []string
+	acks      []domain.ExecutionEventAck
 }
 
 func (f *fakeRCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +55,8 @@ func (f *fakeRCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/healthz":
+		_ = json.NewEncoder(w).Encode(map[string]string{"mcp_tools_fingerprint": strings.Repeat("a", 64)})
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "execution-events"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": f.events, "next_cursor": ""})
 	case r.Method == http.MethodPost:
@@ -63,6 +66,9 @@ func (f *fakeRCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch c.Action {
+		case "raise_unstaffed_feature_events":
+			f.backfills = append(f.backfills, c.ProductID)
+			_ = json.NewEncoder(w).Encode(0)
 		case "claim_execution_event_delivery":
 			f.claims++
 			_ = json.NewEncoder(w).Encode("delivery-" + c.Data["event_id"].(string))
@@ -97,7 +103,9 @@ func (transport handlerTransport) RoundTrip(request *http.Request) (*http.Respon
 	return recorder.Result(), nil
 }
 
-func runCycle(t *testing.T, events []domain.ExecutionEvent, a *fakeAdapter) (*Supervisor, *fakeRCP) {
+func runCycle(t *testing.T, events []domain.ExecutionEvent, a interface {
+	Wake(context.Context, WakeRequest) WakeResult
+}) (*Supervisor, *fakeRCP) {
 	t.Helper()
 	api := &fakeRCP{events: events}
 	c := testConfig(t, "http://localhost:8000")
@@ -110,6 +118,15 @@ func runCycle(t *testing.T, events []domain.ExecutionEvent, a *fakeAdapter) (*Su
 		t.Fatal(err)
 	}
 	return s, api
+}
+
+type aliasBindingAdapter struct{ fakeAdapter }
+
+func (a *aliasBindingAdapter) bind(_ context.Context, target string) tmuxBinding {
+	if target == "alias-a" || target == "alias-b" {
+		return tmuxBinding{session: "canonical-session", pane: "%7"}
+	}
+	return tmuxBinding{}
 }
 
 func TestCycleIdleTmuxDeliveryAndOneWakeForSession(t *testing.T) {
@@ -196,6 +213,90 @@ func TestWorkAvailableUsesRegisteredTargetAndFixedPrompt(t *testing.T) {
 	request := adapter.requests[0]
 	if !strings.Contains(request.Message, "next_work") || !strings.Contains(request.Message, "list_questions") || strings.Contains(request.Message, "UNTRUSTED") {
 		t.Fatalf("unexpected wake message: %s", request.Message)
+	}
+}
+
+func TestFeatureUnstaffedEventsBatchIntoOnePrompt(t *testing.T) {
+	adapter := &fakeAdapter{}
+	events := []domain.ExecutionEvent{}
+	for _, id := range []string{"featureA", "featureB"} {
+		event := testEvent("event-"+id, "codex", "session-12345678", "orch:0.1", "group-id", domain.EventFeatureUnstaffed)
+		event.FeatureID = id
+		event.IntegrationID = ""
+		event.FeatureUnstaffed = &domain.ExecutionFeatureUnstaffedPayload{FeatureTitle: "Feature " + id, IntegrationTotal: 1, Integrations: []domain.ExecutionFeatureUnstaffedIntegration{{ID: "integration" + id, Status: "planned", Title: "Slice " + id}}}
+		events = append(events, event)
+	}
+	supervisor, api := runCycle(t, events, adapter)
+	if len(adapter.requests) != 1 {
+		t.Fatalf("expected one batch wake, got %+v; claims=%d acks=%+v group=%q valid=%v allowed=%v kinds=%v", adapter.requests, api.claims, api.acks, wakeGroup(events[0]), validOrchestratorWake(events[0]), supervisor.allowed("codex"), supervisor.Config.AllowedKinds)
+	}
+	message := adapter.requests[0].Message
+	for _, want := range []string{"Фичи без исполнителя (2)", "фича featureA «Feature featureA»: нет исполнителя, осталось: integrationfeatureA planned «Slice featureA»", "фича featureB «Feature featureB»: нет исполнителя, осталось: integrationfeatureB planned «Slice featureB»"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q in prompt: %s", want, message)
+		}
+	}
+}
+
+func TestFeatureUnstaffedAliasesBatchByResolvedPane(t *testing.T) {
+	adapter := &aliasBindingAdapter{}
+	events := []domain.ExecutionEvent{}
+	for _, pair := range []struct{ id, target string }{{"one", "alias-a"}, {"two", "alias-b"}} {
+		event := testEvent("event-"+pair.id, "codex", "session-12345678", pair.target, "group-id", domain.EventFeatureUnstaffed)
+		event.FeatureID, event.IntegrationID = "feature-"+pair.id, ""
+		event.FeatureUnstaffed = &domain.ExecutionFeatureUnstaffedPayload{FeatureTitle: "Feature", IntegrationTotal: 1}
+		events = append(events, event)
+	}
+	runCycle(t, events, adapter)
+	if len(adapter.requests) != 1 {
+		t.Fatalf("alias targets produced %d messages: %+v", len(adapter.requests), adapter.requests)
+	}
+}
+
+func TestFeatureUnstaffedPromptShowsOmittedIntegrations(t *testing.T) {
+	event := testEvent("event", "codex", "session-12345678", "orch:0.1", "group-id", domain.EventFeatureUnstaffed)
+	event.FeatureID, event.IntegrationID = "feature1", ""
+	event.FeatureUnstaffed = &domain.ExecutionFeatureUnstaffedPayload{FeatureTitle: "Feature", IntegrationTotal: 4, Integrations: []domain.ExecutionFeatureUnstaffedIntegration{{ID: "i1", Status: "planned", Title: "One"}}}
+	message := featureUnstaffedPrompt([]struct {
+		ev domain.ExecutionEvent
+		id string
+	}{{ev: event, id: "delivery"}})
+	if !strings.Contains(message, "; и ещё 3") {
+		t.Fatalf("omitted integration count missing: %s", message)
+	}
+}
+
+func TestRunBackfillsEveryConfiguredProductBeforePolling(t *testing.T) {
+	api := &fakeRCP{}
+	c := testConfig(t, "http://localhost:8000")
+	c.ProductIDs = []string{"product1", "product2"}
+	c.PollEvery = time.Hour
+	if err := os.Setenv("RCP_TEST_TOKEN", "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Unsetenv("RCP_TEST_TOKEN")
+	s, err := New(c, &fakeAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Client.Transport = handlerTransport{api}
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel after observing both backfills; the first ordinary cycle then exits.
+	apiAfterBackfills := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.ServeHTTP(w, r)
+		api.mu.Lock()
+		complete := len(api.backfills) == 2
+		api.mu.Unlock()
+		if complete {
+			cancel()
+		}
+	})
+	s.Client.Transport = handlerTransport{apiAfterBackfills}
+	if err := s.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.backfills) != 2 || api.backfills[0] != "product1" || api.backfills[1] != "product2" {
+		t.Fatalf("backfills=%v", api.backfills)
 	}
 }
 

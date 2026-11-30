@@ -76,6 +76,169 @@ func TestExecutionDefaultsWithoutBuildConfiguration(t *testing.T) {
 	}
 }
 
+func TestReleaseRaisesFeatureUnstaffedEventAndClaimResolvesIt(t *testing.T) {
+	s, m := fixture(t)
+	exec(t, s, domain.Command{Action: "create_integration", ID: "planned", FeatureID: "f", Data: map[string]any{"title": "Planned slice", "objective": "Ship next"}})
+	exec(t, s, domain.Command{Action: "create_execution_group", ProductID: "p", Data: map[string]any{"name": "orchestrators", "orchestrator_id": "orch", "orchestrator_harness": map[string]any{"kind": "codex", "session_ref": "orchestrator-session"}, "integration_ids": []string{"i", "planned"}}})
+	exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker"}})
+	exec(t, s, domain.Command{Action: "transition_integration", ProductID: "p", IntegrationID: "i", Data: map[string]any{"execution_fence": float64(1), "status": "working"}})
+	exec(t, s, domain.Command{Action: "transition_integration", ProductID: "p", IntegrationID: "i", Data: map[string]any{"execution_fence": float64(1), "status": "ready"}})
+	exec(t, s, domain.Command{Action: "release_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"fence": float64(1), "outcome": "completed"}})
+	exec(t, s, domain.Command{Action: "release_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"fence": float64(1), "outcome": "completed"}})
+	var wake domain.ExecutionEvent
+	unstaffedCount := 0
+	for _, event := range m.state.ExecutionEvents {
+		if event.Type == domain.EventFeatureUnstaffed {
+			unstaffedCount++
+			wake = event
+		}
+	}
+	if unstaffedCount != 1 {
+		t.Fatalf("duplicate release raised %d feature events", unstaffedCount)
+	}
+	if wake.ID == "" || wake.FeatureID != "f" || wake.ProductID != "p" || wake.IntegrationID != "" || wake.WakeTarget.Source != "group_orchestrator" || wake.WakeTarget.GroupID == "" {
+		t.Fatalf("unexpected feature wake: %+v", wake)
+	}
+	if payload := wake.FeatureUnstaffed; payload == nil || payload.FeatureTitle != "Feature" || payload.IntegrationTotal != 1 || len(payload.Integrations) != 1 || payload.Integrations[0].ID != "planned" || payload.Integrations[0].Status != "planned" {
+		t.Fatalf("unexpected payload: %+v", wake.FeatureUnstaffed)
+	}
+	exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "planned", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker2"}})
+	if wake.Resolution.ResolvedAt != nil {
+		t.Fatal("local copy unexpectedly resolved")
+	}
+	for _, event := range m.state.ExecutionEvents {
+		if event.ID == wake.ID && (event.Resolution.ResolvedAt == nil || event.Resolution.Evidence != "feature staffed or closed") {
+			t.Fatalf("wake not resolved after claim: %+v", event)
+		}
+	}
+}
+
+func TestTerminalTransitionRaisesUnstaffedFeatureWithoutExecutionRelease(t *testing.T) {
+	s, m := fixture(t)
+	if err := m.Update(context.Background(), func(st *domain.State) error {
+		st.Features[0].Status = "active"
+		st.Integrations[0].Status = "working"
+		st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "planned", ProductID: "p", FeatureID: "f"}, Title: "Planned", Status: "planned"})
+		st.ExecutionGroups = append(st.ExecutionGroups, domain.ExecutionGroup{ID: "group", ProductID: "p", OrchestratorHarness: domain.ExecutionHarness{Kind: "codex", SessionRef: "orchestrator-session"}, MemberIntegrationIDs: []string{"i"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, s, domain.Command{Action: "transition_integration", ProductID: "p", IntegrationID: "i", Data: map[string]any{"status": "ready"}})
+	for _, event := range m.state.ExecutionEvents {
+		if event.Type == domain.EventFeatureUnstaffed && event.FeatureID == "f" {
+			return
+		}
+	}
+	t.Fatal("terminal transition did not raise feature_unstaffed")
+}
+
+func TestRerouteUnstaffedFeatureReplacesStaleHarnessTarget(t *testing.T) {
+	_, m := fixture(t)
+	if err := m.Update(context.Background(), func(st *domain.State) error {
+		st.Features[0].Status = "active"
+		st.Integrations[0].Status = "planned"
+		st.ExecutionGroups = append(st.ExecutionGroups, domain.ExecutionGroup{ID: "group", ProductID: "p", OrchestratorHarness: domain.ExecutionHarness{Kind: "codex", SessionRef: "old-session"}, MemberIntegrationIDs: []string{"i"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !raiseUnstaffedFeature(&m.state, "f", time.Now().UTC()) {
+		t.Fatal("initial event not raised")
+	}
+	oldID := m.state.ExecutionEvents[0].ID
+	m.state.ExecutionGroups[0].OrchestratorHarness = domain.ExecutionHarness{Kind: "codex", SessionRef: "new-session"}
+	if !rerouteExecutionWakes(&m.state, time.Now().UTC()) {
+		t.Fatal("stale wake was not rerouted")
+	}
+	if m.state.ExecutionEvents[0].Resolution.ResolvedAt == nil {
+		t.Fatal("old event was not retired")
+	}
+	if len(m.state.ExecutionEvents) != 2 || m.state.ExecutionEvents[1].ID == oldID || m.state.ExecutionEvents[1].WakeTarget.SessionRef != "new-session" {
+		t.Fatalf("new target event missing: %+v", m.state.ExecutionEvents)
+	}
+}
+
+func TestUnstaffedFeatureSuppressedByLiveExecutionOrOpenQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		execution bool
+		question  bool
+	}{{"live execution", true, false}, {"open question", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := fixture(t)
+			exec(t, s, domain.Command{Action: "create_integration", ID: "planned", FeatureID: "f", Data: map[string]any{"title": "Planned", "objective": "Ship"}})
+			if err := m.Update(context.Background(), func(st *domain.State) error {
+				st.ExecutionGroups = append(st.ExecutionGroups, domain.ExecutionGroup{ID: "g", ProductID: "p", OrchestratorHarness: domain.ExecutionHarness{Kind: "codex", SessionRef: "orchestrator"}, MemberIntegrationIDs: []string{"planned"}})
+				if tc.execution {
+					st.IntegrationExecutions = append(st.IntegrationExecutions, domain.IntegrationExecution{ID: "ex", ProductID: "p", IntegrationID: "i", State: "lost"})
+				}
+				if tc.question {
+					st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: "q", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", Kind: "question", Status: "open", Question: &domain.QuestionDetails{AddressedTo: "owner", Blocking: false}})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if raiseUnstaffedFeature(&m.state, "f", time.Now().UTC()) {
+				t.Fatal("ineligible feature raised an event")
+			}
+			if len(m.state.ExecutionEvents) != 0 {
+				t.Fatalf("unexpected events: %+v", m.state.ExecutionEvents)
+			}
+		})
+	}
+}
+
+func TestUnstaffedFeatureResolutionIsFeatureScoped(t *testing.T) {
+	_, m := fixture(t)
+	if err := m.Update(context.Background(), func(st *domain.State) error {
+		st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "other-feature", ProductID: "other-product"}, Status: "completed"})
+		st.ExecutionEvents = append(st.ExecutionEvents,
+			domain.ExecutionEvent{ID: "p-event", ProductID: "p", FeatureID: "f", Type: domain.EventFeatureUnstaffed},
+			domain.ExecutionEvent{ID: "other-event", ProductID: "other-product", FeatureID: "other-feature", Type: domain.EventFeatureUnstaffed},
+		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileUnstaffedFeatureEvent(&m.state, "other-feature", time.Now().UTC())
+	if m.state.ExecutionEvents[0].Resolution.ResolvedAt != nil {
+		t.Fatal("reconciling another feature mutated Product p event")
+	}
+	if m.state.ExecutionEvents[1].Resolution.ResolvedAt == nil || m.state.ExecutionEvents[1].Resolution.Evidence != "feature staffed or closed" {
+		t.Fatalf("target feature event not resolved: %+v", m.state.ExecutionEvents[1])
+	}
+}
+
+func TestRaiseUnstaffedFeatureEventsBackfillsOnlyProduct(t *testing.T) {
+	s, m := fixture(t)
+	if err := m.Update(context.Background(), func(st *domain.State) error {
+		st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "other-feature", ProductID: "other"}, Title: "Other", Status: "active"})
+		st.Integrations[0].Status = "planned"
+		st.ExecutionGroups = append(st.ExecutionGroups, domain.ExecutionGroup{ID: "group", ProductID: "p", OrchestratorHarness: domain.ExecutionHarness{Kind: "codex", SessionRef: "session"}, MemberIntegrationIDs: []string{"i"}})
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "other"}, Name: "Other"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := exec(t, s, domain.Command{Action: "raise_unstaffed_feature_events", ProductID: "p", Data: map[string]any{}}); got != 1 {
+		t.Fatalf("raised=%v", got)
+	}
+	if got := exec(t, s, domain.Command{Action: "raise_unstaffed_feature_events", ProductID: "p", Data: map[string]any{}}); got != 0 {
+		t.Fatalf("duplicate backfill raised=%v", got)
+	}
+	page, err := s.Query(context.Background(), "list_execution_events", `{"product_id":"p","type":"feature_unstaffed"}`)
+	if err != nil || len(page.(map[string]any)["items"].([]domain.ExecutionEvent)) != 1 {
+		t.Fatalf("typed event query: page=%+v err=%v", page, err)
+	}
+	for _, event := range m.state.ExecutionEvents {
+		if event.Type == domain.EventFeatureUnstaffed && event.ProductID != "p" {
+			t.Fatalf("backfill crossed product: %+v", event)
+		}
+	}
+}
+
 func TestExecutionNotificationConfigDefaultsAndOverrides(t *testing.T) {
 	if retry, cap, escalate := executionNotifyConfig(&Service{}); retry != 30 || cap != 900 || escalate != 10 {
 		t.Fatalf("defaults=%d/%d/%d", retry, cap, escalate)
@@ -186,7 +349,7 @@ func TestClaimAndTakeoverStateRules(t *testing.T) {
 }
 
 func TestTerminalExecutionReportsReleaseLease(t *testing.T) {
-	for _, state := range []string{"paused", "cancelled", "exited_incomplete", "completed"} {
+	for _, state := range []string{"paused", "cancelled", "completed"} {
 		t.Run(state, func(t *testing.T) {
 			s, m := fixture(t)
 			if state == "completed" {
@@ -535,7 +698,7 @@ func TestTurnEndDebounceIdempotencyAndMemberFiltering(t *testing.T) {
 	for _, state := range []string{"running", "completed", "paused", "waiting_external", "blocked"} {
 		iid := "member-" + state
 		m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: iid, ProductID: "p"}, Status: "planned"})
-		m.state.IntegrationExecutions = append(m.state.IntegrationExecutions, domain.IntegrationExecution{ID: "ex-" + iid, IntegrationID: iid, ProductID: "p", DesiredState: "ready", State: state, OrchestratorID: "orch", Harness: domain.ExecutionHarness{Kind: "claude_code", SessionRef: "s-" + iid}, Reconciliation: domain.ExecutionReconciliation{Enabled: true}})
+		m.state.IntegrationExecutions = append(m.state.IntegrationExecutions, domain.IntegrationExecution{ID: "ex-" + iid, IntegrationID: iid, ProductID: "p", DesiredState: "ready", State: state, OrchestratorID: "orch", Reconciliation: domain.ExecutionReconciliation{Enabled: true}})
 		ids = append(ids, iid)
 	}
 	m.state.IntegrationExecutions = append(m.state.IntegrationExecutions, domain.IntegrationExecution{ID: "ex-i", IntegrationID: "i", ProductID: "p", DesiredState: "ready", State: "running", OrchestratorID: "orch", Harness: domain.ExecutionHarness{Kind: "codex", SessionRef: "session"}, Reconciliation: domain.ExecutionReconciliation{Enabled: true}})
@@ -562,7 +725,7 @@ func TestTurnEndDebounceIdempotencyAndMemberFiltering(t *testing.T) {
 		t.Fatalf("unknown target result=%v err=%v", res, err)
 	}
 	res, err = s.Execute(context.Background(), domain.Command{Action: "report_turn_end", Actor: "agent", ProductID: "p", Data: map[string]any{"harness_kind": "codex", "tmux_target": "orch", "turn_id": "tmux-turn"}})
-	if err != nil || len(res.(map[string]any)["matched"].([]string)) != len(ids) {
+	if err != nil || len(res.(map[string]any)["matched"].([]string)) != len(ids)-1 {
 		t.Fatalf("tmux target report=%v err=%v", res, err)
 	}
 	res, err = s.Execute(context.Background(), domain.Command{Action: "report_turn_end", Actor: "agent", ProductID: "p", Data: map[string]any{"harness_kind": "codex", "session_ref": "session", "turn_id": "turn-1"}})
@@ -594,6 +757,73 @@ func TestTurnEndDebounceIdempotencyAndMemberFiltering(t *testing.T) {
 	if len(m.state.ExecutionEvents) != 2 {
 		t.Fatalf("turn end not idempotent: %d", len(m.state.ExecutionEvents))
 	}
+}
+
+func TestOrchestratorTurnEndSkipsOtherExecutorHarness(t *testing.T) {
+	s, m := fixture(t)
+	s.executionDefaults = &buildconfig.Config{StalledTimeout: 900, LeaseTTL: 300, TurnEndDebounceSeconds: 1}
+	exec(t, s, domain.Command{Action: "create_integration", ID: "no-harness", FeatureID: "f", Data: map[string]any{"title": "No harness", "objective": "Ship"}})
+	exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker", "desired_state": "released", "harness": map[string]any{"kind": "claude_code", "tmux_target": "w-x"}}})
+	exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "no-harness", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker", "desired_state": "released"}})
+	exec(t, s, domain.Command{Action: "create_execution_group", ProductID: "p", Data: map[string]any{"name": "g", "orchestrator_id": "orch", "orchestrator_harness": map[string]any{"kind": "codex", "tmux_target": "orch"}, "integration_ids": []string{"i", "no-harness"}}})
+	exec(t, s, domain.Command{Action: "report_turn_end", ProductID: "p", Data: map[string]any{"harness_kind": "codex", "tmux_target": "orch", "turn_id": "orch-turn"}})
+	if executionFor(&m.state, "i").TurnEndAt != nil || executionFor(&m.state, "no-harness").TurnEndAt == nil {
+		t.Fatal("orchestrator turn-end did not filter by member harness")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if err := s.ReconcileExecutionsOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if executionFor(&m.state, "i").State != "running" || executionFor(&m.state, "no-harness").State != "exited_incomplete" {
+		t.Fatalf("orchestrator sweep states: worker=%+v no-harness=%+v groups=%+v", executionFor(&m.state, "i"), executionFor(&m.state, "no-harness"), m.state.ExecutionGroups)
+	}
+	exec(t, s, domain.Command{Action: "report_turn_end", ProductID: "p", Data: map[string]any{"harness_kind": "claude_code", "tmux_target": "w-x", "turn_id": "worker-turn"}})
+	time.Sleep(1100 * time.Millisecond)
+	if err := s.ReconcileExecutionsOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if executionFor(&m.state, "i").State != "exited_incomplete" {
+		t.Fatalf("executor turn-end state=%s, want exited_incomplete", executionFor(&m.state, "i").State)
+	}
+}
+
+func TestExitedIncompleteCanResumeWithFence(t *testing.T) {
+	t.Run("heartbeat", func(t *testing.T) {
+		s, m := fixture(t)
+		exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker"}})
+		ex := executionFor(&m.state, "i")
+		oldLease := time.Now().UTC().Add(time.Minute)
+		ex.State = "exited_incomplete"
+		ex.LeaseUntil = &oldLease
+		ex.Reconciliation.ActionRequired = true
+		ex.Reconciliation.Reason = "turn ended with unfinished group work"
+		m.state.ExecutionEvents = append(m.state.ExecutionEvents, domain.ExecutionEvent{ID: "continuation", ProductID: "p", IntegrationID: "i", Type: "execution_continuation_required"})
+		exec(t, s, domain.Command{Action: "heartbeat_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"fence": float64(1)}})
+		ex = executionFor(&m.state, "i")
+		if ex.State != "running" || ex.Reconciliation.ActionRequired || ex.LeaseUntil == nil || !ex.LeaseUntil.After(oldLease) {
+			t.Fatalf("heartbeat did not resume and renew lease: %+v", ex)
+		}
+		if m.state.ExecutionEvents[0].Resolution.ResolvedAt == nil {
+			t.Fatal("continuation event was not resolved")
+		}
+	})
+	t.Run("record_progress", func(t *testing.T) {
+		s, m := fixture(t)
+		exec(t, s, domain.Command{Action: "claim_execution", ProductID: "p", IntegrationID: "i", Data: map[string]any{"orchestrator_id": "orch", "agent_id": "worker"}})
+		ex := executionFor(&m.state, "i")
+		ex.State = "exited_incomplete"
+		ex.Reconciliation.ActionRequired = true
+		ex.Reconciliation.Reason = "turn ended with unfinished group work"
+		m.state.ExecutionEvents = append(m.state.ExecutionEvents, domain.ExecutionEvent{ID: "continuation", ProductID: "p", IntegrationID: "i", Type: "execution_continuation_required"})
+		exec(t, s, domain.Command{Action: "record_progress", ProductID: "p", FeatureID: "f", IntegrationID: "i", Data: map[string]any{"title": "Resumed", "execution_fence": float64(1)}})
+		ex = executionFor(&m.state, "i")
+		if ex.State != "running" || ex.Reconciliation.ActionRequired || ex.LeaseUntil == nil || !ex.LeaseUntil.After(time.Now().UTC()) {
+			t.Fatalf("progress did not resume and renew lease: %+v", ex)
+		}
+		if m.state.ExecutionEvents[0].Resolution.ResolvedAt == nil {
+			t.Fatal("continuation event was not resolved")
+		}
+	})
 }
 
 func TestExecutionEventCursorDueFiltersAndClaimCAS(t *testing.T) {

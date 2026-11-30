@@ -3,6 +3,7 @@ package domain
 import "time"
 
 const (
+	EventFeatureUnstaffed      = "feature_unstaffed"
 	EventGroupIdle             = "group_idle"
 	EventGroupWaitTimeout      = "group_wait_timeout"
 	EventGroupMemberActionable = "group_member_actionable"
@@ -12,6 +13,17 @@ const (
 	MaxExecutionIdlePreview    = 10
 	MaxExecutionEventPageBytes = 1 << 20
 )
+
+type ExecutionFeatureUnstaffedPayload struct {
+	FeatureTitle     string                                 `json:"feature_title"`
+	Integrations     []ExecutionFeatureUnstaffedIntegration `json:"integrations"`
+	IntegrationTotal int                                    `json:"integration_total"`
+}
+type ExecutionFeatureUnstaffedIntegration struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Title  string `json:"title"`
+}
 
 func IsGroupIdleEvent(eventType string) bool {
 	switch eventType {

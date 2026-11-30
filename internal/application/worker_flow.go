@@ -473,6 +473,7 @@ func (s *Service) finishFlowRelease(ctx context.Context, op domain.ExternalOpera
 			}
 			in.Status = "released"
 			in.UpdatedAt = now
+			raiseUnstaffedFeature(st, in.FeatureID, now, in.ID)
 			b, _ := json.Marshal(in)
 			var snapshot domain.Integration
 			_ = json.Unmarshal(b, &snapshot)
