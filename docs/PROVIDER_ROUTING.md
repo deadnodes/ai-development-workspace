@@ -86,6 +86,16 @@ Product role assignments remain unchanged.
 ~/bin/rcp-quota-fallback --select-provider # new independent worker preference
 ```
 
+Forward Claude-to-Codex creation saves `replacement_prepared`, the imported
+thread UUID and the deterministic replacement session name before tmux starts.
+A lost creation acknowledgement is recovered by ordinary wakes or periodic
+maintenance: require exactly one pane in that predeclared session, then verify
+its actual executable, exact thread argument, PID and UTC process birth before
+saving `started`. Existing legacy `imported` records use the same verification.
+Adoption needs no new quota probe; creating a missing replacement still does.
+Unknown/wrong identities fail closed, without respawn, overwrite or source CONT.
+Both recovery entry points enforce the allowed provider list.
+
 New Codex workers persist a unique thread UUID BEFORE any process/model starts.
 The temporary creator materializes that UUID with one fixed host registration
 history item and a persisted read before closing. This starts no model/tool turn;

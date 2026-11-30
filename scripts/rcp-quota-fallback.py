@@ -164,6 +164,53 @@ def verify_replacement(route, config):
         raise RuntimeError('replacement process identity changed')
 
 
+def recover_forward_replacement(route, config, journal, key):
+    """Persist creation intent, then adopt only the exact predeclared Codex."""
+    session = 'rcp-codex-' + key
+    if not UUID.fullmatch(route.get('thread_id', '')):
+        raise RuntimeError('invalid imported Codex thread')
+    if route.get('replacement_session', session) != session:
+        raise RuntimeError('replacement creation intent changed')
+    # Also upgrades legacy imported records. The source is verified frozen by
+    # the caller, and the unique imported UUID already exists in this journal.
+    route.update(replacement_session=session, stage='replacement_prepared')
+    save(Path(config['state_file']), journal)
+    tmux = config['tmux_path']
+    exists = subprocess.run([tmux, 'has-session', '-t', '=' + session], capture_output=True).returncode == 0
+    if not exists:
+        if not quota(config)['available']:
+            raise RuntimeError('Codex subscription unavailable before replacement start')
+        # A crash or lost tmux ACK leaves replacement_prepared recoverable.
+        # Never respawn/overwrite a pane, or create under another name.
+        run([tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session,
+             '-c', route['cwd'], config['codex_path'], 'resume', '--no-alt-screen', route['thread_id']])
+    deadline = time.monotonic() + 5
+    while True:
+        panes = run([tmux, 'list-panes', '-s', '-t', '=' + session, '-F',
+                     '#{session_name}:#{window_index}.#{pane_index}|#{pane_id}']).splitlines()
+        if len(panes) != 1 or '|' not in panes[0]:
+            raise RuntimeError('replacement session has unexpected panes')
+        target, pane = panes[0].split('|', 1)
+        if not TARGET.fullmatch(target) or target.split(':', 1)[0] != session:
+            raise RuntimeError('replacement session identity changed')
+        if not re.fullmatch(r'%[0-9]+', pane):
+            raise RuntimeError('invalid replacement pane')
+        pid = int(run([tmux, 'display-message', '-p', '-t', pane, '#{pane_pid}']))
+        candidate = dict(route, target=target, target_pane=pane, target_pid=pid,
+                         target_start=process_start(pid))
+        try:
+            verify_replacement(candidate, config)
+            break
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)  # tmux may still be execing the predeclared argv.
+    verify_stopped(route, config)
+    route.update(target=target, target_pane=pane, target_pid=pid,
+                 target_start=candidate['target_start'], stage='started')
+    save(Path(config['state_file']), journal)
+
+
 def quota(config):
     return json.loads(run([config['node_path'], config['probe_path'], config['plugin_root']],
                           timeout=25, cwd=config['workspace']))
@@ -195,7 +242,7 @@ def forward_handoff(request, config, journal):
             save(Path(config['state_file']), journal)
         verify_stopped(route, config)
         # Sticky target: never revert merely because the Claude quota reset.
-        if route.get('target'):
+        if route.get('target') and route.get('stage') not in ('imported', 'replacement_prepared'):
             verify_replacement(route, config)
             if not quota(config)['available']:
                 raise RuntimeError('Codex subscription unavailable; both providers waiting')
@@ -233,7 +280,7 @@ def forward_handoff(request, config, journal):
         route['stage'] = 'suspended'
         save(Path(config['state_file']), journal)
         verify_stopped(route, config)
-    if not availability_checked and not quota(config)['available']:
+    if not route.get('thread_id') and not availability_checked and not quota(config)['available']:
         raise RuntimeError('Codex subscription unavailable before import/start')
     if not route.get('thread_id'):
         result = json.loads(run([config['node_path'], Path(config['plugin_root']) / 'scripts/codex-companion.mjs',
@@ -245,23 +292,7 @@ def forward_handoff(request, config, journal):
         route['thread_id'] = thread_id
         route['stage'] = 'imported'
         save(Path(config['state_file']), journal)
-    session = 'rcp-codex-' + key
-    tmux = config['tmux_path']
-    exists = subprocess.run([tmux, 'has-session', '-t', '=' + session], capture_output=True).returncode == 0
-    if exists and not route.get('target_pane'):
-        raise RuntimeError('replacement name exists without journal identity')
-    if not exists:
-        # Pass argv after --; never interpret a prompt or a session ID as shell code.
-        pane = run([tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session,
-                    '-c', route['cwd'], config['codex_path'], 'resume', '--no-alt-screen',
-                    route['thread_id']])
-        route['target_pane'] = pane
-        route['target'] = run([tmux, 'display-message', '-p', '-t', pane,
-                               '#{session_name}:#{window_index}.#{pane_index}'])
-        route['stage'] = 'started'
-        route['target_pid'] = int(run([tmux, 'display-message', '-p', '-t', pane, '#{pane_pid}']))
-        route['target_start'] = process_start(route['target_pid'])
-        save(Path(config['state_file']), journal)
+    recover_forward_replacement(route, config, journal, key)
     verify_stopped(route, config)
     verify_replacement(route, config)
     return dict(kind='codex', session_ref=route['thread_id'], tmux_target=route['target'])
@@ -577,7 +608,9 @@ def handoff(request, config, journal):
         if 'claude_code' not in allowed:
             raise RuntimeError('returned provider not allowed')
         return return_result(route)
-    if route.get('stage') in ['prepared', 'suspended', 'imported']:
+    if route.get('stage') in ['prepared', 'suspended', 'imported', 'replacement_prepared']:
+        if 'codex' not in allowed:
+            raise RuntimeError('Codex recovery provider is not allowed')
         retry = dict(request, kind='claude_code', tmux_target=route['source_target'],
                      pane_id=route['source_pane'], session_ref=route['source_session'])
         return forward_handoff(retry, config, journal)
@@ -675,6 +708,16 @@ def launch_codex_worker(session, brief, config, journal, reconcile=False):
     return codex_result(route)
 
 
+def maintain_route(route, config, journal, allowed):
+    if route.get('stage') in ('imported', 'replacement_prepared'):
+        if 'codex' not in allowed:
+            raise RuntimeError('Codex recovery provider is not allowed')
+        return forward_handoff(dict(kind='claude_code', tmux_target=route['source_target'],
+                                    pane_id=route['source_pane'], session_ref=route['source_session']),
+                               config, journal)
+    return maybe_return(route, config, journal)
+
+
 def main():
     os.umask(0o077)
     config = json.loads(CONFIG.read_text())
@@ -743,7 +786,7 @@ def main():
                 eligible = []
                 for route in list(journal.values()):
                     kind = route.get('executor_kind', 'orchestrator' if route['source_target'].startswith('orch-') else 'worker')
-                    if (kind == 'worker') != worker or route.get('stage') in ['returned', 'superseded', 'prepared', 'suspended', 'imported', 'worker_prepared']:
+                    if (kind == 'worker') != worker or route.get('stage') in ['returned', 'superseded', 'prepared', 'suspended', 'worker_prepared']:
                         continue
                     eligible.append(route)
                 cursor_path = state.with_name('provider-maintenance-cursor.json')
@@ -755,7 +798,7 @@ def main():
                     cursor[cursor_key] = index+1
                     save(cursor_path, cursor)
                     try:
-                        if maybe_return(route, config, journal):
+                        if maintain_route(route, config, journal, allowed):
                             count += 1
                     except Exception as error:
                         deferred += 1

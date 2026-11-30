@@ -410,5 +410,132 @@ class ReturnTests(unittest.TestCase):
             self.assertIsNone(quota.returned_claude_pid(self.config,'%3','other-session'))
 
 
+
+
+class ForwardCreationRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = dict(state_file=str(Path(self.temp.name)/'routes.json'),
+                           tmux_path='/tmux', codex_path='/codex')
+        self.request = dict(kind='claude_code', tmux_target='orch:0.0', pane_id='%1')
+        self.key = quota.hashlib.sha256(b'orch:0.0').hexdigest()[:12]
+        self.target = 'rcp-codex-'+self.key+':0.0'
+        self.route = dict(source_target='orch:0.0', source_pane='%1', source_session='claude',
+                          stage='imported', thread_id='00000000-0000-4000-8000-000000000001', cwd=self.temp.name)
+        self.journal = {self.key:self.route}
+        self.exists = False
+        self.created = 0
+        self.fail_ack = False
+
+    def command(self, argv, **kwargs):
+        if 'new-session' in argv:
+            row = json.loads(Path(self.config['state_file']).read_text())[self.key]
+            self.assertEqual(row['stage'], 'replacement_prepared')
+            self.assertEqual(row['replacement_session'], self.target.split(':')[0])
+            self.assertEqual(row['thread_id'], self.route['thread_id'])
+            self.created += 1
+            self.exists = True
+            if self.fail_ack:
+                raise TimeoutError('lost tmux acknowledgement')
+            return '%2'
+        if 'list-panes' in argv:
+            return self.target+'|%2'
+        if argv[-1]=='#{pane_pid}':
+            return '201'
+        raise AssertionError(argv)
+
+    def context(self):
+        from contextlib import ExitStack
+        stack=ExitStack()
+        stack.enter_context(patch.object(quota, 'run', side_effect=self.command))
+        stack.enter_context(patch.object(quota.subprocess, 'run', side_effect=lambda *a,**k:types.SimpleNamespace(returncode=0 if self.exists else 1)))
+        stack.enter_context(patch.object(quota, 'process_start', return_value='UTC birth'))
+        stack.enter_context(patch.object(quota, 'verify_stopped'))
+        stack.enter_context(patch.object(quota, 'verify_replacement'))
+        return stack
+
+    def test_lost_creation_ack_recovers_durable_intent_without_second_process(self):
+        self.fail_ack=True
+        with self.context(), patch.object(quota, 'quota', return_value={'available':True}):
+            with self.assertRaises(TimeoutError):
+                quota.forward_handoff(self.request, self.config, self.journal)
+        self.journal=json.loads(Path(self.config['state_file']).read_text())
+        self.route=self.journal[self.key]
+        self.assertNotIn('target_pid', self.route)
+        with self.context(), patch.object(quota, 'quota', side_effect=AssertionError('adoption must not need quota')):
+            result=quota.handoff(self.request, self.config, self.journal)
+        self.assertEqual(result['tmux_target'], self.target)
+        self.assertEqual(self.route['stage'], 'started')
+        self.assertEqual(self.created,1)
+
+    def test_legacy_imported_route_adopts_exact_existing_replacement(self):
+        self.exists=True
+        with self.context(), patch.object(quota, 'quota', side_effect=AssertionError('health')):
+            quota.forward_handoff(self.request, self.config, self.journal)
+        self.assertEqual(self.created,0)
+        self.assertEqual(self.route['target_pid'],201)
+
+    def test_failed_new_start_stays_retryable_without_identity(self):
+        with self.context(), patch.object(quota, 'quota', return_value={'available':False}):
+            with self.assertRaisesRegex(RuntimeError,'before replacement start'):
+                quota.forward_handoff(self.request, self.config, self.journal)
+        self.assertEqual(self.route['stage'],'replacement_prepared')
+        self.assertNotIn('target_pid',self.route)
+        self.assertEqual(self.created,0)
+
+    def test_existing_wrong_process_never_becomes_started(self):
+        self.exists=True
+        with self.context(), patch.object(quota, 'verify_replacement', side_effect=RuntimeError('not Codex')), \
+                patch.object(quota.time,'monotonic',side_effect=[0,6]):
+            with self.assertRaisesRegex(RuntimeError,'not Codex'):
+                quota.forward_handoff(self.request,self.config,self.journal)
+        self.assertEqual(self.route['stage'],'replacement_prepared')
+        self.assertNotIn('target_pid',self.route)
+        self.assertEqual(self.created,0)
+
+    def test_ambiguous_panes_fail_without_adopting_or_starting(self):
+        self.exists=True
+        with self.context(), patch.object(quota,'run',return_value=self.target+'|%2\n'+self.target+'|%3'):
+            with self.assertRaisesRegex(RuntimeError,'unexpected panes'):
+                quota.forward_handoff(self.request,self.config,self.journal)
+        self.assertNotIn('target_pid',self.route)
+        self.assertEqual(self.created,0)
+
+    def test_maintenance_recovers_imported_route_instead_of_skipping_it(self):
+        with patch.object(quota,'forward_handoff',return_value={'kind':'codex'}) as recover, \
+                patch.object(quota,'maybe_return') as reverse:
+            self.assertEqual(quota.maintain_route(self.route,self.config,self.journal,['codex','claude_code']),{'kind':'codex'})
+        recover.assert_called_once()
+        reverse.assert_not_called()
+
+    def test_changed_creation_intent_fails_closed(self):
+        self.route['replacement_session']='different'
+        with self.context():
+            with self.assertRaisesRegex(RuntimeError,'intent changed'):
+                quota.forward_handoff(self.request,self.config,self.journal)
+        self.assertEqual(self.created,0)
+
+    def test_maintenance_cannot_recover_disallowed_codex(self):
+        with patch.object(quota,'forward_handoff') as recover:
+            with self.assertRaisesRegex(RuntimeError,'not allowed'):
+                quota.maintain_route(self.route,self.config,self.journal,['claude_code'])
+        recover.assert_not_called()
+
+    def test_wake_cannot_recover_disallowed_codex(self):
+        self.request['allowed_kinds']=['claude_code']
+        with patch.object(quota,'forward_handoff') as recover:
+            with self.assertRaisesRegex(RuntimeError,'not allowed'):
+                quota.handoff(self.request,self.config,self.journal)
+        recover.assert_not_called()
+
+    def test_nonzero_tmux_indices_are_discovered_and_verified(self):
+        self.exists=True
+        self.target=self.target.replace(':0.0',':1.2')
+        with self.context():
+            quota.forward_handoff(self.request,self.config,self.journal)
+        self.assertEqual(self.route['target'],self.target)
+        self.assertEqual(self.created,0)
+
 if __name__ == '__main__':
     unittest.main()
