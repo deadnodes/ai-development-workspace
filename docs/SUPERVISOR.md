@@ -338,3 +338,73 @@ feature is delivered to the owning execution group's orchestrator, the latest
 Product group with a harness, or a registered user orchestrator. A new claim,
 open owner question, feature closure, or completion of all integrations resolves
 the event with `feature staffed or closed` evidence.
+
+## Subscription quota fallback
+
+The optional absolute executable path `quota_fallback_path` enables a host-local
+Claude Code → Codex routing hook. For example, after installing the reviewed
+`scripts/rcp-quota-fallback.py` helper on the Mac mini:
+
+```json
+{
+  "quota_fallback_path": "/Users/me/bin/rcp-quota-fallback"
+}
+```
+
+Keep the other supervisor settings. This is an external host adapter, not a
+server-side model provider or a change to release authorization. The official
+`openai/codex-plugin-cc` plugin supplies Claude-side delegation and transcript
+transfer, but the supervisor invokes its own executable hook so a new Claude
+model turn is not needed after Claude reaches its subscription limit.
+
+The supervisor calls the helper for Claude continuation wakes (not MCP reconnect)
+with one JSON object on stdin:
+
+```json
+{
+  "kind": "claude_code",
+  "session_ref": "original-session",
+  "tmux_target": "orch:0.0",
+  "pane_id": "%1",
+  "group_id": "group-id",
+  "quota_blocked": true
+}
+```
+
+The request deliberately contains no credential, event body or wake prompt.
+The helper must use host-owned configuration, validate the original process and
+pane identity, confirm the target Codex account has available subscription usage,
+and quiesce the source before authorizing a replacement. It must refuse while
+the source has active tool/executor descendants. Preserve the original transcript
+and session; never kill active work to obtain a fallback. A durable local lock
+and sticky route are required to survive supervisor restarts and concurrent
+requests. Keep the selected Codex route after Claude's reset rather than
+automatically restarting the original writer.
+
+A replacement response is:
+
+```json
+{
+  "kind": "codex",
+  "session_ref": "replacement-session",
+  "tmux_target": "codex-fallback:0.0"
+}
+```
+
+The target must be a different existing pane, with an exact named
+`session:window.pane` target and valid session reference. The supervisor validates
+and binds that pane before applying its ordinary idle/paste/acceptance checks.
+The helper must not print status lines on stdout: output is one strict JSON
+object, limited to 16 KiB, and helper execution shares the wake timeout.
+An empty `{}` response means use the healthy original Claude pane; it is rejected
+when that pane shows an exhausted subscription. Nonzero exits, malformed output,
+unavailable replacement quota and invalid targets fail the wake without
+claiming delivery. The helper is called again on later Claude wakes so a saved
+route remains effective even after the source footer changes.
+
+Recent explicit subscription-limit UI blocks submission regardless of whether
+the hook is enabled. Old quota messages outside the recent footer do not trigger
+a switch. The replacement Codex pane is also checked before submitting and during
+acceptance verification. A quota failure never counts as a delivered turn.
+The supervisor never recursively switches a blocked Codex pane or spends API
+credits as a substitute for subscription availability.

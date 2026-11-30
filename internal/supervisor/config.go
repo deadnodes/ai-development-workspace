@@ -12,36 +12,37 @@ import (
 )
 
 type Config struct {
-	RCPURL         string        `json:"rcp_url"`
-	Profile        string        `json:"profile,omitempty"`
-	TokenEnv       string        `json:"token_env,omitempty"`
-	SupervisorID   string        `json:"supervisor_id"`
-	ProductIDs     []string      `json:"product_ids"`
-	PollInterval   string        `json:"poll_interval,omitempty"`
-	IdleWindow     string        `json:"idle_window,omitempty"`
-	WakeTimeout    string        `json:"wake_timeout,omitempty"`
-	VerifyWindow   string        `json:"verify_for,omitempty"`
-	SubmitDelay    string        `json:"submit_delay,omitempty"`
-	RateLimit      string        `json:"rate_limit,omitempty"`
-	IdleRateLimit  string        `json:"idle_rate_limit,omitempty"`
-	OwnerRateLimit string        `json:"owner_blocked_rate_limit,omitempty"`
-	ActiveMarkers  []string      `json:"active_markers,omitempty"`
-	AllowedKinds   []string      `json:"allowed_kinds,omitempty"`
-	HeadlessKinds  []string      `json:"headless_kinds,omitempty"`
-	StateFile      string        `json:"state_file,omitempty"`
-	MCPServerName  string        `json:"mcp_server_name,omitempty"`
-	TmuxPath       string        `json:"tmux_path,omitempty"`
-	CodexPath      string        `json:"codex_path,omitempty"`
-	ClaudePath     string        `json:"claude_path,omitempty"`
-	PgrepPath      string        `json:"pgrep_path,omitempty"`
-	PollEvery      time.Duration `json:"-"`
-	IdleFor        time.Duration `json:"-"`
-	WakeFor        time.Duration `json:"-"`
-	VerifyFor      time.Duration `json:"-"`
-	SubmitFor      time.Duration `json:"-"`
-	RateFor        time.Duration `json:"-"`
-	IdleRateFor    time.Duration `json:"-"`
-	OwnerRateFor   time.Duration `json:"-"`
+	RCPURL            string        `json:"rcp_url"`
+	Profile           string        `json:"profile,omitempty"`
+	TokenEnv          string        `json:"token_env,omitempty"`
+	SupervisorID      string        `json:"supervisor_id"`
+	ProductIDs        []string      `json:"product_ids"`
+	PollInterval      string        `json:"poll_interval,omitempty"`
+	IdleWindow        string        `json:"idle_window,omitempty"`
+	WakeTimeout       string        `json:"wake_timeout,omitempty"`
+	VerifyWindow      string        `json:"verify_for,omitempty"`
+	SubmitDelay       string        `json:"submit_delay,omitempty"`
+	RateLimit         string        `json:"rate_limit,omitempty"`
+	IdleRateLimit     string        `json:"idle_rate_limit,omitempty"`
+	OwnerRateLimit    string        `json:"owner_blocked_rate_limit,omitempty"`
+	ActiveMarkers     []string      `json:"active_markers,omitempty"`
+	AllowedKinds      []string      `json:"allowed_kinds,omitempty"`
+	HeadlessKinds     []string      `json:"headless_kinds,omitempty"`
+	StateFile         string        `json:"state_file,omitempty"`
+	MCPServerName     string        `json:"mcp_server_name,omitempty"`
+	TmuxPath          string        `json:"tmux_path,omitempty"`
+	CodexPath         string        `json:"codex_path,omitempty"`
+	ClaudePath        string        `json:"claude_path,omitempty"`
+	QuotaFallbackPath string        `json:"quota_fallback_path,omitempty"`
+	PgrepPath         string        `json:"pgrep_path,omitempty"`
+	PollEvery         time.Duration `json:"-"`
+	IdleFor           time.Duration `json:"-"`
+	WakeFor           time.Duration `json:"-"`
+	VerifyFor         time.Duration `json:"-"`
+	SubmitFor         time.Duration `json:"-"`
+	RateFor           time.Duration `json:"-"`
+	IdleRateFor       time.Duration `json:"-"`
+	OwnerRateFor      time.Duration `json:"-"`
 }
 
 var (
@@ -82,6 +83,9 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func (c *Config) Normalize() error {
+	if c.QuotaFallbackPath != "" && (!filepath.IsAbs(c.QuotaFallbackPath) || strings.ContainsAny(c.QuotaFallbackPath, "\x00\r\n")) {
+		return errors.New("quota_fallback_path must be an absolute executable path")
+	}
 	if c.RCPURL == "" || c.SupervisorID == "" || len(c.ProductIDs) == 0 || (c.Profile != "" && c.TokenEnv != "") {
 		return errors.New("rcp_url, supervisor_id and product_ids are required; choose profile or token_env")
 	}

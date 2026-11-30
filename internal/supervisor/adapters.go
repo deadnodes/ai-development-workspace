@@ -87,6 +87,20 @@ func (a ExecAdapter) wakeTmux(ctx context.Context, req WakeRequest, paneID strin
 	if err != nil {
 		return WakeResult{Outcome: Failed, Detail: "tmux pane unavailable"}
 	}
+	// Quota failures are not accepted turns. Never keep submitting to a blocked
+	// provider, including when fallback is deliberately disabled.
+	if req.Kind == "claude_code" && req.Confirmation == "" && a.Config.QuotaFallbackPath != "" {
+		routed, routeErr := a.quotaFallback(ctx, req, paneID, before)
+		if routeErr != nil {
+			return WakeResult{Outcome: Failed, Detail: "quota fallback unavailable"}
+		}
+		if routed != nil {
+			return a.wakeTmux(ctx, *routed, routed.tmux.pane)
+		}
+	}
+	if paneQuotaBlocked(before) {
+		return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
+	}
 	if req.IdleCheck && paneActive(before, a.Config.ActiveMarkers) {
 		return WakeResult{Outcome: SkippedActive, Detail: "active pane"}
 	}
@@ -104,6 +118,9 @@ func (a ExecAdapter) wakeTmux(ctx context.Context, req WakeRequest, paneID strin
 	after, err := a.capture(ctx, paneID)
 	if err != nil {
 		return WakeResult{Outcome: Failed, Detail: "tmux pane unavailable"}
+	}
+	if paneQuotaBlocked(after) {
+		return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
 	}
 	if req.IdleCheck && (paneActive(after, a.Config.ActiveMarkers) || paneHash(before) != paneHash(after)) {
 		return WakeResult{Outcome: SkippedActive, Detail: "active or changing pane"}
@@ -147,6 +164,9 @@ func (a ExecAdapter) wakeTmux(ctx context.Context, req WakeRequest, paneID strin
 	retried := false
 	for {
 		pane, e := a.capture(verifyCtx, paneID)
+		if e == nil && paneQuotaBlocked(pane) {
+			return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
+		}
 		if e == nil && req.Confirmation != "" && strings.Count(strings.ToLower(string(pane)), strings.ToLower(req.Confirmation)) > confirmationCount {
 			return WakeResult{Outcome: Delivered, Detail: "confirmation observed"}
 		}
