@@ -87,10 +87,25 @@ Product role assignments remain unchanged.
 ```
 
 New Codex workers persist a unique thread UUID BEFORE any process/model starts.
+The temporary creator materializes that UUID with one fixed host registration
+history item and a persisted read before closing. This starts no model/tool turn;
+otherwise an empty thread can disappear before another client resumes it.
 Registration is saved before bootstrap is durably queued. Interrupted launches
 reconcile that same identity without a second writer. Existing blocked workers
 transfer through `--switch-worker w-NAME:0.0`; the returned replacement is woken
 by the orchestrator.
+
+Worker bootstrap is an outbox with an immutable prompt, SHA256 and client message
+UUID. Connection/setup failures leave `prepared` retryable. Immediately before
+the native queue write the helper saves `inflight`; a matching pending queue
+item or persisted user-message receipt confirms `queued`/`delivered`. A lost
+acknowledgement is reconciled through those receipts, including on
+`--reconcile-worker`. The old attempted flag is never treated as delivery proof.
+The native API does not deduplicate enqueue calls. If a write may have happened
+and neither receipt is yet visible, the helper keeps an explicit `unknown`
+pending state and fails the launch/reconciliation visibly. It keeps checking
+for a receipt on retry, without blindly submitting the brief twice. Do not clear
+that state or issue a second manual bootstrap while delivery is unresolved.
 
 Return stages persist before process changes. Interrupted successor transfers
 retry their saved source identity. Return retries certify the same completed
@@ -101,6 +116,10 @@ restored into its verified dead pane. This avoids the CLI's interactive archived
 conversation prompt. No force flag is used: tmux
 atomically refuses a live replacement. Rollback is journaled and retryable.
 An existing/unknown Claude pane forbids rollback. Uncertainty fails closed.
+After a create-before-save crash, the helper first adopts the predeclared exact
+Claude UUID/pane/process, even if a new subscription probe would fail. Readiness
+only gates creating a new Claude; a wrong or incomplete existing identity defers
+without rolling back Codex or starting another Claude.
 
 Never manually CONT archived Claude or revive old Codex alongside its replacement.
 Preserve `~/.config/release-control/quota-routes.json`. Backups live under

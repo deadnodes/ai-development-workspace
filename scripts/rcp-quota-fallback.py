@@ -445,17 +445,19 @@ def maybe_return(route, config, journal):
     if route['stage'] == 'return_stopped':
         # Re-certify on every retry. A returned session never starts over active Codex.
         wait_unloaded(config, route, route['return_turn_id'], timeout=3)
-        if not claude_health(config)['available']:
-            # No Claude has started yet. Restore the same saved Codex thread,
-            # rather than leaving available work stranded by a failed re-probe.
-            rollback_codex(route, config, journal)
-            raise RuntimeError('Claude availability expired after Codex checkpoint')
         session = route['return_tmux_session']
         tmux = config['tmux_path']
         exists = subprocess.run([tmux, 'has-session', '-t', '='+session], capture_output=True).returncode == 0
         if exists:
+            # Creation may have succeeded before a crash saved the identity.
+            # Recover that exact UUID even if subscription health now fails;
+            # readiness gates new starts, not adoption of an existing actor.
             pane = run([tmux, 'display-message', '-p', '-t', session+':0.0', '#{pane_id}'])
         else:
+            if not claude_health(config)['available']:
+                # No Claude exists. Restore only the same saved Codex thread.
+                rollback_codex(route, config, journal)
+                raise RuntimeError('Claude availability expired after Codex checkpoint')
             pane = run([tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session,
                         '-c', route['cwd'], config['claude_parent_path'], config['claude_path'], '--session-id', route['return_session'],
                         '--name', 'rcp-subscription-return', bootstrap(route)])
@@ -644,15 +646,32 @@ def launch_codex_worker(session, brief, config, journal, reconcile=False):
         # A repeated launch never replaces a later provider or creates a writer.
         return dict(existing=True, stage=route.get('stage'))
     verify_replacement(route, config)
-    if not route.get('worker_bootstrap_attempted'):
+    if not route.get('worker_bootstrap_id'):
         prompt = ('Ты исполнитель DeadNodes, сессия '+session+'. Загрузи deadnodes-worker-role '
-                  'или встроенный rcp-worker и mac-provider-routing из RCP. Бриф: '+str(path)+'. '
+                  'или встроенный rcp-worker и mac-provider-routing из RCP. Бриф: '+route['brief_path']+'. '
                   'Контекст и текущее состояние бери из RCP, отвечай по-русски.')
-        route['worker_bootstrap_attempted'] = True
+        route.update(worker_bootstrap_id=str(uuid.uuid4()), worker_bootstrap_prompt=prompt,
+                     worker_bootstrap_prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                     worker_bootstrap_state='inflight' if route.get('worker_bootstrap_attempted') else 'prepared',
+                     worker_bootstrap_legacy=bool(route.get('worker_bootstrap_attempted')))
         save(Path(config['state_file']), journal)
-        # Durable native queue targets a thread UUID, never an unready UI/modal.
-        run([config['codex_path'], 'queue', '--thread', route['thread_id'], '--message', prompt, '--resume'],
-            timeout=25, cwd=route['cwd'])
+    if route.get('worker_bootstrap_state') not in ('queued', 'delivered'):
+        from rcp_codex_runtime import ensure_worker_bootstrap
+        def begin_attempt():
+            # Connection/setup/read failures before this boundary stay retryable.
+            # After a possible write, only positive queue/history proof can ACK.
+            route['worker_bootstrap_state'] = 'inflight'
+            save(Path(config['state_file']), journal)
+        result = ensure_worker_bootstrap(config, route, route['worker_bootstrap_prompt'], begin_attempt)
+        route['worker_bootstrap_state'] = result['status']
+        if result.get('client_id'):
+            route['worker_bootstrap_id'] = result['client_id']
+        if result['status'] in ('queued', 'delivered'):
+            route.pop('worker_bootstrap_attempted', None)
+            route.pop('worker_bootstrap_legacy', None)
+        save(Path(config['state_file']), journal)
+        if result['status'] not in ('queued', 'delivered'):
+            raise RuntimeError('worker bootstrap delivery is pending; no queue/history receipt yet')
     return codex_result(route)
 
 
@@ -746,7 +765,7 @@ def main():
             print(json.dumps(dict(maintained=count, deferred=deferred)))
             return
         if sys.argv[1:] == ['--routes']:
-            print(json.dumps([{k: route.get(k) for k in ('source_target', 'target', 'thread_id', 'stage', 'return_target', 'return_session', 'last_return_error')}
+            print(json.dumps([{k: route.get(k) for k in ('source_target', 'target', 'thread_id', 'stage', 'return_target', 'return_session', 'last_return_error', 'worker_bootstrap_state', 'worker_bootstrap_id')}
                               for route in journal.values()]))
             return
         if len(sys.argv) == 3 and sys.argv[1] == '--switch-worker':

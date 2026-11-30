@@ -237,5 +237,198 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('thread/unarchive', client.calls)
 
 
+BOOTSTRAP_ID = '87bc9ec0-58c3-4793-bde2-fbcd2f8f3021'
+LEGACY_ID = '3da323a0-3a85-4670-913b-1e6ee4f695af'
+
+
+class BootstrapClient:
+    def __init__(self):
+        self.queue = []
+        self.history = []
+        self.calls = []
+        self.closed = False
+
+    def request(self, method, params):
+        self.calls.append((method, params))
+        if method == 'thread/read':
+            return dict(thread=dict(id=THREAD, status=dict(type='idle')))
+        if method == 'thread/queue/list':
+            return dict(data=self.queue, nextCursor=None)
+        if method == 'thread/turns/list':
+            return dict(data=self.history, nextCursor=None)
+        if method == 'thread/queue/add':
+            value = dict(id='queue-1', clientUserMessageId=params['clientUserMessageId'], input=params['input'])
+            self.queue.append(value)
+            return dict(queuedSubmission=value)
+        raise AssertionError(method)
+
+    def close(self):
+        self.closed = True
+
+
+class BootstrapTests(unittest.TestCase):
+    prompt = 'Read the immutable worker brief from RCP.'
+
+    def route(self, **changes):
+        value = dict(thread_id=THREAD, worker_bootstrap_id=BOOTSTRAP_ID,
+                     worker_bootstrap_prompt=self.prompt,
+                     worker_bootstrap_prompt_sha256=runtime.hashlib.sha256(self.prompt.encode()).hexdigest(),
+                     worker_bootstrap_state='prepared')
+        value.update(changes)
+        return value
+
+    def row(self, identifier=BOOTSTRAP_ID, text=None):
+        return dict(id='queue-1', clientUserMessageId=identifier,
+                    input=[dict(type='text', text=self.prompt if text is None else text)])
+
+    def turn(self, identifier=BOOTSTRAP_ID, text=None):
+        return dict(id='turn-bootstrap', status='inProgress', itemsView='full',
+                    items=[dict(type='userMessage', clientId=identifier,
+                                content=[dict(type='text', text=self.prompt if text is None else text)])])
+
+    def test_first_submission_persists_attempt_before_one_network_write(self):
+        client, route = BootstrapClient(), self.route()
+        order = []
+        original = client.request
+        def request(method, params):
+            if method == 'thread/queue/add':
+                order.append('send')
+                self.assertEqual(route['worker_bootstrap_state'], 'inflight')
+            return original(method, params)
+        client.request = request
+        def begin():
+            order.append('persist')
+            route['worker_bootstrap_state'] = 'inflight'
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, route, self.prompt, begin)
+        self.assertEqual(order, ['persist', 'send'])
+        self.assertEqual(result['status'], 'queued')
+        self.assertEqual(result['client_id'], BOOTSTRAP_ID)
+        self.assertFalse(any('resume' in method or method == 'turn/start' for method, _ in client.calls))
+
+    def test_connection_failure_before_persist_keeps_prepared_retryable(self):
+        route = self.route()
+        with patch.object(runtime, 'RuntimeClient', side_effect=OSError('unavailable')):
+            called = []
+            with self.assertRaises(OSError):
+                runtime.ensure_worker_bootstrap({}, route, self.prompt, lambda: called.append(True))
+        self.assertEqual(called, [])
+        self.assertEqual(route['worker_bootstrap_state'], 'prepared')
+
+    def test_journal_save_failure_never_sends(self):
+        client, route = BootstrapClient(), self.route()
+        def begin():
+            raise OSError('disk full')
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaises(OSError):
+                runtime.ensure_worker_bootstrap({}, route, self.prompt, begin)
+        self.assertNotIn('thread/queue/add', [method for method, _ in client.calls])
+
+    def test_pending_queue_proof_recovers_crash_before_local_ack(self):
+        client = BootstrapClient()
+        client.queue = [self.row()]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, self.route(worker_bootstrap_state='inflight'), self.prompt)
+        self.assertEqual(result['status'], 'queued')
+        self.assertNotIn('thread/queue/add', [method for method, _ in client.calls])
+
+    def test_history_client_id_proves_admission_after_queue_is_consumed(self):
+        client = BootstrapClient()
+        client.history = [self.turn()]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, self.route(worker_bootstrap_state='inflight'), self.prompt)
+        self.assertEqual(result['status'], 'delivered')
+        self.assertEqual(result['turn_id'], 'turn-bootstrap')
+        self.assertNotIn('thread/queue/add', [method for method, _ in client.calls])
+
+    def test_unknown_admission_gap_is_visible_and_never_replayed(self):
+        client = BootstrapClient()
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, self.route(worker_bootstrap_state='inflight'), self.prompt,
+                                                     lambda: self.fail('inflight cannot begin again'))
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('uncertain', result['reason'])
+        self.assertNotIn('thread/queue/add', [method for method, _ in client.calls])
+
+    def test_reply_loss_after_persistence_reconciles_without_second_enqueue(self):
+        client, route = BootstrapClient(), self.route()
+        original = client.request
+        def request(method, params):
+            value = original(method, params)
+            if method == 'thread/queue/add':
+                raise ConnectionError('reply lost after persistence')
+            return value
+        client.request = request
+        def begin():
+            route['worker_bootstrap_state'] = 'inflight'
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            first = runtime.ensure_worker_bootstrap({}, route, self.prompt, begin)
+            second = runtime.ensure_worker_bootstrap({}, route, self.prompt)
+        self.assertEqual(first['status'], 'unknown')
+        self.assertEqual(second['status'], 'queued')
+        self.assertEqual(sum(method == 'thread/queue/add' for method, _ in client.calls), 1)
+
+    def test_exact_legacy_input_can_adopt_existing_client_identity(self):
+        client = BootstrapClient()
+        client.history = [self.turn(identifier=LEGACY_ID)]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, self.route(worker_bootstrap_state='inflight',
+                                                     worker_bootstrap_legacy=True), self.prompt)
+        self.assertTrue(result['legacy_adopted'])
+        self.assertEqual(result['client_id'], LEGACY_ID)
+        self.assertEqual(result['status'], 'delivered')
+
+    def test_ambiguous_legacy_attempt_never_adds_another_brief(self):
+        client = BootstrapClient()
+        client.history = [self.turn(identifier=LEGACY_ID), self.turn(identifier=CHILD)]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            result = runtime.ensure_worker_bootstrap({}, self.route(worker_bootstrap_state='inflight',
+                                                     worker_bootstrap_legacy=True), self.prompt)
+        self.assertEqual(result['status'], 'unknown')
+        self.assertNotIn('thread/queue/add', [method for method, _ in client.calls])
+
+    def test_stable_identity_with_conflicting_payload_is_rejected(self):
+        client = BootstrapClient()
+        client.queue = [self.row(text='another task')]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'conflicting input'):
+                runtime.ensure_worker_bootstrap({}, self.route(), self.prompt)
+
+    def test_immutable_prompt_change_fails_before_network(self):
+        with patch.object(runtime, 'RuntimeClient') as client:
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'immutable journal'):
+                runtime.ensure_worker_bootstrap({}, self.route(), 'changed brief')
+        client.assert_not_called()
+
+    def test_incomplete_queue_inventory_cannot_authorize_a_send(self):
+        client = BootstrapClient()
+        original = client.request
+        client.request = lambda method, params: dict(data=[], nextCursor='more') if method == 'thread/queue/list' else original(method, params)
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'Complete worker bootstrap queue'):
+                runtime.ensure_worker_bootstrap({}, self.route(), self.prompt, lambda: self.fail('must not persist'))
+
+    def test_duplicate_native_identity_is_not_mistaken_for_one_delivery(self):
+        client = BootstrapClient()
+        client.queue = [self.row(), self.row()]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'duplicate submissions'):
+                runtime.ensure_worker_bootstrap({}, self.route(), self.prompt)
+
+    def test_pending_proof_requires_a_nonempty_durable_queue_id(self):
+        client = BootstrapClient()
+        client.queue = [dict(self.row(), id='')]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'durable submission ID'):
+                runtime.ensure_worker_bootstrap({}, self.route(), self.prompt)
+
+    def test_delivered_proof_requires_a_nonempty_durable_turn_id(self):
+        client = BootstrapClient()
+        client.history = [dict(self.turn(), id=None)]
+        with patch.object(runtime, 'RuntimeClient', return_value=client):
+            with self.assertRaisesRegex(runtime.RuntimeNotReady, 'durable turn ID'):
+                runtime.ensure_worker_bootstrap({}, self.route(), self.prompt)
+
+
 if __name__ == '__main__':
     unittest.main()

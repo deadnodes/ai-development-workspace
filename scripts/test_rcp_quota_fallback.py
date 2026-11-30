@@ -95,7 +95,7 @@ class ReturnTests(unittest.TestCase):
         self.journal = {'route': self.route}
         self.snapshot = dict(turn_id='turn1', backend_pid=301, backend_start='start', summary='latest checkpoint')
         self.runtime = types.SimpleNamespace(checkpoint=Mock(return_value=self.snapshot), retire_idle=Mock(),
-                                             restore_idle=Mock(), wait_unloaded=Mock())
+                                             restore_idle=Mock(), wait_unloaded=Mock(), ensure_worker_bootstrap=Mock())
         self.module = patch.dict(sys.modules, {'rcp_codex_runtime':self.runtime})
         self.module.start()
         self.addCleanup(self.module.stop)
@@ -146,13 +146,48 @@ class ReturnTests(unittest.TestCase):
         self.assertEqual(self.route['stage'], 'return_waiting_unload')
 
     def test_expired_readiness_cannot_start_claude(self):
-        self.route.update(stage='return_stopped', return_turn_id='turn1')
+        self.route.update(stage='return_stopped', return_turn_id='turn1', return_tmux_session='claude-return')
         with patch.object(quota, 'claude_health', return_value={'available':False}), patch.object(quota, 'run') as commands, \
+                patch.object(quota.subprocess, 'run', return_value=types.SimpleNamespace(returncode=1)), \
                 patch.object(quota, 'rollback_codex') as rollback:
             with self.assertRaisesRegex(RuntimeError, 'availability expired'):
                 quota.maybe_return(self.route, self.config, self.journal)
         commands.assert_not_called()
         rollback.assert_called_once()
+
+    def test_existing_claude_is_adopted_without_health_or_rollback_after_crash(self):
+        self.route.update(stage='return_stopped', return_turn_id='turn1', return_tmux_session='claude-return',
+                          return_session='claude-uuid')
+        with patch.object(quota.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+                patch.object(quota, 'run', side_effect=['%3', 'claude-return:0.0']) as commands, \
+                patch.object(quota, 'returned_claude_pid', return_value=301), \
+                patch.object(quota, 'process_start', return_value='start'), \
+                patch.object(quota, 'verify_returned') as verify, \
+                patch.object(quota, 'claude_health', side_effect=AssertionError('failed readiness must not block adoption')), \
+                patch.object(quota, 'rollback_codex') as rollback:
+            result = quota.maybe_return(self.route, self.config, self.journal)
+        self.assertEqual(result, dict(kind='claude_code', session_ref='claude-uuid', tmux_target='claude-return:0.0'))
+        self.assertEqual(self.route['stage'], 'returned')
+        self.assertEqual(json.loads(Path(self.config['state_file']).read_text())['route']['return_pid'], 301)
+        self.assertFalse(any('new-session' in call.args[0] for call in commands.call_args_list))
+        rollback.assert_not_called()
+        verify.assert_called_once()
+
+    def test_existing_wrong_claude_identity_never_rolls_back_or_spawns(self):
+        self.route.update(stage='return_stopped', return_turn_id='turn1', return_tmux_session='claude-return',
+                          return_session='claude-uuid')
+        with patch.object(quota.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+                patch.object(quota, 'run', return_value='%3') as commands, \
+                patch.object(quota, 'returned_claude_pid', return_value=None), \
+                patch.object(quota.time, 'monotonic', side_effect=[0, 0, 13]), \
+                patch.object(quota.time, 'sleep'), patch.object(quota, 'claude_health') as health, \
+                patch.object(quota, 'rollback_codex') as rollback:
+            with self.assertRaisesRegex(RuntimeError, 'identity not ready'):
+                quota.maybe_return(self.route, self.config, self.journal)
+        health.assert_not_called()
+        rollback.assert_not_called()
+        self.assertEqual(self.route['stage'], 'return_stopped')
+        self.assertFalse(any('new-session' in call.args[0] for call in commands.call_args_list))
 
     def test_completed_route_resolves_old_codex_to_claude_without_transition(self):
         self.route.update(stage='returned', return_session='claude-id', return_target='claude:0.0', return_pane='%3')
@@ -210,12 +245,18 @@ class ReturnTests(unittest.TestCase):
                 return '%99'
             if argv[-1]=='#{pane_pid}':return '501'
             if argv[0]=='/usr/bin/env':return 'start'
-            if argv[1]=='queue':
-                row=next(iter(json.loads(Path(self.config['state_file']).read_text()).values()))
-                self.assertEqual(row['stage'],'started')
-                self.assertTrue(row['worker_bootstrap_attempted'])
-                return 'queued'
             raise AssertionError(argv)
+        def enqueue(config, route, prompt, begin):
+            row=next(iter(json.loads(Path(config['state_file']).read_text()).values()))
+            self.assertEqual(row['stage'], 'started')
+            self.assertEqual(row['worker_bootstrap_state'], 'prepared')
+            self.assertEqual(row['worker_bootstrap_prompt'], prompt)
+            begin()
+            row=next(iter(json.loads(Path(config['state_file']).read_text()).values()))
+            self.assertEqual(row['worker_bootstrap_state'], 'inflight')
+            self.assertEqual(row['worker_bootstrap_id'], route['worker_bootstrap_id'])
+            return {'status': 'queued'}
+        self.runtime.ensure_worker_bootstrap.side_effect=enqueue
         journal={}
         with patch.object(quota,'quota',return_value={'available':True}), \
                 patch.object(quota.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)), \
@@ -225,6 +266,64 @@ class ReturnTests(unittest.TestCase):
             before=len(calls)
             quota.launch_codex_worker('w-smoke',str(path),self.config,journal,reconcile=True)
             self.assertEqual(len(calls),before)  # No second thread, prompt or process on retry.
+        self.runtime.ensure_worker_bootstrap.assert_called_once()
+
+    def existing_worker(self):
+        path=Path(self.temp.name)/'brief.md'
+        path.write_text('smoke')
+        target='w-smoke:0.0'
+        row=dict(self.route, source_target=target, target=target, native_codex=True, brief_path=str(path))
+        key=quota.hashlib.sha256(target.encode()).hexdigest()[:12]
+        return path, row, {key: row}
+
+    def test_worker_bootstrap_setup_failure_retries_same_pending_message(self):
+        path, row, journal=self.existing_worker()
+        self.runtime.ensure_worker_bootstrap.side_effect=RuntimeError('socket unavailable before send')
+        with patch.object(quota, 'verify_replacement'), patch.object(quota, 'run') as commands:
+            with self.assertRaisesRegex(RuntimeError, 'socket unavailable'):
+                quota.launch_codex_worker('w-smoke', str(path), self.config, journal)
+            identifier=row['worker_bootstrap_id']
+            self.assertEqual(row['worker_bootstrap_state'], 'prepared')
+            def recover(config, route, prompt, begin):
+                self.assertEqual(route['worker_bootstrap_id'], identifier)
+                begin()
+                return {'status': 'queued'}
+            self.runtime.ensure_worker_bootstrap.side_effect=recover
+            quota.launch_codex_worker('w-smoke', str(path), self.config, journal, reconcile=True)
+        self.assertEqual(row['worker_bootstrap_state'], 'queued')
+        commands.assert_not_called()
+
+    def test_worker_lost_enqueue_ack_reconciles_without_replacing_actor(self):
+        path, row, journal=self.existing_worker()
+        def lose_ack(config, route, prompt, begin):
+            begin()
+            raise TimeoutError('ack lost after possible write')
+        self.runtime.ensure_worker_bootstrap.side_effect=lose_ack
+        with patch.object(quota, 'verify_replacement'), patch.object(quota, 'run') as commands:
+            with self.assertRaises(TimeoutError):
+                quota.launch_codex_worker('w-smoke', str(path), self.config, journal)
+            identifier=row['worker_bootstrap_id']
+            self.assertEqual(row['worker_bootstrap_state'], 'inflight')
+            self.runtime.ensure_worker_bootstrap.side_effect=None
+            self.runtime.ensure_worker_bootstrap.return_value={'status': 'delivered', 'client_id': identifier}
+            quota.launch_codex_worker('w-smoke', str(path), self.config, journal, reconcile=True)
+        self.assertEqual(row['worker_bootstrap_state'], 'delivered')
+        self.assertEqual(row['worker_bootstrap_id'], identifier)
+        commands.assert_not_called()
+
+    def test_uncertain_bootstrap_never_reports_worker_ready_or_blindly_retries(self):
+        path, row, journal=self.existing_worker()
+        def uncertain(config, route, prompt, begin):
+            if route['worker_bootstrap_state']=='prepared':
+                begin()
+            return {'status': 'unknown'}
+        self.runtime.ensure_worker_bootstrap.side_effect=uncertain
+        with patch.object(quota, 'verify_replacement'), patch.object(quota, 'run') as commands:
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, 'delivery is pending'):
+                    quota.launch_codex_worker('w-smoke', str(path), self.config, journal, reconcile=True)
+        self.assertEqual(row['worker_bootstrap_state'], 'unknown')
+        commands.assert_not_called()
 
     def test_maintenance_failure_is_bounded_and_fair(self):
         config_path=Path(self.temp.name)/'config.json'

@@ -1,10 +1,13 @@
-"""Certification and precise retirement of one Codex thread over its Unix socket.
+"""Bounded provider-handoff control over a private local Codex Unix socket.
 
-checkpoint/wait_unloaded are read-only. retire_idle may archive the exact idle
-checkpoint ONLY after its TUI has exited; persisted data remains recoverable.
+checkpoint/wait_unloaded are read-only. retire_idle may archive one idle thread
+after its TUI exits; restore_idle may unarchive it before Claude starts. The
+worker-bootstrap helper may enqueue one immutable input only after its caller
+durably marks the attempt; uncertain admission is reconciled, never replayed.
 No interrupt, terminal cleanup, approval or daemon-wide mutation is issued.
 """
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -368,3 +371,148 @@ def _persisted_archive_state(thread, thread_id):
     if path.is_relative_to((home / 'sessions').resolve()):
         return False
     raise RuntimeNotReady('Preserved Codex rollout location is unsupported')
+
+
+def _bootstrap_text(value):
+    if (not isinstance(value, list) or len(value) != 1
+            or not isinstance(value[0], dict) or value[0].get('type') != 'text'
+            or value[0].get('text_elements') not in (None, [])):
+        return None
+    return value[0].get('text') if isinstance(value[0].get('text'), str) else None
+
+
+def _bootstrap_inventory(client, thread_id):
+    """Read bounded queue/history evidence; never infer absence from truncation."""
+    queue = client.request('thread/queue/list', dict(threadId=thread_id, limit=100))
+    if (not isinstance(queue.get('data'), list) or queue.get('nextCursor')
+            or any(not isinstance(item, dict) for item in queue['data'])):
+        raise RuntimeNotReady('Complete worker bootstrap queue evidence is unavailable')
+    records = []
+    cursor, visited = None, set()
+    for _ in range(4):
+        params = dict(threadId=thread_id, limit=25, sortDirection='desc', itemsView='full')
+        if cursor:
+            params['cursor'] = cursor
+        page = client.request('thread/turns/list', params)
+        if not isinstance(page.get('data'), list):
+            raise RuntimeNotReady('Worker bootstrap history evidence is unavailable')
+        for turn in page['data']:
+            if not isinstance(turn, dict) or not isinstance(turn.get('items'), list):
+                raise RuntimeNotReady('Worker bootstrap history items are incomplete')
+            if turn.get('itemsView') not in (None, 'full'):
+                raise RuntimeNotReady('Worker bootstrap history is not fully loaded')
+            for item in turn['items']:
+                if not isinstance(item, dict):
+                    raise RuntimeNotReady('Worker bootstrap history item is invalid')
+                if item.get('type') == 'userMessage':
+                    records.append(dict(client_id=item.get('clientId'),
+                                        text=_bootstrap_text(item.get('content')),
+                                        turn_id=turn.get('id')))
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return queue['data'], records
+        if not isinstance(cursor, str) or cursor in visited:
+            raise RuntimeNotReady('Worker bootstrap history cursor is invalid')
+        visited.add(cursor)
+    raise RuntimeNotReady('Worker bootstrap history exceeded reconciliation budget')
+
+
+def _bootstrap_proof(queue, history, identifier, prompt, legacy=False):
+    pending = [item for item in queue if item.get('clientUserMessageId') == identifier]
+    delivered = [item for item in history if item.get('client_id') == identifier]
+    if any(_bootstrap_text(item.get('input')) != prompt for item in pending):
+        raise RuntimeNotReady('Worker bootstrap queue identity has conflicting input')
+    if any(item['text'] != prompt for item in delivered):
+        raise RuntimeNotReady('Worker bootstrap history identity has conflicting input')
+    if len(pending) > 1 or len(delivered) > 1:
+        raise RuntimeNotReady('Worker bootstrap identity has duplicate submissions')
+    if any(not isinstance(item.get('id'), str) or not item['id'] for item in pending):
+        raise RuntimeNotReady('Worker bootstrap queue proof lacks a durable submission ID')
+    if any(not isinstance(item.get('turn_id'), str) or not item['turn_id'] for item in delivered):
+        raise RuntimeNotReady('Worker bootstrap history proof lacks a durable turn ID')
+    if delivered:
+        return dict(status='delivered', client_id=identifier, turn_id=delivered[0]['turn_id'])
+    if pending:
+        return dict(status='queued', client_id=identifier, queued_submission_id=pending[0].get('id'))
+    same_pending = [item for item in queue if _bootstrap_text(item.get('input')) == prompt]
+    same_delivered = [item for item in history if item['text'] == prompt]
+    if same_pending or same_delivered:
+        # A legacy CLI attempt had no caller-controlled ID. Adopt only one exact
+        # immutable input identity from this exact thread; never submit again.
+        if legacy:
+            ids = {item.get('clientUserMessageId') for item in same_pending}
+            ids.update(item['client_id'] for item in same_delivered)
+            if len(ids) == 1 and isinstance(next(iter(ids)), str) and next(iter(ids)):
+                proof = _bootstrap_proof(queue, history, next(iter(ids)), prompt)
+                if proof:
+                    proof['legacy_adopted'] = True
+                    return proof
+        return dict(status='unknown', reason='Exact bootstrap input has another or ambiguous message identity')
+    return None
+
+
+def ensure_worker_bootstrap(config, route, prompt, begin_attempt=None):
+    """Reconcile or submit one worker brief without claiming native exactly-once.
+
+    The caller holds the journal lock and persists immutable ID/prompt/hash plus
+    state=prepared before invoking this function. begin_attempt() MUST atomically
+    persist state=inflight under that same lock; it is called immediately before
+    the one network write. It must also update route in memory. All connection
+    setup and read reconciliation happen before this callback.
+
+    Native queue/add is NOT idempotent: its SQLite insertion generates a fresh
+    queue-row UUID even for a repeated clientUserMessageId. Thus an uncertain
+    inflight call with no queue/history proof returns unknown and is NEVER
+    blindly replayed. A later retry may find its queued/delivered canonical ID.
+    This explicit pending state is safer than either losing the brief silently
+    or creating a second LLM turn. No model/turn resume is issued here.
+    """
+    thread_id = _thread_id(route)
+    identifier = route.get('worker_bootstrap_id')
+    if not isinstance(identifier, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', identifier):
+        raise RuntimeNotReady('Persist the exact worker bootstrap identity before submission')
+    if not isinstance(prompt, str) or not prompt:
+        raise RuntimeNotReady('Worker bootstrap input must be nonempty text')
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    if (route.get('worker_bootstrap_prompt') != prompt
+            or route.get('worker_bootstrap_prompt_sha256') != digest):
+        raise RuntimeNotReady('Worker bootstrap input differs from its immutable journal')
+    state = route.get('worker_bootstrap_state')
+    if state not in ('prepared', 'inflight', 'queued', 'delivered', 'unknown'):
+        raise RuntimeNotReady('Worker bootstrap journal state is invalid')
+    client = RuntimeClient(config)
+    try:
+        _metadata(client, thread_id)  # Exact existing thread; never create a substitute.
+        queue, history = _bootstrap_inventory(client, thread_id)
+        proof = _bootstrap_proof(queue, history, identifier, prompt,
+                                 legacy=bool(route.get('worker_bootstrap_legacy')))
+        if proof:
+            return proof
+        if state != 'prepared' or route.get('worker_bootstrap_legacy'):
+            return dict(status='unknown', client_id=identifier,
+                        reason='Prior bootstrap admission is uncertain; waiting for queue/history evidence')
+        if begin_attempt is None:
+            raise RuntimeNotReady('A durable bootstrap begin_attempt callback is required')
+        begin_attempt()
+        if (route.get('worker_bootstrap_state') != 'inflight'
+                or route.get('worker_bootstrap_id') != identifier
+                or route.get('worker_bootstrap_prompt_sha256') != digest):
+            raise RuntimeNotReady('Worker bootstrap attempt was not durably prepared')
+        payload = dict(threadId=thread_id, clientUserMessageId=identifier,
+                       input=[dict(type='text', text=prompt, text_elements=[])])
+        try:
+            response = client.request('thread/queue/add', payload)
+            queued = response.get('queuedSubmission')
+            if (not isinstance(queued, dict) or not isinstance(queued.get('id'), str) or not queued['id']
+                    or queued.get('clientUserMessageId') != identifier
+                    or _bootstrap_text(queued.get('input')) != prompt):
+                return dict(status='unknown', client_id=identifier,
+                            reason='Native bootstrap receipt is missing or inconsistent')
+            return dict(status='queued', client_id=identifier, queued_submission_id=queued['id'])
+        except Exception:
+            # The runtime may have persisted the input before the reply was lost.
+            # Preserve inflight; no retry is safe until canonical evidence appears.
+            return dict(status='unknown', client_id=identifier,
+                        reason='Bootstrap request outcome is uncertain; reconcile before retry')
+    finally:
+        client.close()
