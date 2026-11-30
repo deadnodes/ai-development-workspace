@@ -2490,6 +2490,7 @@ List Product-scoped execution events with cursor and delivery filters.
 **Inputs:**
 
 - `product_id` (string, required): Product ID
+- `type` (string, optional): Filter event type
 - `cursor` (string, optional): Stable created_at,id cursor
 - `limit` (integer, optional): Page size
 - `unresolved_only` (boolean, optional): Filter unresolved events
@@ -2501,7 +2502,7 @@ List Product-scoped execution events with cursor and delivery filters.
 
 - `VALIDATION`: Correct Product, limit, or cursor.
 
-**Example:** `{"product_id":"PRODUCT","limit":25}`
+**Example:** `{"product_id":"PRODUCT","type":"feature_unstaffed","limit":25}`
 
 **Related:** `claim_execution_event_delivery`, `ack_execution_event`
 
@@ -2606,6 +2607,31 @@ Record resolution of a supervisor event after its underlying condition is addres
 
 **Authority:** Event resolution records orchestration state; it does not complete Integration acceptance.
 
+### `raise_unstaffed_feature_events` — mcp_tool
+
+**Same operation:** `execute_action:raise_unstaffed_feature_events`
+
+Backfill supervisor wake events for active Product features that have unfinished integrations and no live execution.
+
+**When:** Run once at supervisor startup to recover missed feature wakeups.
+
+**Inputs:**
+
+- `product_id` (string, required): Product ID
+- `data` (object, required): Must be empty
+
+**Output:** Number of newly raised events.
+
+**Errors:**
+
+- `VALIDATION`: Product ID is required and data must be empty.
+
+**Example:** `{"data":{},"product_id":"PRODUCT"}`
+
+**Related:** `list_execution_events`, `claim_execution_event_delivery`
+
+**Authority:** Documentation is not authorization. This command does not authorize arbitrary source edits, shell/SQL execution, deployment, release, or bypass of domain policy and required approval.
+
 ### `GET /api/execution-groups/{id}` — http_route
 
 Read one execution group and its current members.
@@ -2659,6 +2685,7 @@ List Product execution events with cursor and event filters.
 **Inputs:**
 
 - `id` (path string, required): Product ID
+- `type` (query string, optional): Filter event type
 - `cursor` (query string, optional): Stable event cursor
 - `limit` (query integer, optional): Page size; default 100
 - `unresolved_only` (query boolean, optional): Filter unresolved

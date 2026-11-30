@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"releasecontrol/internal/agentconnect"
 	"releasecontrol/internal/domain"
@@ -94,6 +95,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 	if err = s.loadState(); err != nil {
 		return err
+	}
+	for _, product := range s.Config.ProductIDs {
+		if err := s.request(ctx, http.MethodPost, "/api/commands", token, command("raise_unstaffed_feature_events", product, s.Config.SupervisorID, map[string]any{}), nil); err != nil {
+			slog.Error("supervisor feature backfill failed", "product_id", product, "error", err)
+		}
 	}
 	ticker := time.NewTicker(s.Config.PollEvery)
 	defer ticker.Stop()
@@ -172,7 +178,9 @@ func (s *Supervisor) dispatchPage(ctx context.Context, productID, token string, 
 			}
 		}
 		category := "0|"
-		if ev.Type == domain.EventGroupOwnerBlocked {
+		if ev.Type == domain.EventFeatureUnstaffed {
+			category = "feature-unstaffed|"
+		} else if ev.Type == domain.EventGroupOwnerBlocked {
 			category = "2|owner-blocked|"
 		} else if request.IdleCheck {
 			category = "1|idle|"
@@ -353,6 +361,9 @@ func (s *Supervisor) deliverBatch(ctx context.Context, productID, token string, 
 			if reminder := orchestratorSkillReminder(claimed[0].ev); reminder != "" {
 				message += " " + reminder
 			}
+			if claimed[0].ev.Type == domain.EventFeatureUnstaffed {
+				message = featureUnstaffedPrompt(claimed)
+			}
 			s.mu.Lock()
 			last := s.wakes[key]
 			now := s.Now()
@@ -444,6 +455,64 @@ func orchestratorSkillReminder(event domain.ExecutionEvent) string {
 	return reminder
 }
 
+func featureUnstaffedPrompt(claimed []struct {
+	ev domain.ExecutionEvent
+	id string
+}) string {
+	shown := min(10, len(claimed))
+	message := fmt.Sprintf("[RCP supervisor] Фичи без исполнителя (%d). Для каждой: resume(feature_id), вникни в контекст, оцени что осталось и что устарело, спланируй интеграции, поставь в свою execution group и раздай исполнителям; устаревшее закрой с причиной.", len(claimed))
+	for _, delivery := range claimed[:shown] {
+		event, payload := delivery.ev, delivery.ev.FeatureUnstaffed
+		if !idleIDPattern.MatchString(event.FeatureID) {
+			continue
+		}
+		featureTitle := ""
+		var integrations []string
+		if payload != nil {
+			featureTitle = cleanEventTitle(payload.FeatureTitle)
+			for _, in := range payload.Integrations {
+				if !idleIDPattern.MatchString(in.ID) {
+					continue
+				}
+				integrations = append(integrations, fmt.Sprintf("%s %s «%s»", in.ID, cleanEventTitle(in.Status), cleanEventTitle(in.Title)))
+			}
+		}
+		message += fmt.Sprintf("\nфича %s «%s»: нет исполнителя, осталось: %s", event.FeatureID, featureTitle, strings.Join(integrations, "; "))
+		if payload != nil && payload.IntegrationTotal > len(payload.Integrations) {
+			message += fmt.Sprintf("; и ещё %d", payload.IntegrationTotal-len(payload.Integrations))
+		}
+	}
+	if len(claimed) > shown {
+		message += fmt.Sprintf("\nи ещё %d — list_execution_events type=feature_unstaffed", len(claimed)-shown)
+	}
+	if reminder := orchestratorSkillReminder(claimed[0].ev); reminder != "" {
+		message += " " + reminder
+	}
+	return message
+}
+
+func cleanEventTitle(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return truncateRunes(strings.Join(strings.Fields(b.String()), " "), 80)
+}
+
+func truncateRunes(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
+}
+
 func (s *Supervisor) allowed(k string) bool {
 	for _, v := range s.Config.AllowedKinds {
 		if v == k {
@@ -473,7 +542,7 @@ func validOrchestratorWake(event domain.ExecutionEvent) bool {
 
 func safeEventType(t string) string {
 	switch t {
-	case "execution_lost", "execution_stalled", "execution_unassigned", "execution_continuation_required", "work_available":
+	case "execution_lost", "execution_stalled", "execution_unassigned", "execution_continuation_required", "work_available", domain.EventFeatureUnstaffed:
 		return t
 	}
 	return "unknown"

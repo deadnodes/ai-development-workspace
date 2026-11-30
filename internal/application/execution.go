@@ -88,11 +88,15 @@ func routeExecutionEvent(st *domain.State, e *domain.IntegrationExecution, typ, 
 
 func firstGroupWake(st *domain.State, child *domain.Integration) domain.ExecutionWakeTarget {
 	for _, group := range st.ExecutionGroups {
-		if groupOwnsIntegration(group, child) && group.OrchestratorHarness.Kind != "" && (group.OrchestratorHarness.SessionRef != "" || group.OrchestratorHarness.TmuxTarget != "") {
+		if groupOwnsIntegration(group, child) && validExecutionHarness(group.OrchestratorHarness) {
 			return groupWakeTarget(group)
 		}
 	}
 	return domain.ExecutionWakeTarget{}
+}
+
+func validExecutionHarness(harness domain.ExecutionHarness) bool {
+	return harness.Kind != "" && (harness.SessionRef != "" || harness.TmuxTarget != "") && validateExecutionHarness(harness) == nil
 }
 
 func liveExecutionClaim(execution *domain.IntegrationExecution, now time.Time) bool {
@@ -195,6 +199,19 @@ func requireExecutionGroupOwner(ctx context.Context, group domain.ExecutionGroup
 }
 
 func groupWakeCurrent(st *domain.State, event domain.ExecutionEvent) bool {
+	if event.Type == domain.EventFeatureUnstaffed {
+		if event.WakeTarget.Source == "group_orchestrator" {
+			return slices.ContainsFunc(st.ExecutionGroups, func(group domain.ExecutionGroup) bool {
+				return group.ID == event.WakeTarget.GroupID && group.ProductID == event.ProductID && group.ClosedAt == nil && groupWakeTarget(group) == event.WakeTarget
+			})
+		}
+		if event.WakeTarget.Source == "user_orchestrator" {
+			return slices.ContainsFunc(st.UserOrchestrators, func(registration domain.UserOrchestrator) bool {
+				return registration.ID == event.RegistrationID && registration.UnregisteredAt == nil && registrationVisible(st, registration, event.ProductID) && userWakeTarget(registration) == event.WakeTarget
+			})
+		}
+		return false
+	}
 	if !domain.IsGroupIdleEvent(event.Type) {
 		if event.IntegrationID == "" {
 			return event.WakeTarget.Source != "executor"
@@ -223,7 +240,16 @@ func rerouteExecutionWakes(st *domain.State, now time.Time) bool {
 	changed := false
 	for index := range st.ExecutionEvents {
 		event := &st.ExecutionEvents[index]
-		if event.IntegrationID == "" || event.Resolution.ResolvedAt != nil || groupWakeCurrent(st, *event) {
+		if event.Resolution.ResolvedAt != nil || groupWakeCurrent(st, *event) {
+			continue
+		}
+		if event.Type == domain.EventFeatureUnstaffed {
+			retireExecutionEvent(st, event, now, "orchestrator wake target changed")
+			raiseUnstaffedFeature(st, event.FeatureID, now)
+			changed = true
+			continue
+		}
+		if event.IntegrationID == "" {
 			continue
 		}
 		retireExecutionEvent(st, event, now, "orchestrator wake target changed")
@@ -311,10 +337,126 @@ func executionAction(a string) bool {
 	switch a {
 	case "set_product_idle_policy", "report_turn_start":
 		return true
-	case "claim_execution", "heartbeat_execution", "report_execution", "release_execution", "takeover_execution", "set_desired_state", "create_execution_group", "add_execution_group_member", "remove_execution_group_member", "set_execution_group_harness", "set_product_stalled_timeout", "report_turn_end", "claim_execution_event_delivery", "ack_execution_event", "resolve_execution_event":
+	case "claim_execution", "heartbeat_execution", "report_execution", "release_execution", "takeover_execution", "set_desired_state", "create_execution_group", "add_execution_group_member", "remove_execution_group_member", "set_execution_group_harness", "set_product_stalled_timeout", "report_turn_end", "claim_execution_event_delivery", "ack_execution_event", "resolve_execution_event", "raise_unstaffed_feature_events":
 		return true
 	}
 	return false
+}
+
+func unstaffedFeatureEligible(st *domain.State, f *domain.Feature) ([]domain.Integration, bool) {
+	if f == nil || !domain.ValidStatus("feature", f.Status) || (f.Status != "active" && f.Status != "ready_for_execution") {
+		return nil, false
+	}
+	var pending []domain.Integration
+	for _, in := range st.Integrations {
+		if in.FeatureID != f.ID {
+			continue
+		}
+		if ex := executionFor(st, in.ID); ex != nil && ex.State != "completed" && ex.State != "unassigned" && ex.State != "" {
+			return pending, false
+		}
+		if domain.ValidStatus("integration", in.Status) && slices.Contains([]string{"ready", "released"}, in.Status) || slices.Contains([]string{"completed", "closed", "cancelled"}, in.Status) {
+			continue
+		}
+		pending = append(pending, in)
+	}
+	if len(pending) == 0 {
+		return nil, false
+	}
+	for _, memory := range st.Memories {
+		if memory.FeatureID == f.ID && memory.ProductID == f.ProductID && memory.Kind == "question" && memory.Status == "open" && memory.Question != nil && humanWorkID(memory.Question.AddressedTo) {
+			return pending, false
+		}
+	}
+	return pending, true
+}
+
+func featureOrchestratorWake(st *domain.State, featureID, productID, triggerIntegrationID string) (domain.ExecutionWakeTarget, []string, string) {
+	var ids []string
+	for _, in := range st.Integrations {
+		if in.FeatureID == featureID {
+			for _, g := range st.ExecutionGroups {
+				if groupContainsIntegration(g, &in) {
+					ids = append(ids, in.ID)
+					break
+				}
+			}
+		}
+	}
+	if triggerIntegrationID != "" {
+		ids = append([]string{triggerIntegrationID}, slices.DeleteFunc(ids, func(value string) bool { return value == triggerIntegrationID })...)
+		if in := integration(st, triggerIntegrationID); in != nil {
+			if wake := firstGroupWake(st, in); wake.Kind != "" {
+				return wake, ids, ""
+			}
+		}
+	} else {
+		for _, inID := range ids {
+			if g := firstGroupWake(st, integration(st, inID)); g.Kind != "" {
+				return g, ids, ""
+			}
+		}
+	}
+	groups := slices.Clone(st.ExecutionGroups)
+	slices.SortFunc(groups, func(a, b domain.ExecutionGroup) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, g := range groups {
+		if g.ProductID == productID && g.ClosedAt == nil && validExecutionHarness(g.OrchestratorHarness) {
+			return groupWakeTarget(g), ids, ""
+		}
+	}
+	for i := len(st.UserOrchestrators) - 1; i >= 0; i-- {
+		r := st.UserOrchestrators[i]
+		if r.UnregisteredAt == nil && validExecutionHarness(r.Harness) && registrationVisible(st, r, productID) {
+			return userWakeTarget(r), ids, r.ID
+		}
+	}
+	return domain.ExecutionWakeTarget{}, ids, ""
+}
+
+func raiseUnstaffedFeature(st *domain.State, featureID string, now time.Time, triggerIntegrationID ...string) bool {
+	f := feature(st, featureID)
+	pending, eligible := unstaffedFeatureEligible(st, f)
+	if !eligible {
+		return false
+	}
+	for _, ev := range st.ExecutionEvents {
+		if ev.Type == domain.EventFeatureUnstaffed && ev.FeatureID == f.ID && ev.Resolution.ResolvedAt == nil {
+			return false
+		}
+	}
+	trigger := ""
+	if len(triggerIntegrationID) > 0 {
+		trigger = triggerIntegrationID[0]
+	}
+	wake, _, registrationID := featureOrchestratorWake(st, f.ID, f.ProductID, trigger)
+	if wake.Kind == "" || (wake.SessionRef == "" && wake.TmuxTarget == "") {
+		return false
+	}
+	payload := &domain.ExecutionFeatureUnstaffedPayload{FeatureTitle: f.Title, IntegrationTotal: len(pending)}
+	slices.SortFunc(pending, func(a, b domain.Integration) int { return strings.Compare(a.ID, b.ID) })
+	for _, in := range pending[:min(10, len(pending))] {
+		payload.Integrations = append(payload.Integrations, domain.ExecutionFeatureUnstaffedIntegration{ID: in.ID, Status: in.Status, Title: in.Title})
+	}
+	e := domain.ExecutionEvent{ID: id(), ProductID: f.ProductID, FeatureID: f.ID, IntegrationID: "", Type: domain.EventFeatureUnstaffed, Reason: "feature has unfinished integrations without a live execution", DedupeKey: "feature_unstaffed|" + f.ID, WakeTarget: wake, GroupIDs: []string{}, HarnessKind: wake.Kind, SessionRef: wake.SessionRef, TmuxTarget: wake.TmuxTarget, RegistrationID: registrationID, FeatureUnstaffed: payload, CreatedAt: now, Delivery: domain.ExecutionEventDelivery{NextAttemptAt: now}}
+	st.ExecutionEvents = append(st.ExecutionEvents, e)
+	appendExecutionEventAudit(st, e, "execution_event_created", "system/feature-unstaffed", now, map[string]any{"type": e.Type})
+	return true
+}
+
+func reconcileUnstaffedFeatureEvent(st *domain.State, featureID string, now time.Time) bool {
+	changed := false
+	for i := range st.ExecutionEvents {
+		e := &st.ExecutionEvents[i]
+		if e.Type != domain.EventFeatureUnstaffed || e.FeatureID != featureID || e.Resolution.ResolvedAt != nil {
+			continue
+		}
+		f := feature(st, e.FeatureID)
+		if _, ok := unstaffedFeatureEligible(st, f); !ok {
+			retireExecutionEvent(st, e, now, "feature staffed or closed")
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Service) ExecutionReconcileInterval() time.Duration {
@@ -557,6 +699,15 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				}
 				if ev.ProductID != c.ProductID {
 					return invalid("SCOPE_MISMATCH")
+				}
+				if ev.Type == domain.EventFeatureUnstaffed {
+					if ev.Resolution.ResolvedAt != nil {
+						return nil
+					}
+					if _, eligible := unstaffedFeatureEligible(st, feature(st, ev.FeatureID)); !eligible {
+						retireExecutionEvent(st, ev, now, "feature staffed or closed")
+						return nil
+					}
 				}
 				if err := requireExecutionEventUser(ctx, st, ev); err != nil {
 					return err
@@ -868,6 +1019,7 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 			assignUnassigned(in, executionAssignmentUser(ctx), c.Actor, now)
 			detachIncompatibleExecutionGroups(st, in, now)
 			resolveExecutionEvents(st, in.ID, now, "execution claimed")
+			reconcileUnstaffedFeatureEvent(st, in.FeatureID, now)
 			out = *e
 		case "heartbeat_execution":
 			e := executionFor(st, c.IntegrationID)
@@ -994,6 +1146,26 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				e.LeaseUntil = nil
 			}
 			out = *e
+			if c.Action == "release_execution" {
+				if child := integration(st, e.IntegrationID); child != nil {
+					raiseUnstaffedFeature(st, child.FeatureID, now, child.ID)
+				}
+			}
+		case "raise_unstaffed_feature_events":
+			if len(c.Data) != 0 || c.ProductID == "" {
+				return invalid("product_id required and data must be empty")
+			}
+			if err := authorize(ctx, "write", c.ProductID); err != nil {
+				return err
+			}
+			count := 0
+			for i := range st.Features {
+				f := &st.Features[i]
+				if f.ProductID == c.ProductID && raiseUnstaffedFeature(st, f.ID, now) {
+					count++
+				}
+			}
+			out = count
 		case "set_desired_state":
 			e := executionFor(st, c.IntegrationID)
 			if e == nil {
@@ -1397,6 +1569,9 @@ func wakeResolvedQuestion(st *domain.State, question domain.Memory, now time.Tim
 }
 
 func executionEventVisibleTo(ctx context.Context, st *domain.State, event domain.ExecutionEvent) bool {
+	if event.Type == domain.EventFeatureUnstaffed {
+		return authorize(ctx, "read", event.ProductID) == nil
+	}
 	if domain.IsGroupIdleEvent(event.Type) {
 		return groupIdleOwnerVisible(ctx, event.Owner)
 	}
@@ -1407,6 +1582,9 @@ func executionEventVisibleTo(ctx context.Context, st *domain.State, event domain
 }
 
 func requireExecutionEventUser(ctx context.Context, st *domain.State, event *domain.ExecutionEvent) error {
+	if event.Type == domain.EventFeatureUnstaffed {
+		return authorize(ctx, "write", event.ProductID)
+	}
 	if event.Type == "work_available" || domain.IsGroupIdleEvent(event.Type) {
 		if !executionEventVisibleTo(ctx, st, *event) {
 			return missing("execution_event", event.ID)
