@@ -38,6 +38,11 @@ closed. tmux auto-resumes stopped direct pane children, so SIGSTOP is not used a
 a Codex barrier. The shared backend and unrelated
 threads receive no signals. remain-on-exit preserves the saved pane address.
 
+After the TUI exits, the helper rechecks that exact thread and completed turn,
+then archives only that idle thread through the native server lifecycle API.
+History is preserved. An archive acknowledgement alone is insufficient: actual
+unloading is verified separately, including on retries after a crash.
+
 Claude starts only after the same completed Codex turn is actually `notLoaded`
 and absent from the backend's loaded-thread list. A fresh Claude receives a bounded
 historical checkpoint plus the authoritative RCP group or worker brief, registers
@@ -91,7 +96,9 @@ Return stages persist before process changes. Interrupted successor transfers
 retry their saved source identity. Return retries certify the same completed
 turn/backend; recreated pane/PID/session identities are rejected. If Claude loses
 availability after Codex unloads and no Claude return pane exists, the same Codex
-thread can be restored into its verified dead pane. No force flag is used: tmux
+thread is explicitly unarchived after the same checkpoint/backend checks, then
+restored into its verified dead pane. This avoids the CLI's interactive archived
+conversation prompt. No force flag is used: tmux
 atomically refuses a live replacement. Rollback is journaled and retryable.
 An existing/unknown Claude pane forbids rollback. Uncertainty fails closed.
 

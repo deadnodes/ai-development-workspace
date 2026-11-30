@@ -1,8 +1,8 @@
-"""Read-only certification of one live Codex thread over its private Unix socket.
+"""Certification and precise retirement of one Codex thread over its Unix socket.
 
-No archive, interrupt, unsubscribe, terminal cleanup or permission approval is
-issued. The caller may close the verified idle TUI, then wait for the runtime's
-normal no-subscriber unload. A shared daemon and unrelated threads stay alive.
+checkpoint/wait_unloaded are read-only. retire_idle may archive the exact idle
+checkpoint ONLY after its TUI has exited; persisted data remains recoverable.
+No interrupt, terminal cleanup, approval or daemon-wide mutation is issued.
 """
 import ctypes
 import json
@@ -241,3 +241,130 @@ def wait_unloaded(config, route, expected_turn_id, timeout=70):
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     finally:
         client.close()
+
+
+def _require_tui_closed(route):
+    pid = route.get('target_pid')
+    if not isinstance(pid, int) or pid <= 1:
+        raise RuntimeNotReady('Exact exited Codex TUI identity is required')
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    except PermissionError as error:
+        raise RuntimeNotReady('Cannot establish that the Codex TUI exited') from error
+    # A reused PID also defers: no process is signalled by the runtime monitor.
+    raise RuntimeNotReady('Codex TUI is still present; retirement deferred')
+
+
+def retire_idle(config, route, expected_turn_id):
+    """Archive only the exact, closed-TUI, idle checkpoint and prove it unloaded.
+
+    Some hosts retain an idle thread beyond their no-subscriber grace period.
+    The installed runtime's thread/archive tears down that precise thread while
+    preserving its log. The archive response alone is NEVER treated as proof:
+    the same completed turn must still be readable, status must be notLoaded,
+    and loaded/list must no longer contain it. Unrelated threads are untouched.
+    """
+    thread_id = _thread_id(route)
+    _require_tui_closed(route)
+    client = RuntimeClient(config)
+    try:
+        if (route.get('return_backend_pid') != client.identity['pid']
+                or route.get('return_backend_start') != client.identity['start']):
+            raise RuntimeNotReady('Exact checkpoint backend identity is required for retirement')
+        metadata = _metadata(client, thread_id)
+        turn = _last_turn(client, thread_id)
+        if turn['id'] != expected_turn_id:
+            raise RuntimeNotReady('Codex turn changed before retirement')
+        _no_children(client, thread_id)
+        status = metadata.get('status', {}).get('type')
+        if status == 'notLoaded':
+            if thread_id in _loaded(client):
+                raise RuntimeNotReady('Codex unload state is inconsistent')
+            return dict(thread_id=thread_id, turn_id=expected_turn_id, status='notLoaded', archived=False)
+        if status != 'idle':
+            raise RuntimeNotReady('Codex became active before retirement')
+        _no_terminals(client, thread_id)
+        # Recheck immediately before the only mutation, including the source TUI.
+        _require_tui_closed(route)
+        if (_metadata(client, thread_id).get('status', {}).get('type') != 'idle'
+                or _last_turn(client, thread_id)['id'] != expected_turn_id):
+            raise RuntimeNotReady('Codex checkpoint changed before retirement')
+        client.request('thread/archive', dict(threadId=thread_id))
+        after = _metadata(client, thread_id)
+        if (after.get('status', {}).get('type') != 'notLoaded'
+                or thread_id in _loaded(client)):
+            raise RuntimeNotReady('Codex archive did not unload the exact thread')
+        if _last_turn(client, thread_id)['id'] != expected_turn_id:
+            raise RuntimeNotReady('Codex checkpoint changed during retirement')
+        _no_children(client, thread_id)
+        return dict(thread_id=thread_id, turn_id=expected_turn_id, status='notLoaded', archived=True)
+    finally:
+        client.close()
+
+
+def restore_idle(config, route, expected_turn_id):
+    """Unarchive the exact retired checkpoint for a pre-Claude-start rollback.
+
+    The caller must hold the router lock and establish that the predeclared
+    Claude return pane/session does not exist. This module also requires the
+    durable rollback_prepared phase and absence of any returned-Claude identity.
+    It never starts a model turn or TUI; the caller may respawn the old dead pane
+    only after this exact checkpoint is confirmed restored and still notLoaded.
+    Repeated calls after an unarchive-before-respawn crash are idempotent.
+    """
+    if route.get('stage') != 'rollback_prepared':
+        raise RuntimeNotReady('A pre-Claude-start rollback phase is required')
+    if any(route.get(key) for key in ('return_target', 'return_pane', 'return_pid')):
+        raise RuntimeNotReady('A Claude return identity already exists; rollback forbidden')
+    thread_id = _thread_id(route)
+    _require_tui_closed(route)
+    client = RuntimeClient(config)
+    try:
+        if (route.get('return_backend_pid') != client.identity['pid']
+                or route.get('return_backend_start') != client.identity['start']):
+            raise RuntimeNotReady('Exact checkpoint backend identity is required for rollback')
+        before = _metadata(client, thread_id)
+        if (before.get('status', {}).get('type') != 'notLoaded'
+                or thread_id in _loaded(client)):
+            raise RuntimeNotReady('Codex checkpoint is loaded; rollback restoration deferred')
+        if _last_turn(client, thread_id)['id'] != expected_turn_id:
+            raise RuntimeNotReady('Codex turn changed before rollback restoration')
+        _no_children(client, thread_id)
+        # The native endpoint rejects a second unarchive. A crash after the
+        # first successful call but before TUI respawn must therefore be a
+        # verified no-op, not another unconditional request. This local runtime
+        # exposes the authoritative preserved rollout path in thread/read.
+        archived = _persisted_archive_state(before, thread_id)
+        if archived:
+            result = client.request('thread/unarchive', dict(threadId=thread_id))
+            restored = result.get('thread')
+            if not isinstance(restored, dict) or restored.get('id') != thread_id:
+                raise RuntimeNotReady('Codex unarchive returned another checkpoint')
+        after = _metadata(client, thread_id)
+        if (after.get('status', {}).get('type') != 'notLoaded'
+                or thread_id in _loaded(client)
+                or _last_turn(client, thread_id)['id'] != expected_turn_id):
+            raise RuntimeNotReady('Restored Codex checkpoint is not the same unloaded turn')
+        if _persisted_archive_state(after, thread_id):
+            raise RuntimeNotReady('Codex checkpoint remains archived after restoration')
+        _no_children(client, thread_id)
+        return dict(thread_id=thread_id, turn_id=expected_turn_id, status='notLoaded')
+    finally:
+        client.close()
+
+
+def _persisted_archive_state(thread, thread_id):
+    value = thread.get('path')
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise RuntimeNotReady('Authoritative local Codex rollout path is unavailable')
+    path = Path(value).resolve()
+    if not path.name.endswith('-' + thread_id + '.jsonl'):
+        raise RuntimeNotReady('Preserved Codex rollout identity differs from checkpoint')
+    home = Path.home() / '.codex'
+    if path.is_relative_to((home / 'archived_sessions').resolve()):
+        return True
+    if path.is_relative_to((home / 'sessions').resolve()):
+        return False
+    raise RuntimeNotReady('Preserved Codex rollout location is unsupported')

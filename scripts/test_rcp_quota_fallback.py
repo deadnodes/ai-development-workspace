@@ -94,7 +94,8 @@ class ReturnTests(unittest.TestCase):
                           group_id='group', executor_kind='orchestrator', stage='started', created_at=0)
         self.journal = {'route': self.route}
         self.snapshot = dict(turn_id='turn1', backend_pid=301, backend_start='start', summary='latest checkpoint')
-        self.runtime = types.SimpleNamespace(checkpoint=Mock(return_value=self.snapshot), wait_unloaded=Mock())
+        self.runtime = types.SimpleNamespace(checkpoint=Mock(return_value=self.snapshot), retire_idle=Mock(),
+                                             restore_idle=Mock(), wait_unloaded=Mock())
         self.module = patch.dict(sys.modules, {'rcp_codex_runtime':self.runtime})
         self.module.start()
         self.addCleanup(self.module.stop)
@@ -132,6 +133,17 @@ class ReturnTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'still loaded'):
                 quota.maybe_return(self.route, self.config, self.journal)
         commands.assert_not_called()
+        self.runtime.retire_idle.assert_called_once_with(self.config, self.route, 'turn1')
+
+    def test_retirement_failure_cannot_start_claude(self):
+        self.route.update(stage='return_waiting_unload', return_turn_id='turn1')
+        self.runtime.retire_idle.side_effect = RuntimeError('active subscriber turn')
+        with patch.object(quota, 'run') as commands:
+            with self.assertRaisesRegex(RuntimeError, 'active subscriber turn'):
+                quota.maybe_return(self.route, self.config, self.journal)
+        self.runtime.wait_unloaded.assert_not_called()
+        commands.assert_not_called()
+        self.assertEqual(self.route['stage'], 'return_waiting_unload')
 
     def test_expired_readiness_cannot_start_claude(self):
         self.route.update(stage='return_stopped', return_turn_id='turn1')
@@ -250,6 +262,7 @@ class ReturnTests(unittest.TestCase):
                 self.assertNotIn('-k',argv)
                 row=json.loads(Path(self.config['state_file']).read_text())['route']
                 self.assertEqual(row['stage'],'rollback_prepared')
+                self.runtime.restore_idle.assert_called_once_with(self.config,self.route,'turn1')
                 return ''
             if argv[-1]=='#{pane_pid}':return '999'
             if argv[0]=='/usr/bin/env':return 'new-start'
@@ -266,6 +279,16 @@ class ReturnTests(unittest.TestCase):
         args=run.call_args.args[0]
         self.assertIn('LC_ALL=C',args)
         self.assertIn('TZ=UTC',args)
+
+    def test_rollback_restore_failure_never_spawns_a_new_actor(self):
+        self.route.update(stage='return_stopped', return_tmux_session='claude-return', return_turn_id='turn1')
+        self.runtime.restore_idle.side_effect = RuntimeError('checkpoint changed')
+        with patch.object(quota.subprocess, 'run', return_value=types.SimpleNamespace(returncode=1)), \
+                patch.object(quota, 'run', side_effect=['%2', '1']) as commands:
+            with self.assertRaisesRegex(RuntimeError, 'checkpoint changed'):
+                quota.rollback_codex(self.route, self.config, self.journal)
+        self.assertFalse(any('respawn-pane' in call.args[0] for call in commands.call_args_list))
+        self.assertEqual(self.route['stage'], 'rollback_prepared')
 
     def test_repeated_quota_footers_never_postpone_recovery_probe(self):
         path=Path(self.config['state_file']).with_name('claude-quota-health.json')

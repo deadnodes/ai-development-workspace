@@ -371,7 +371,7 @@ def bootstrap(route):
 
 
 def maybe_return(route, config, journal):
-    from rcp_codex_runtime import checkpoint, wait_unloaded
+    from rcp_codex_runtime import checkpoint, retire_idle, wait_unloaded
     pending = route.get('stage', '').startswith('return_') or route.get('stage') == 'rollback_prepared'
     if route.get('stage') == 'rollback_prepared':
         rollback_codex(route, config, journal)
@@ -436,6 +436,9 @@ def maybe_return(route, config, journal):
         route['stage'] = 'return_waiting_unload'
         save(Path(config['state_file']), journal)
     if route['stage'] == 'return_waiting_unload':
+        # A closed TUI may leave another subscriber attached. Retire only this
+        # exact completed idle thread, preserving its history, then prove unload.
+        retire_idle(config, route, route['return_turn_id'])
         wait_unloaded(config, route, route['return_turn_id'], timeout=70)
         route['stage'] = 'return_stopped'
         save(Path(config['state_file']), journal)
@@ -486,10 +489,13 @@ def rollback_codex(route, config, journal):
     if not dead and route.get('stage') != 'rollback_prepared':
         raise RuntimeError('Codex recovery pane is still live')
     if dead:
-        from rcp_codex_runtime import wait_unloaded
+        from rcp_codex_runtime import restore_idle, wait_unloaded
         wait_unloaded(config, route, route['return_turn_id'], timeout=3)
         route['stage'] = 'rollback_prepared'
         save(Path(config['state_file']), journal)
+        # Archived conversations otherwise stop at an interactive resume prompt.
+        # No Claude exists, and the same unloaded checkpoint is certified again.
+        restore_idle(config, route, route['return_turn_id'])
         # No -k: tmux atomically refuses to overwrite a pane that became live.
         run([tmux, 'respawn-pane', '-t', route['target_pane'], '-c', route['cwd'],
              config['codex_path'], 'resume', '--no-alt-screen', route['thread_id']])
