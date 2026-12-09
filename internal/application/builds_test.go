@@ -160,6 +160,56 @@ func TestBuildIdempotencyAndKeys(t *testing.T) {
 		t.Fatal("SHA alias created duplicate")
 	}
 }
+
+func TestQueueBuildRebuildsPreSecurityGateSuccess(t *testing.T) {
+	newSuccessfulBuildFixture := func(t *testing.T, securityStatus string) (*Service, *memoryStore, domain.Build) {
+		t.Helper()
+		s, m, _, _ := buildFixture(t)
+		s.builds.config.Profiles[0].RequireSecurityGate = true
+		old := domain.Build{
+			Meta:           domain.Meta{ID: "old-build", ProductID: "p"},
+			AuthorityHash:  s.builds.buildHashes["app"],
+			ProfileID:      "app",
+			Workflow:       s.builds.config.Profiles[0].Workflow,
+			SourceSHA:      strings.Repeat("a", 40),
+			Status:         "SUCCEEDED",
+			SecurityStatus: securityStatus,
+		}
+		m.state.Builds = append(m.state.Builds, old)
+		return s, m, old
+	}
+
+	t.Run("missing security evidence queues a new build", func(t *testing.T) {
+		s, m, old := newSuccessfulBuildFixture(t, "")
+		got, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA, RequestKey: "security-rebuild"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID == old.ID || got.Status != "QUEUED" || len(m.state.Builds) != 2 {
+			t.Fatalf("got=%+v builds=%d", got, len(m.state.Builds))
+		}
+	})
+
+	t.Run("missing security evidence requires a new request key", func(t *testing.T) {
+		s, _, old := newSuccessfulBuildFixture(t, "")
+		_, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA})
+		if err == nil || !strings.Contains(err.Error(), "new request_key required") {
+			t.Fatalf("error=%v", err)
+		}
+	})
+
+	t.Run("security evidence keeps successful build reusable", func(t *testing.T) {
+		s, m, old := newSuccessfulBuildFixture(t, "PASS")
+		got, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA, RequestKey: "reuse-security-build"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != old.ID || got.Status != "SUCCEEDED" || len(m.state.Builds) != 1 {
+			t.Fatalf("got=%+v builds=%d", got, len(m.state.Builds))
+		}
+	})
+}
+
 func TestBuildBranchRequestReplay(t *testing.T) {
 	for _, scenario := range []string{"branch advanced", "provider unavailable", "branch deleted"} {
 		for _, branch := range []string{"", "main"} {
