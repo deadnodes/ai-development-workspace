@@ -335,7 +335,8 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 			b := &st.Builds[i]
 			if b.ProfileID == p.ID && b.ProductID == in.ProductID && b.SourceSHA == head && (!automatic || b.Branch == in.Branch) && b.Workflow == p.Workflow && a.buildAuthorityMatches(b.ProfileID, b.AuthorityHash) {
 				preGateSuccessfulBuild := b.Status == "SUCCEEDED" && p.RequireSecurityGate && b.SecurityStatus == ""
-				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" && !preGateSuccessfulBuild {
+				promotionRejectedSuccessfulBuild := b.Status == "SUCCEEDED" && hasRejectedPromotion(st.ProdPromotions, b.ID)
+				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" && !preGateSuccessfulBuild && !promotionRejectedSuccessfulBuild {
 					out = *b
 					bind(out)
 					return nil
@@ -344,7 +345,7 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 			}
 		}
 		if previous != nil && in.RequestKey == "" {
-			return invalid("new request_key required to retry failed/cancelled, restored, or pre-gate successful build")
+			return invalid("new request_key required to retry failed/cancelled, restored, pre-gate, or promotion-rejected successful build")
 		}
 		now := time.Now().UTC()
 		actor := attributedActor(ctx, "agent")
@@ -369,6 +370,17 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 		return nil
 	})
 	return out, e
+}
+
+func hasRejectedPromotion(promotions []domain.ProdPromotion, buildID string) bool {
+	for _, promotion := range promotions {
+		for _, item := range promotion.Items {
+			if item.BuildID == buildID && item.Result == "REJECTED" {
+				return true
+			}
+		}
+	}
+	return false
 }
 func (s *Service) GetBuild(ctx context.Context, in domain.BuildLookup) (domain.Build, error) {
 	if in.ProductID == "" || in.BuildID == "" {
