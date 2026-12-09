@@ -335,8 +335,8 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 			b := &st.Builds[i]
 			if b.ProfileID == p.ID && b.ProductID == in.ProductID && b.SourceSHA == head && (!automatic || b.Branch == in.Branch) && b.Workflow == p.Workflow && a.buildAuthorityMatches(b.ProfileID, b.AuthorityHash) {
 				preGateSuccessfulBuild := b.Status == "SUCCEEDED" && p.RequireSecurityGate && b.SecurityStatus == ""
-				provenanceRejectedSuccessfulBuild := b.Status == "SUCCEEDED" && hasProvenanceRejectedPromotion(st.ProdPromotions, b.ID)
-				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" && !preGateSuccessfulBuild && !provenanceRejectedSuccessfulBuild {
+				promotionRejectedSuccessfulBuild := b.Status == "SUCCEEDED" && hasRejectedPromotion(st.ProdPromotions, b.ID)
+				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" && !preGateSuccessfulBuild && !promotionRejectedSuccessfulBuild {
 					out = *b
 					bind(out)
 					return nil
@@ -345,7 +345,7 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 			}
 		}
 		if previous != nil && in.RequestKey == "" {
-			return invalid("new request_key required to retry failed/cancelled, restored, pre-gate, or provenance-rejected successful build")
+			return invalid("new request_key required to retry failed/cancelled, restored, pre-gate, or promotion-rejected successful build")
 		}
 		now := time.Now().UTC()
 		actor := attributedActor(ctx, "agent")
@@ -372,10 +372,10 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 	return out, e
 }
 
-func hasProvenanceRejectedPromotion(promotions []domain.ProdPromotion, buildID string) bool {
+func hasRejectedPromotion(promotions []domain.ProdPromotion, buildID string) bool {
 	for _, promotion := range promotions {
 		for _, item := range promotion.Items {
-			if item.BuildID == buildID && item.Result == "REJECTED" && item.Reason == "PROVENANCE_INVALID" {
+			if item.BuildID == buildID && item.Result == "REJECTED" {
 				return true
 			}
 		}
