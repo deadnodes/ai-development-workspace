@@ -210,6 +210,56 @@ func TestQueueBuildRebuildsPreSecurityGateSuccess(t *testing.T) {
 	})
 }
 
+func TestQueueBuildRebuildsProvenanceRejectedSuccess(t *testing.T) {
+	newFixture := func(t *testing.T, reason string) (*Service, *memoryStore, domain.Build) {
+		t.Helper()
+		s, m, _, _ := buildFixture(t)
+		old := domain.Build{
+			Meta:          domain.Meta{ID: "old-build", ProductID: "p"},
+			AuthorityHash: s.builds.buildHashes["app"],
+			ProfileID:     "app",
+			Workflow:      s.builds.config.Profiles[0].Workflow,
+			SourceSHA:     strings.Repeat("a", 40),
+			Status:        "SUCCEEDED",
+		}
+		m.state.Builds = append(m.state.Builds, old)
+		m.state.ProdPromotions = append(m.state.ProdPromotions, domain.ProdPromotion{
+			Items: []domain.ProdPromotionItem{{BuildID: old.ID, Result: "REJECTED", Reason: reason}},
+		})
+		return s, m, old
+	}
+
+	t.Run("new request key queues a new build", func(t *testing.T) {
+		s, m, old := newFixture(t, "PROVENANCE_INVALID")
+		got, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA, RequestKey: "provenance-rebuild"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID == old.ID || got.Status != "QUEUED" || len(m.state.Builds) != 2 {
+			t.Fatalf("got=%+v builds=%d", got, len(m.state.Builds))
+		}
+	})
+
+	t.Run("missing request key is rejected", func(t *testing.T) {
+		s, _, old := newFixture(t, "PROVENANCE_INVALID")
+		_, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA})
+		if err == nil || !strings.Contains(err.Error(), "new request_key required") {
+			t.Fatalf("error=%v", err)
+		}
+	})
+
+	t.Run("different rejection reason keeps build reusable", func(t *testing.T) {
+		s, m, old := newFixture(t, "CI_NOT_GREEN")
+		got, err := s.QueueBuild(context.Background(), domain.QueueBuildRequest{ProductID: "p", ProfileID: "app", SHA: old.SourceSHA, RequestKey: "reuse-build"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != old.ID || got.Status != "SUCCEEDED" || len(m.state.Builds) != 1 {
+			t.Fatalf("got=%+v builds=%d", got, len(m.state.Builds))
+		}
+	})
+}
+
 func TestBuildBranchRequestReplay(t *testing.T) {
 	for _, scenario := range []string{"branch advanced", "provider unavailable", "branch deleted"} {
 		for _, branch := range []string{"", "main"} {
