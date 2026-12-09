@@ -116,6 +116,36 @@ func TestWatchBuildCIPendingFailureRecoveryAndRateLimit(t *testing.T) {
 		t.Fatalf("recovery events %d", rec)
 	}
 }
+
+func TestWatchBuildCIRefreshesStaleContextOnOldSuccessfulBuild(t *testing.T) {
+	s, m, source, _ := deploymentFixture(t)
+	s.builds.config.Profiles[0].RequiredStatusContexts = []string{"pp-front dev / verify (push)"}
+	build := &m.state.Builds[0]
+	build.Status = "SUCCEEDED"
+	build.Branch = "main"
+	build.QueuedAt = time.Now().UTC().Add(-4 * time.Hour)
+	build.CIState = "success"
+	build.CIContexts = map[string]string{
+		"pp-front dev / ui-contract (push)": "pending",
+		"pp-front dev / verify (push)":      "success",
+	}
+	source.status = forgejo.CommitStatus{State: "success", Statuses: []forgejo.StatusContext{
+		{Context: "pp-front dev / ui-contract (push)", Status: "success"},
+		{Context: "pp-front dev / verify (push)", Status: "success"},
+	}}
+
+	if err := s.watchBuildCI(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	build = &m.state.Builds[0]
+	if build.CIState != "success" {
+		t.Fatalf("CI state changed: %q", build.CIState)
+	}
+	if !ciContextsAllSuccess(build.CIContexts) || build.CIContexts["pp-front dev / ui-contract (push)"] != "success" {
+		t.Fatalf("stale CI contexts were not refreshed: %#v", build.CIContexts)
+	}
+}
+
 func forgejoFailureStatus() forgejo.CommitStatus {
 	return forgejo.CommitStatus{State: "failure", Statuses: []forgejo.StatusContext{{Context: "verify", Status: "failure"}}}
 }

@@ -115,6 +115,15 @@ func trustedCIStatus(v forgejo.CommitStatus, p buildconfig.Profile) forgejo.Comm
 	return out
 }
 
+func ciContextsAllSuccess(contexts map[string]string) bool {
+	for _, state := range contexts {
+		if state != "success" {
+			return false
+		}
+	}
+	return true
+}
+
 // watchMainCI observes even terminal deployment handles. Reserve the polling
 // timestamp before I/O to enforce the minute bound across retries and restarts.
 // Both provider I/O and snapshots run outside Store.Update callbacks.
@@ -362,7 +371,8 @@ func (s *Service) watchBuildCI(ctx context.Context) error {
 		if checkCtx.Err() != nil {
 			break
 		}
-		if b.Branch == "" || b.RestoreQuarantined || b.SupersededBy != "" || b.QueuedAt.Before(now.Add(-3*time.Hour)) || b.CIState == "success" || b.CIState == "cancelled" || b.CICheckedAt != nil && now.Sub(*b.CICheckedAt) < time.Minute || !(b.Status == "SUCCEEDED" || buildActive(b)) {
+		staleSuccessfulContext := b.CIState == "success" && !ciContextsAllSuccess(b.CIContexts)
+		if b.Branch == "" || b.RestoreQuarantined || b.SupersededBy != "" || b.QueuedAt.Before(now.Add(-3*time.Hour)) && !staleSuccessfulContext || b.CIState == "success" && !staleSuccessfulContext || b.CIState == "cancelled" || b.CICheckedAt != nil && now.Sub(*b.CICheckedAt) < time.Minute || !(b.Status == "SUCCEEDED" || buildActive(b)) {
 			continue
 		}
 		p, ok := s.builds.config.Profile(b.ProfileID)

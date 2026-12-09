@@ -334,7 +334,8 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 		for i := range st.Builds {
 			b := &st.Builds[i]
 			if b.ProfileID == p.ID && b.ProductID == in.ProductID && b.SourceSHA == head && (!automatic || b.Branch == in.Branch) && b.Workflow == p.Workflow && a.buildAuthorityMatches(b.ProfileID, b.AuthorityHash) {
-				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" {
+				preGateSuccessfulBuild := b.Status == "SUCCEEDED" && p.RequireSecurityGate && b.SecurityStatus == ""
+				if !b.RestoreQuarantined && b.Status != "FAILED" && b.Status != "CANCELLED" && !preGateSuccessfulBuild {
 					out = *b
 					bind(out)
 					return nil
@@ -343,7 +344,7 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 			}
 		}
 		if previous != nil && in.RequestKey == "" {
-			return invalid("new request_key required to retry failed/cancelled or restored build")
+			return invalid("new request_key required to retry failed/cancelled, restored, or pre-gate successful build")
 		}
 		now := time.Now().UTC()
 		actor := attributedActor(ctx, "agent")
