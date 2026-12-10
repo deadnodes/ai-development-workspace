@@ -739,6 +739,18 @@ func (s *Service) executeExecutionCommand(ctx context.Context, c domain.Command)
 				if ev.Owner != "" && !executionEventAssignmentCurrent(st, *ev) {
 					return invalid("INVALID_STATE")
 				}
+				// A due event is an observation, not authority to wake an old
+				// execution condition. Revalidate the full fence/generation at
+				// delivery claim, after any intervening progress or recovery.
+				switch ev.Type {
+				case "execution_lost", "execution_stalled", "execution_unassigned", "execution_continuation_required":
+					if ev.Cause != domain.ExecutionCauseQuestionContinuation {
+						execution := executionFor(st, ev.IntegrationID)
+						if execution == nil || execution.Fence != ev.Fence || execution.Reconciliation.Generation != ev.ConditionGeneration || !execution.Reconciliation.ActionRequired {
+							return invalid("INVALID_STATE")
+						}
+					}
+				}
 				beforeEscalation := ev.EscalationRequired
 				ev.Delivery.Attempts++
 				ev.Delivery.LastAttemptAt = &now
