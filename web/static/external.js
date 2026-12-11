@@ -91,7 +91,7 @@ async function showIntelligencePreview(button){
   const token=browserToken(),response=await fetch(`/api/intelligence-tasks/${encodeURIComponent(id)}`,{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'error',signal:record.controller.signal,headers:token?{Authorization:`Bearer ${token}`}:{}});
   if(intelligencePreviewReads.get(id)!==record)return;
   if(productID!==record.product||featureID()!==record.route||intelligencePreviewCredential()!==record.credential||!target.isConnected){clearIntelligencePreview(record);return;}
-  if(response.status===401&&authMode==='oidc'){requireSignIn();return;}
+  if(response.status===401&&(authMode==='oidc'||authMode==='builtin')){requireSignIn();return;}
   if(!response.ok){const message={401:'Your access has expired. Sign in or update your access settings.',403:'You do not have access to these release notes.',404:'This release notes task is unavailable. Refresh the operations list.',429:'Too many preview requests. Wait and open the preview again.'}[response.status]||`Could not load release notes (${response.status}). Open the preview again to retry.`;throw new Error(message);}
   const data=await readIntelligencePreview(response);
   if(intelligencePreviewReads.get(id)!==record)return;

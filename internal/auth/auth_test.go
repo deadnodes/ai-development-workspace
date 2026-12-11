@@ -80,6 +80,167 @@ func configFor(t *testing.T, issuer string) Config {
 	t.Helper()
 	return Config{Mode: "oidc", PublicURL: "https://rcp.example", IssuerURL: issuer, ClientID: "rcp-test", RolesClaim: "realm_access.roles", AllowedRoles: []string{"rcp-user"}, AdminRoles: []string{"rcp-admin"}, Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db"), SessionTTL: time.Hour}
 }
+
+func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("b", 40), Products: []string{"p"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db"), SessionTTL: time.Hour}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	badLogin := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token=wrong&return_to=%2F"))
+	badLogin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badLogin.Header.Set("Origin", c.PublicURL)
+	badLogin.RemoteAddr = "127.0.0.1:1000"
+	badW := httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(badW, badLogin)
+	if badW.Code != 401 {
+		t.Fatalf("bad token status %d", badW.Code)
+	}
+	root := httptest.NewRequest("GET", c.PublicURL+"/", nil)
+	root.RemoteAddr = "127.0.0.1:1000"
+	rootW := httptest.NewRecorder()
+	m.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })).ServeHTTP(rootW, root)
+	if rootW.Code != 303 || !strings.HasPrefix(rootW.Header().Get("Location"), "/auth/login") {
+		t.Fatalf("root not redirected to login: %d %s", rootW.Code, rootW.Header().Get("Location"))
+	}
+	login := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+c.BootstrapToken+"&return_to=%2F"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	login.Header.Set("Origin", c.PublicURL)
+	login.RemoteAddr = "127.0.0.1:1000"
+	w := httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, login)
+	if w.Code != 303 {
+		t.Fatalf("bootstrap login %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	w = call(t, m, nil, "GET", "/auth/me", "", cookie, "")
+	if w.Code != 200 || parseBody(t, w)["auth_mode"] != "builtin" {
+		t.Fatalf("me %d %s", w.Code, w.Body.String())
+	}
+	principal := parseBody(t, w)["principal"].(map[string]any)
+	if got := principal["products"].([]any); len(got) != 1 || got[0] != "*" {
+		t.Fatalf("bootstrap product scope: %#v", got)
+	}
+	w = call(t, m, nil, "POST", "/auth/users", `{"name":"member","role":"member","permissions":["read"]}`, cookie, "")
+	if w.Code != 201 {
+		t.Fatalf("create user %d %s", w.Code, w.Body.String())
+	}
+	user := parseBody(t, w)
+	if got := user["products"].([]any); len(got) != 1 || got[0] != "p" {
+		t.Fatalf("new user default product scope: %#v", got)
+	}
+	id := user["id"].(string)
+	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"key","user_id":"`+id+`","products":["p"],"permissions":["read"],"sign_in":true}`, cookie, "")
+	if w.Code != 201 {
+		t.Fatalf("create key %d %s", w.Code, w.Body.String())
+	}
+	token := parseBody(t, w)["token"].(string)
+	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"too-wide","user_id":"`+id+`","products":["p"],"permissions":["deploy"]}`, cookie, "")
+	if w.Code != 400 {
+		t.Fatalf("key exceeded owner scope: %d", w.Code)
+	}
+	r := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)+"&return_to=%2F"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", c.PublicURL)
+	r.RemoteAddr = "127.0.0.1:1000"
+	w = httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 303 {
+		t.Fatalf("user key login %d", w.Code)
+	}
+	memberCookie := w.Result().Cookies()[0]
+	// A user API key without sign_in stays agent-only and cannot mint a browser session.
+	apiKeyResp := call(t, m, nil, "POST", "/auth/keys", `{"name":"agent-only","user_id":"`+id+`","products":["p"],"permissions":["read"]}`, cookie, "")
+	apiToken := parseBody(t, apiKeyResp)["token"].(string)
+	apiLogin := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(apiToken)))
+	apiLogin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	apiLogin.Header.Set("Origin", c.PublicURL)
+	apiLogin.RemoteAddr = "127.0.0.1:1000"
+	apiLoginW := httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(apiLoginW, apiLogin)
+	if apiLoginW.Code != 401 {
+		t.Fatalf("agent key opened human session: %d", apiLoginW.Code)
+	}
+	if got := intersection([]string{"p"}, []string{"*"}); len(got) != 1 || got[0] != "p" {
+		t.Fatalf("wildcard intersection: %#v", got)
+	}
+	w = call(t, m, nil, "GET", "/auth/users", "", memberCookie, "")
+	if w.Code != 403 {
+		t.Fatalf("member listed users: %d", w.Code)
+	}
+	if got := call(t, m, nil, "GET", "/api/state", "", nil, token); got.Code != 200 {
+		t.Fatalf("issued key rejected: %d %s", got.Code, got.Body.String())
+	}
+	// Revoking the key invalidates browser sessions created by that key.
+	keyID := ""
+	_ = m.store.update(context.Background(), func(st *authState) error {
+		for k, v := range st.Agents {
+			if v.Verifier == hash(token) {
+				keyID = k
+			}
+		}
+		return nil
+	})
+	if keyID == "" {
+		t.Fatal("sign-in key record missing")
+	}
+	if got := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"`+keyID+`"}`, cookie, ""); got.Code != 200 {
+		t.Fatalf("revoke sign-in key: %d", got.Code)
+	}
+	if got := call(t, m, nil, "GET", "/auth/me", "", memberCookie, ""); got.Code != 401 {
+		t.Fatalf("revoked key session remains active: %d", got.Code)
+	}
+	w = call(t, m, nil, "POST", "/auth/users/disable", `{"id":"`+id+`"}`, cookie, "")
+	if w.Code != 200 {
+		t.Fatalf("disable %d %s", w.Code, w.Body.String())
+	}
+	r = httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)+"&return_to=%2F"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", c.PublicURL)
+	r.RemoteAddr = "127.0.0.1:1000"
+	w = httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatalf("disabled key login %d", w.Code)
+	}
+	r = httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(c.BootstrapToken)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.RemoteAddr = "127.0.0.1:1000"
+	w = httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("missing origin accepted: %d", w.Code)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m2, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m2.Close()
+	w = call(t, m2, nil, "GET", "/auth/users", "", cookie, "")
+	if w.Code != 200 {
+		t.Fatalf("users not persisted across restart: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestBuiltinConfigValidation(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("x", 32), EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db"), SessionTTL: time.Hour}
+	if err := c.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*Config){"public-url": func(v *Config) { v.PublicURL = "http://rcp.example" }, "bootstrap": func(v *Config) { v.BootstrapToken = "short" }, "encryption": func(v *Config) { v.EncryptionKey = []byte("short") }, "storage": func(v *Config) { v.FilePath = "" }, "oidc-vars": func(v *Config) { v.IssuerURL = "https://issuer.example" }} {
+		t.Run(name, func(t *testing.T) {
+			v := c
+			mutate(&v)
+			if err := v.validate(); err == nil {
+				t.Fatal("invalid builtin config accepted")
+			}
+		})
+	}
+}
 func makeManager(t *testing.T, f *testIssuer, c Config) *Manager {
 	t.Helper()
 	m, e := New(oidc.ClientContext(context.Background(), f.server.Client()), c)
@@ -487,4 +648,182 @@ func TestDevicePageReferrerPolicySupportsNativeApprovalWithoutWeakeningCSRF(t *t
 			t.Fatalf("native same-origin form failed: %d %s", response.Code, response.Body.String())
 		}
 	}
+}
+
+func TestBuiltinDisableStoreErrorReturns503(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("z", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// An unavailable backing store must fail closed with 503.
+	_ = m.store.db.Close()
+	p := Principal{ID: "human/admin", Kind: "human", Role: "admin", Products: []string{"*"}, Permissions: []string{"admin", "read"}}
+	req := httptest.NewRequest("POST", "/auth/users/disable", strings.NewReader(`{"id":"human/missing"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(WithPrincipal(req.Context(), p))
+	w := httptest.NewRecorder()
+	m.builtinManage(w, req, p, "")
+	if w.Code != 503 {
+		t.Fatalf("store failure status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestBuiltinAdminCannotCreateWiderUserOrKey(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("q", 40), Products: []string{"p"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	admin := Principal{ID: "human/admin", Kind: "human", Role: "admin", Products: []string{"p"}, Permissions: []string{"read", "admin"}}
+	for _, tc := range []struct{ path, body string }{{"/auth/users", `{"name":"too-wide","role":"member","products":["p"],"permissions":["deploy"]}`}, {"/auth/keys", `{"name":"too-wide","products":["p"],"permissions":["deploy"]}`}} {
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		m.builtinManage(w, req, admin, "")
+		want := 400
+		if tc.path == "/auth/users" {
+			want = 403
+		}
+		if w.Code != want {
+			t.Fatalf("%s exceeded caller rights: got %d want %d: %s", tc.path, w.Code, want, w.Body.String())
+		}
+	}
+}
+
+func TestBuiltinSignInRequiresHumanAdminAndAttenuatesReadOnlyAdmin(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("h", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db"), SessionTTL: time.Hour}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	login := func(token string) *http.Cookie {
+		r := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", c.PublicURL)
+		r.RemoteAddr = "127.0.0.1:1000"
+		w := httptest.NewRecorder()
+		m.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+		if w.Code != 303 {
+			t.Fatalf("login %d: %s", w.Code, w.Body.String())
+		}
+		return w.Result().Cookies()[0]
+	}
+	root := login(c.BootstrapToken)
+	adminAgentResp := call(t, m, nil, "POST", "/auth/keys", `{"name":"admin-agent","products":["p"],"permissions":["read","admin"]}`, root, "")
+	adminAgent := parseBody(t, adminAgentResp)["token"].(string)
+	if got := call(t, m, nil, "POST", "/auth/keys", `{"name":"forged-sign-in","user_id":"human/admin","products":["p"],"permissions":["read"],"sign_in":true}`, nil, adminAgent); got.Code != 403 {
+		t.Fatalf("agent issued sign-in key: %d %s", got.Code, got.Body.String())
+	}
+	if got := call(t, m, nil, "GET", "/auth/users", "", nil, adminAgent); got.Code != 403 {
+		t.Fatalf("agent accessed users: %d", got.Code)
+	}
+	readonlyResp := call(t, m, nil, "POST", "/auth/keys", `{"name":"read-only-admin","user_id":"human/admin","products":["p"],"permissions":["read"],"sign_in":true}`, root, "")
+	readonlyToken := parseBody(t, readonlyResp)["token"].(string)
+	otherUser := call(t, m, nil, "POST", "/auth/users", `{"name":"member","role":"member","products":["p"],"permissions":["read"]}`, root, "")
+	otherID := parseBody(t, otherUser)["id"].(string)
+	otherKeyResp := call(t, m, nil, "POST", "/auth/keys", `{"name":"other","user_id":"`+otherID+`","products":["p"],"permissions":["read"]}`, root, "")
+	otherKeyID := parseBody(t, otherKeyResp)["agent"].(map[string]any)["id"].(string)
+	readSession := login(readonlyToken)
+	me := call(t, m, nil, "GET", "/auth/me", "", readSession, "")
+	principal := parseBody(t, me)["principal"].(map[string]any)
+	if principal["role"] != "member" {
+		t.Fatalf("reduced admin key retained role %v", principal["role"])
+	}
+	agents := call(t, m, nil, "GET", "/auth/agents", "", readSession, "")
+	if agents.Code != 200 || strings.Contains(agents.Body.String(), otherKeyID) {
+		t.Fatalf("read-only admin listed other user's key: %d %s", agents.Code, agents.Body.String())
+	}
+	if got := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"`+otherKeyID+`"}`, readSession, ""); got.Code != 404 {
+		t.Fatalf("read-only admin revoked other user's key: %d", got.Code)
+	}
+}
+
+func TestBuiltinAdminAgentBearerRemainsMember(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("j", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	root := loginBuiltinTest(t, m, c.BootstrapToken, c.PublicURL)
+	key := call(t, m, nil, "POST", "/auth/keys", `{"name":"admin-agent","products":["p"],"permissions":["read","write","admin"]}`, root, "")
+	if key.Code != 201 {
+		t.Fatalf("create key %d %s", key.Code, key.Body.String())
+	}
+	token := parseBody(t, key)["token"].(string)
+	me := call(t, m, nil, "GET", "/auth/me", "", nil, token)
+	if me.Code != 200 {
+		t.Fatalf("agent identity %d %s", me.Code, me.Body.String())
+	}
+	principal := parseBody(t, me)["principal"].(map[string]any)
+	if principal["kind"] != "agent" || principal["role"] != "member" {
+		t.Fatalf("agent identity was elevated: %#v", principal)
+	}
+}
+
+func TestBuiltinScopedAdminCannotManageInstanceUsers(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("k", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	outside := userRecord{ID: "human/outside", Name: "outside", Role: "member", Products: []string{"q"}, Permissions: []string{"read"}}
+	if e = m.store.update(context.Background(), func(s *authState) error { s.Users[outside.ID] = outside; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	scoped := Principal{ID: "human/scoped-admin", Kind: "human", Role: "admin", Products: []string{"p"}, Permissions: []string{"admin", "read"}}
+	for _, tc := range []struct{ method, path, body string }{{"GET", "/auth/users", ""}, {"POST", "/auth/users/disable", `{"id":"human/outside"}`}, {"POST", "/auth/keys", `{"name":"sign-in","user_id":"human/outside","sign_in":true,"products":["q"],"permissions":["read"]}`}} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		m.builtinManage(w, req, scoped, "")
+		if w.Code != 403 {
+			t.Fatalf("scoped admin %s %s returned %d: %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestBuiltinSignInStoreLookupFailureReturns503(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("l", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	token := "rcpa_valid-but-store-unavailable"
+	if e = m.store.update(context.Background(), func(s *authState) error {
+		s.Agents["agent/login"] = agentRecord{Info: agent{ID: "agent/login", SignIn: true}, Owner: "human/admin", Verifier: hash(token)}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.store.db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", c.PublicURL)
+	req.RemoteAddr = "127.0.0.1:1000"
+	w := httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, req)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "authentication_unavailable") {
+		t.Fatalf("lookup outage response %d %s", w.Code, w.Body.String())
+	}
+}
+
+func loginBuiltinTest(t *testing.T, m *Manager, token, origin string) *http.Cookie {
+	t.Helper()
+	r := httptest.NewRequest("POST", origin+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", origin)
+	r.RemoteAddr = "127.0.0.1:1000"
+	w := httptest.NewRecorder()
+	m.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 303 {
+		t.Fatalf("login %d %s", w.Code, w.Body.String())
+	}
+	return w.Result().Cookies()[0]
 }

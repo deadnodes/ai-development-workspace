@@ -11,6 +11,11 @@ The base reads both `release-control-config` ConfigMap and Secret through
 local-mode option and cannot bypass OIDC. Ingress class and addresses belong
 to the installation overlay; the application imposes no environment name.
 
+For built-in token login, set `RCP_AUTH_MODE=builtin`, `RCP_PUBLIC_URL=https://control.example.com`,
+`RCP_AUTH_BOOTSTRAP_TOKEN` (random, at least 32 characters), and
+`RCP_AUTH_ENCRYPTION_KEY` (base64 of 32 random bytes) in Secret-backed env;
+configure `DATABASE_URL` or a separate private `RCP_AUTH_FILE` as well.
+
 The optional `deploy/terraform/keycloak` module accepts an existing realm,
 client ID, public origin and access role. Provider credentials come from the
 operator environment; secure the Terraform state because it contains the

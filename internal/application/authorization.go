@@ -30,7 +30,7 @@ func instanceAdmin(p auth.Principal) bool {
 // Missing principals are trusted local mode; services and admins are instance-wide.
 func principalUser(ctx context.Context) (user string, enforced bool) {
 	p, ok := auth.FromContext(ctx)
-	if !ok || p.Kind == "service" || p.Role == "admin" && slices.Contains(p.Permissions, "admin") {
+	if !ok || p.Kind == "service" || p.Kind == "human" && p.Role == "admin" && slices.Contains(p.Permissions, "admin") {
 		return "", false
 	}
 	if p.Kind == "agent" {

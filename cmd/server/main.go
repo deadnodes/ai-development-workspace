@@ -109,7 +109,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	localAdmin := dbURL == "" && authConfig.Mode != "oidc" && os.Getenv("RC_TOKEN") == ""
+	localAdmin := dbURL == "" && authConfig.Mode == "local" && os.Getenv("RC_TOKEN") == ""
 	if localAdmin {
 		addr, err = standaloneListenAddress(addr)
 		if err != nil {

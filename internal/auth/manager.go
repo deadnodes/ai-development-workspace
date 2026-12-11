@@ -60,19 +60,26 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if !m.Enabled() {
 		return m, nil
 	}
-	provider, e := oidc.NewProvider(ctx, c.IssuerURL)
-	if e != nil {
-		return nil, e
+	if c.Mode == "oidc" {
+		provider, e := oidc.NewProvider(ctx, c.IssuerURL)
+		if e != nil {
+			return nil, e
+		}
+		m.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
+		m.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{oidc.ScopeOpenID}}
 	}
-	m.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
-	m.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{oidc.ScopeOpenID}}
+	var e error
 	m.store, e = openStore(ctx, c)
 	if e != nil {
 		return nil, e
 	}
 	return m, nil
 }
-func (m *Manager) Enabled() bool { return m.config.Mode == "oidc" }
+func (m *Manager) Enabled() bool { return m.config.Mode == "oidc" || m.config.Mode == "builtin" }
+func (m *Manager) Mode() string  { return m.config.Mode }
+func (m *Manager) fail(w http.ResponseWriter, status int, code string) {
+	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": m.Mode()})
+}
 func (m *Manager) Close() error {
 	if m.store != nil {
 		return m.store.Close()
@@ -101,21 +108,30 @@ func jsonResponse(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func failure(w http.ResponseWriter, status int, code string) {
-	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": "oidc"})
+	failureMode(w, status, code, "oidc")
 }
-func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+func failureMode(w http.ResponseWriter, status int, code, mode string) {
+	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": mode})
+}
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any, mode ...string) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if e := dec.Decode(v); e != nil {
-		failure(w, 400, "invalid_request")
+		failureMode(w, 400, "invalid_request", firstMode(mode))
 		return false
 	}
 	if e := dec.Decode(&struct{}{}); e != io.EOF {
-		failure(w, 400, "invalid_request")
+		failureMode(w, 400, "invalid_request", firstMode(mode))
 		return false
 	}
 	return true
+}
+func firstMode(mode []string) string {
+	if len(mode) > 0 && mode[0] != "" {
+		return mode[0]
+	}
+	return "oidc"
 }
 func (m *Manager) limited(w http.ResponseWriter, r *http.Request) bool {
 	host, _, e := net.SplitHostPort(r.RemoteAddr)
@@ -135,7 +151,7 @@ func (m *Manager) limited(w http.ResponseWriter, r *http.Request) bool {
 	m.limitsMu.Unlock()
 	if !ok {
 		w.Header().Set("Retry-After", "5")
-		failure(w, 429, "slow_down")
+		m.fail(w, 429, "slow_down")
 	}
 	return !ok
 }
@@ -163,6 +179,17 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 		}
+		if m.config.Mode == "builtin" && (r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback") {
+			if m.limited(w, r) {
+				return
+			}
+			if r.URL.Path == "/auth/login" {
+				m.builtinLogin(w, r)
+			} else {
+				http.NotFound(w, r)
+			}
+			return
+		}
 		if r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback" || r.URL.Path == "/auth/device/code" || r.URL.Path == "/auth/device/token" {
 			if m.limited(w, r) {
 				return
@@ -181,7 +208,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 		}
 		p, raw, e := m.authenticate(r)
 		if e != nil {
-			failure(w, 503, "authentication_unavailable")
+			m.fail(w, 503, "authentication_unavailable")
 			return
 		}
 		if p.ID == "" {
@@ -189,8 +216,12 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				http.Redirect(w, r, "/auth/login?return_to="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 				return
 			}
+			if m.config.Mode == "builtin" && r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
+				http.Redirect(w, r, "/auth/login?return_to="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+				return
+			}
 			if protected(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/auth/") {
-				failure(w, 401, "unauthorized")
+				m.fail(w, 401, "unauthorized")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -199,20 +230,20 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 		r = r.WithContext(WithPrincipal(r.Context(), p))
 		if p.Kind == "human" && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 			if !m.csrfOK(r, raw) {
-				failure(w, 403, "csrf_failed")
+				m.fail(w, 403, "csrf_failed")
 				return
 			}
 		}
 		switch r.URL.Path {
 		case "/auth/me":
-			if !method(w, r, "GET") {
+			if !method(w, r, "GET", m.Mode()) {
 				return
 			}
 			userID := p.ID
 			if p.Kind == "agent" {
 				userID = p.Owner
 			}
-			body := map[string]any{"auth_mode": "oidc", "principal": p, "user_id": userID}
+			body := map[string]any{"auth_mode": m.Mode(), "principal": p, "user_id": userID}
 			if raw != "" {
 				body["csrf_token"] = m.mac("csrf", raw)
 			}
@@ -227,6 +258,8 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			m.listAgents(w, r, p)
 		case "/auth/agents/revoke":
 			m.revokeAgent(w, r, p)
+		case "/auth/users", "/auth/users/disable", "/auth/keys":
+			m.builtinManage(w, r, p, raw)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
 				http.NotFound(w, r)
@@ -236,12 +269,12 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 		}
 	})
 }
-func method(w http.ResponseWriter, r *http.Request, want string) bool {
+func method(w http.ResponseWriter, r *http.Request, want string, mode ...string) bool {
 	if r.Method == want {
 		return true
 	}
 	w.Header().Set("Allow", want)
-	failure(w, 405, "method_not_allowed")
+	failureMode(w, 405, "method_not_allowed", firstMode(mode))
 	return false
 }
 func (m *Manager) authenticate(r *http.Request) (Principal, string, error) {
@@ -262,6 +295,23 @@ func (m *Manager) authenticate(r *http.Request) (Principal, string, error) {
 			for _, a := range st.Agents {
 				if a.Info.RevokedAt == nil && equal(a.Verifier, hash(token)) {
 					p = Principal{ID: a.Info.ID, Owner: a.Owner, Kind: "agent", Role: "member", Products: a.Info.Products, Permissions: a.Info.Permissions}
+					if m.config.Mode == "builtin" {
+						u, ok := st.Users[a.Owner]
+						if a.Owner == "human/admin" {
+							u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
+							ok = true
+						}
+						if !ok || u.DisabledAt != nil {
+							p = Principal{}
+							continue
+						}
+						p.Role = "member"
+						p.Products = intersection(a.Info.Products, u.Products)
+						p.Permissions = intersection(a.Info.Permissions, u.Permissions)
+						if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
+							p.Permissions = unique(append(p.Permissions, "admin"))
+						}
+					}
 					break
 				}
 			}
@@ -306,7 +356,7 @@ func clearCookie(w http.ResponseWriter, name string) {
 	http.SetCookie(w, &http.Cookie{Name: name, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, "GET") {
+	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
 	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
@@ -326,59 +376,59 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	setCookie(w, flowCookie, state, 10*time.Minute)
 	http.Redirect(w, r, m.oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, "GET") {
+	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
 	state := r.URL.Query().Get("state")
 	cookie, e := r.Cookie(flowCookie)
 	if e != nil || state == "" || len(state) > 128 || !equal(cookie.Value, state) {
-		failure(w, 400, "invalid_state")
+		m.fail(w, 400, "invalid_state")
 		return
 	}
 	clearCookie(w, flowCookie)
 	var flow loginFlow
 	e = m.store.update(r.Context(), func(st *authState) error { flow = st.Flows[hash(state)]; delete(st.Flows, hash(state)); return nil })
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	if flow.Nonce == "" || !time.Now().Before(flow.Expires) {
-		failure(w, 400, "invalid_state")
+		m.fail(w, 400, "invalid_state")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	token, e := m.oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
 	if e != nil {
-		failure(w, 401, "invalid_code")
+		m.fail(w, 401, "invalid_code")
 		return
 	}
 	rawID, ok := token.Extra("id_token").(string)
 	if !ok {
-		failure(w, 401, "invalid_identity")
+		m.fail(w, 401, "invalid_identity")
 		return
 	}
 	id, e := m.verifier.Verify(ctx, rawID)
 	if e != nil || id.Subject == "" || !equal(id.Nonce, flow.Nonce) {
-		failure(w, 401, "invalid_identity")
+		m.fail(w, 401, "invalid_identity")
 		return
 	}
 	var claims map[string]any
 	if id.Claims(&claims) != nil {
-		failure(w, 401, "invalid_identity")
+		m.fail(w, 401, "invalid_identity")
 		return
 	}
 	roles := claimStrings(claims, m.config.RolesClaim)
 	admin := intersects(roles, m.config.AdminRoles)
 	if !admin && !intersects(roles, m.config.AllowedRoles) {
-		failure(w, 403, "role_required")
+		m.fail(w, 403, "role_required")
 		return
 	}
 	role := "member"
@@ -398,7 +448,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	setCookie(w, sessionCookie, sessionToken, m.config.SessionTTL)
@@ -436,15 +486,15 @@ func intersects(a, b []string) bool {
 	return false
 }
 func (m *Manager) logout(w http.ResponseWriter, r *http.Request, raw string) {
-	if !method(w, r, "POST") {
+	if !method(w, r, "POST", m.Mode()) {
 		return
 	}
 	if raw == "" {
-		failure(w, 403, "human_session_required")
+		m.fail(w, 403, "human_session_required")
 		return
 	}
 	if e := m.store.update(r.Context(), func(st *authState) error { delete(st.Sessions, hash(raw)); return nil }); e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	clearCookie(w, sessionCookie)
