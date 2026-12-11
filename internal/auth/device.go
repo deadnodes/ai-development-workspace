@@ -310,7 +310,7 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 	out := []agent{}
 	e := m.store.update(r.Context(), func(st *authState) error {
 		for _, a := range st.Agents {
-			if a.Owner == p.ID || isAdmin(p) {
+			if a.Owner == p.ID || m.crossOwnerAgentAdmin(p) {
 				out = append(out, a.Info)
 			}
 		}
@@ -336,7 +336,7 @@ func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principa
 	found := false
 	e := m.store.update(r.Context(), func(st *authState) error {
 		a, ok := st.Agents[req.ID]
-		if !ok || (a.Owner != p.ID && !isAdmin(p)) {
+		if !ok || (a.Owner != p.ID && !m.crossOwnerAgentAdmin(p)) {
 			return nil
 		}
 		found = true
@@ -361,4 +361,14 @@ func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principa
 		return
 	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
+}
+
+// crossOwnerAgentAdmin may list and revoke other principals' keys. Builtin
+// mode scopes users per product, so only an instance-wide human admin
+// qualifies there; local and OIDC keep the role-based rule.
+func (m *Manager) crossOwnerAgentAdmin(p Principal) bool {
+	if m.config.Mode == "builtin" {
+		return isInstanceAdmin(p)
+	}
+	return p.Role == "admin"
 }

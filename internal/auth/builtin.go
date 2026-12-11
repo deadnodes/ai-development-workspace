@@ -255,7 +255,7 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 				return
 			}
 		} else {
-			u = userRecord{ID: owner, Role: "admin", Products: m.config.Products, Permissions: []string{"read", "write", "deploy", "admin"}}
+			u = userRecord{ID: owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
 		}
 		if q.Name == "" {
 			m.fail(w, 400, "invalid_request")

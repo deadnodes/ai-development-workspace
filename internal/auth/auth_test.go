@@ -122,6 +122,13 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	if got := principal["products"].([]any); len(got) != 1 || got[0] != "*" {
 		t.Fatalf("bootstrap product scope: %#v", got)
 	}
+	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"bootstrap-key","products":["*"],"permissions":["read"]}`, cookie, "")
+	if w.Code != 201 {
+		t.Fatalf("bootstrap wildcard key: %d %s", w.Code, w.Body.String())
+	}
+	if got := parseBody(t, w)["agent"].(map[string]any)["products"].([]any); len(got) != 1 || got[0] != "*" {
+		t.Fatalf("bootstrap key product scope: %#v", got)
+	}
 	w = call(t, m, nil, "POST", "/auth/users", `{"name":"member","role":"member","permissions":["read"]}`, cookie, "")
 	if w.Code != 201 {
 		t.Fatalf("create user %d %s", w.Code, w.Body.String())
@@ -738,6 +745,23 @@ func TestBuiltinSignInRequiresHumanAdminAndAttenuatesReadOnlyAdmin(t *testing.T)
 	}
 	if got := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"`+otherKeyID+`"}`, readSession, ""); got.Code != 404 {
 		t.Fatalf("read-only admin revoked other user's key: %d", got.Code)
+	}
+	productAdminResp := call(t, m, nil, "POST", "/auth/keys", `{"name":"product-admin","user_id":"human/admin","products":["p"],"permissions":["read","admin"],"sign_in":true}`, root, "")
+	productAdminToken := parseBody(t, productAdminResp)["token"].(string)
+	productAdmin := login(productAdminToken)
+	agents = call(t, m, nil, "GET", "/auth/agents", "", productAdmin, "")
+	if agents.Code != 200 || strings.Contains(agents.Body.String(), otherKeyID) {
+		t.Fatalf("product admin listed another user's key: %d %s", agents.Code, agents.Body.String())
+	}
+	if got := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"`+otherKeyID+`"}`, productAdmin, ""); got.Code != 404 {
+		t.Fatalf("product admin revoked another user's key: %d", got.Code)
+	}
+	rootAgents := call(t, m, nil, "GET", "/auth/agents", "", root, "")
+	if rootAgents.Code != 200 || !strings.Contains(rootAgents.Body.String(), otherKeyID) {
+		t.Fatalf("instance admin cannot list another user's key: %d %s", rootAgents.Code, rootAgents.Body.String())
+	}
+	if got := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"`+otherKeyID+`"}`, root, ""); got.Code != 200 {
+		t.Fatalf("instance admin cannot revoke another user's key: %d %s", got.Code, got.Body.String())
 	}
 }
 
