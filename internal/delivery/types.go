@@ -10,6 +10,9 @@ type Connection struct {
 	// OperatorAPIURL is set only from immutable startup configuration, never State/API.
 	OperatorAPIURL        bool   `json:"-"`
 	ID                    string `json:"id"`
+	ProviderKind          string `json:"provider_kind,omitempty"`
+	TokenRef              string `json:"token_ref,omitempty"`
+	CARef                 string `json:"ca_ref,omitempty"`
 	AppID                 int64  `json:"app_id"`
 	InstallationID        int64  `json:"installation_id"`
 	PrivateKeyRef         string `json:"private_key_ref"`

@@ -53,50 +53,48 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 	if len(branches) == 0 && len(in.PullRequests) == 0 {
 		return s.finish(ctx, op, token, "BLOCKED", "link a branch, pull request, or capture an integration revision first", nil)
 	}
-	if scoped, ok := s.provider.(delivery.ScopedGitObserver); ok {
-		for _, b := range branches {
-			binding := repositoryBinding(&st, b.RepositoryID)
-			if binding == nil || binding.ProductID != in.ProductID {
-				continue
-			}
-			conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
-			if err != nil {
-				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
-			}
-			found, err := scoped.DiscoverBranchPullRequests(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
-			if err != nil {
-				return s.finish(ctx, op, token, "FAILED", "branch PR discovery failed: "+err.Error(), nil)
-			}
-			for _, p := range found {
-				if automatic {
-					closedKnown := false
-					for _, old := range integration(&st, in.ID).PullRequests {
-						if old.RepositoryID == b.RepositoryID && old.ID == strconv.Itoa(p.Number) && (strings.EqualFold(old.Status, "merged") || strings.EqualFold(old.Status, "closed")) {
-							closedKnown = true
-						}
-					}
-					if closedKnown {
-						continue
-					}
-				}
-				known := false
-				for _, old := range in.PullRequests {
-					if old.RepositoryID == b.RepositoryID && old.ID == strconv.Itoa(p.Number) {
-						known = true
+	for _, b := range branches {
+		binding := repositoryBinding(&st, b.RepositoryID)
+		if binding == nil || binding.ProductID != in.ProductID {
+			continue
+		}
+		conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
+		if err != nil {
+			return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
+		}
+		scoped, ok := s.providerFor(conn.Config).(delivery.ScopedGitObserver)
+		if !ok {
+			continue
+		}
+		found, err := scoped.DiscoverBranchPullRequests(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
+		if err != nil {
+			return s.finish(ctx, op, token, "FAILED", "branch PR discovery failed: "+err.Error(), nil)
+		}
+		for _, p := range found {
+			if automatic {
+				closedKnown := false
+				for _, old := range integration(&st, in.ID).PullRequests {
+					if old.RepositoryID == b.RepositoryID && old.ID == strconv.Itoa(p.Number) && (strings.EqualFold(old.Status, "merged") || strings.EqualFold(old.Status, "closed")) {
+						closedKnown = true
 					}
 				}
-				if !known {
-					in.PullRequests = append(in.PullRequests, domain.PullRequest{RepositoryID: b.RepositoryID, ID: strconv.Itoa(p.Number), URL: p.URL, Status: strings.ToLower(p.State)})
+				if closedKnown {
+					continue
 				}
+			}
+			known := false
+			for _, old := range in.PullRequests {
+				if old.RepositoryID == b.RepositoryID && old.ID == strconv.Itoa(p.Number) {
+					known = true
+				}
+			}
+			if !known {
+				in.PullRequests = append(in.PullRequests, domain.PullRequest{RepositoryID: b.RepositoryID, ID: strconv.Itoa(p.Number), URL: p.URL, Status: strings.ToLower(p.State)})
 			}
 		}
 	}
 	prs := []GraphPullRequest{}
 	if len(in.PullRequests) > 0 {
-		provider, ok := s.provider.(delivery.PullRequestObserver)
-		if !ok {
-			return s.finish(ctx, op, token, "BLOCKED", "provider does not support pull request observation", nil)
-		}
 		for _, pr := range in.PullRequests {
 			binding := repositoryBinding(&st, pr.RepositoryID)
 			if binding == nil || binding.ProductID != in.ProductID {
@@ -106,9 +104,16 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			if err != nil {
 				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 			}
+			if conn.Config.ProviderKind == "gitlab" {
+				continue
+			}
 			number, err := strconv.Atoi(pr.ID)
 			if err != nil || number <= 0 {
 				return s.finish(ctx, op, token, "BLOCKED", "linked pull request requires a positive numeric ID", nil)
+			}
+			provider, ok := s.providerFor(conn.Config).(delivery.PullRequestObserver)
+			if !ok {
+				return s.finish(ctx, op, token, "BLOCKED", "provider does not support pull request observation", nil)
 			}
 			v, err := provider.ObservePullRequest(ctx, conn.Config, repositoryLocator(&st, *binding), number)
 			if err != nil {
@@ -132,7 +137,8 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
 		}
 		var head, main string
-		if scoped, ok := s.provider.(delivery.ScopedGitObserver); ok {
+		provider := s.providerFor(conn.Config)
+		if scoped, ok := provider.(delivery.ScopedGitObserver); ok {
 			v, err := scoped.ObserveBranch(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
 			if err != nil {
 				if b.Name != configuredBase(*binding) && errors.Is(err, delivery.ErrNotFound) {
@@ -164,7 +170,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			if automatic {
 				return s.finish(ctx, op, token, "BLOCKED", "provider lacks scoped branch reads", nil)
 			}
-			list, err := s.provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
+			list, err := provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
 			if err != nil {
 				return s.finish(ctx, op, token, "FAILED", "branch observation failed: "+err.Error(), nil)
 			}
@@ -184,7 +190,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		if head == "" || main == "" {
 			return s.finish(ctx, op, token, "BLOCKED", "source or default branch missing", nil)
 		}
-		comparison, e := s.provider.Compare(ctx, conn.Config, repositoryLocator(&st, *binding), main, head)
+		comparison, e := provider.Compare(ctx, conn.Config, repositoryLocator(&st, *binding), main, head)
 		if e != nil {
 			return s.finish(ctx, op, token, "FAILED", "compare failed: "+e.Error(), nil)
 		}

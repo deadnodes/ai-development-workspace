@@ -218,13 +218,30 @@ type RegisteredRepository struct {
 	ProviderAPIURL string   `json:"provider_api_url"`
 	ConnectionIDs  []string `json:"connection_ids"`
 	Meta
-	ConnectionID         string    `json:"connection_id"`
-	ProviderRepositoryID int64     `json:"provider_repository_id"`
-	FullName             string    `json:"full_name"`
-	DefaultBranch        string    `json:"default_branch"`
-	URL                  string    `json:"url"`
-	Private              bool      `json:"private"`
-	ObservedAt           time.Time `json:"observed_at"`
+	ConnectionID         string               `json:"connection_id"`
+	ProviderRepositoryID int64                `json:"provider_repository_id"`
+	FullName             string               `json:"full_name"`
+	DefaultBranch        string               `json:"default_branch"`
+	URL                  string               `json:"url"`
+	Private              bool                 `json:"private"`
+	ObservedAt           time.Time            `json:"observed_at"`
+	ProviderKind         string               `json:"provider_kind,omitempty"`
+	BaseURL              string               `json:"base_url,omitempty"`
+	ConnectionRef        string               `json:"connection_ref,omitempty"`
+	CurrentLocation      *RepositoryLocation  `json:"current_location,omitempty"`
+	LocationHistory      []RepositoryLocation `json:"location_history,omitempty"`
+}
+
+// RepositoryLocation is an append-only provider address for the stable registry ID.
+type RepositoryLocation struct {
+	ProviderKind      string     `json:"provider_kind"`
+	BaseURL           string     `json:"base_url"`
+	ProviderProjectID int64      `json:"provider_project_id,omitempty"`
+	Path              string     `json:"path"`
+	ConnectionRef     string     `json:"connection_ref"`
+	URL               string     `json:"url,omitempty"`
+	VerifiedAt        time.Time  `json:"verified_at"`
+	RetiredAt         *time.Time `json:"retired_at,omitempty"`
 }
 type ConnectionGrant struct {
 	Meta

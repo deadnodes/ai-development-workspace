@@ -30,6 +30,7 @@ import (
 	"releasecontrol/internal/prodjwt"
 	"releasecontrol/internal/providers/forgejo"
 	"releasecontrol/internal/providers/github"
+	"releasecontrol/internal/providers/gitlab"
 	"releasecontrol/internal/providers/runtimeobserver"
 	"releasecontrol/internal/runtimereport"
 	"releasecontrol/internal/sqlitefile"
@@ -170,6 +171,7 @@ func run() error {
 	defer store.Close()
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
+	service.ConfigureGitLabProvider(gitlab.New())
 	if keyPath := os.Getenv("RCP_PROD_PUBLIC_KEY_FILE"); keyPath != "" {
 		pem, e := os.ReadFile(keyPath)
 		if e != nil {

@@ -1537,6 +1537,35 @@ Register a GitHub App installation reference for provider operations.
 
 **Authority:** Registers a secret reference only; does not validate credentials, grant another Product access, or run provider operations.
 
+### `create_gitlab_connection` — execute_action
+
+Register a read-only GitLab API v4 connection.
+
+**When:** Use with a mounted token file and optional custom CA PEM; pass references only.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution
+- `product_id` (string, optional): Optional Product; creates its initial grant
+- `data` (object, required): Action fields
+- `name` (string, optional): Connection label
+- `base_url` (string, optional): GitLab HTTPS base URL
+- `token_ref` (string, optional): file: reference under RCP_SECRET_DIR
+- `ca_ref` (string, optional): Optional file: CA PEM reference
+
+**Output:** Instance GitLab connection; grants and imports are separate commands.
+
+**Errors:**
+
+- `VALIDATION`: Requires a name, safe HTTPS base URL and file references; never pass secret contents.
+
+**Example:** `{"action":"create_gitlab_connection","data":{"name":"GitLab","base_url":"https://gitlab.example","token_ref":"file:/run/secrets/gitlab-token"}}`
+
+**Related:** `grant_connection`, `import_repository`
+
+**Authority:** Stores secret references only; supports read-only repository observations and does not enable MR snapshots or write operations.
+
 ### `deploy_existing_artifact` — execute_action
 
 **Same operation:** `mcp_tool:deploy_existing_artifact`
