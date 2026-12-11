@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -31,6 +32,92 @@ func knowledgeFor(st domain.State, product string) domain.ProjectKnowledge {
 		}
 	}
 	return domain.ProjectKnowledge{Areas: []domain.ProductArea{}, Relationships: []domain.AreaRelationship{}, Nodes: []domain.KnowledgeNode{}, Edges: []domain.KnowledgeEdge{}, Parameters: map[string]string{}}
+}
+
+// putKnowledge replaces the effective record in place. Older duplicate records
+// are retained because persistence treats live product records as append-only.
+func putKnowledge(st *domain.State, product string, k domain.ProjectKnowledge, actor string) {
+	last := -1
+	for i := range st.ProjectKnowledge {
+		if st.ProjectKnowledge[i].ProductID == product {
+			last = i
+		}
+	}
+	now := time.Now().UTC()
+	if last >= 0 {
+		old := st.ProjectKnowledge[last].Meta
+		k.Meta = old
+		k.Meta.Actor = actor
+		k.Meta.UpdatedAt = now
+		st.ProjectKnowledge[last] = k
+		return
+	}
+	k.Meta = domain.Meta{ID: id(), ProductID: product, Actor: actor, CreatedAt: now, UpdatedAt: now}
+	st.ProjectKnowledge = append(st.ProjectKnowledge, k)
+}
+
+func knowledgeDelta(before, after domain.ProjectKnowledge) map[string]any {
+	oldNodes, newNodes := map[string]domain.KnowledgeNode{}, map[string]domain.KnowledgeNode{}
+	for _, n := range before.Nodes {
+		oldNodes[n.ID] = n
+	}
+	for _, n := range after.Nodes {
+		newNodes[n.ID] = n
+	}
+	added, updated, removed := []string{}, []string{}, []string{}
+	for id, n := range newNodes {
+		old, ok := oldNodes[id]
+		old.Meta, n.Meta = domain.Meta{}, domain.Meta{}
+		if !ok {
+			added = append(added, id)
+		} else if !reflect.DeepEqual(old, n) {
+			updated = append(updated, id)
+		}
+	}
+	for id := range oldNodes {
+		if _, ok := newNodes[id]; !ok {
+			removed = append(removed, id)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(updated)
+	sort.Strings(removed)
+	oldAreas, newAreas := map[string]domain.ProductArea{}, map[string]domain.ProductArea{}
+	for _, a := range before.Areas {
+		oldAreas[a.ID] = a
+	}
+	for _, a := range after.Areas {
+		newAreas[a.ID] = a
+	}
+	changedAreas := []string{}
+	for id, a := range newAreas {
+		if old, ok := oldAreas[id]; !ok || !reflect.DeepEqual(old, a) {
+			changedAreas = append(changedAreas, id)
+		}
+	}
+	for id := range oldAreas {
+		if _, ok := newAreas[id]; !ok {
+			changedAreas = append(changedAreas, id)
+		}
+	}
+	changedParams := []string{}
+	for k, v := range after.Parameters {
+		if old, ok := before.Parameters[k]; !ok || old != v {
+			changedParams = append(changedParams, k)
+		}
+	}
+	for k := range before.Parameters {
+		if _, ok := after.Parameters[k]; !ok {
+			changedParams = append(changedParams, k)
+		}
+	}
+	sort.Strings(changedAreas)
+	sort.Strings(changedParams)
+	return map[string]any{"added_node_ids": added, "updated_node_ids": updated, "removed_node_ids": removed,
+		"changed_area_ids": changedAreas, "changed_parameter_keys": changedParams,
+		"relationships_changed": !reflect.DeepEqual(before.Relationships, after.Relationships), "edges_changed": !reflect.DeepEqual(before.Edges, after.Edges),
+		"areas_count": len(after.Areas), "relationships_count": len(after.Relationships), "nodes_count": len(after.Nodes), "edges_count": len(after.Edges),
+		"overview_changed": before.Overview != after.Overview, "instructions_changed": before.Instructions != after.Instructions}
 }
 func validateKnowledge(st *domain.State, product string, k domain.ProjectKnowledge) error {
 	areas := map[string]domain.ProductArea{}
@@ -133,9 +220,10 @@ func (s *Service) SetProjectKnowledge(ctx context.Context, product, actor string
 		if err := validateKnowledge(st, product, k); err != nil {
 			return err
 		}
-		k.Meta = workspaceMeta(product, actor)
-		st.ProjectKnowledge = append(st.ProjectKnowledge, k)
-		workspaceAudit(st, k.Meta, "set_project_knowledge", map[string]any{"knowledge": k})
+		delta := knowledgeDelta(current, k)
+		putKnowledge(st, product, k, actor)
+		k = knowledgeFor(*st, product)
+		workspaceAudit(st, k.Meta, "set_project_knowledge", delta)
 		return nil
 	})
 	return k, err
@@ -193,8 +281,8 @@ func (s *Service) UpsertKnowledgeNode(ctx context.Context, product, actor string
 		if err := validateKnowledge(st, product, current); err != nil {
 			return err
 		}
-		current.Meta = workspaceMeta(product, actor)
-		st.ProjectKnowledge = append(st.ProjectKnowledge, current)
+		putKnowledge(st, product, current, actor)
+		current = knowledgeFor(*st, product)
 		workspaceAudit(st, current.Meta, "upsert_knowledge_node", map[string]any{"node": node, "replaced": found})
 		result = node
 		return nil
@@ -618,8 +706,9 @@ func (s *Service) ImportWorkspace(ctx context.Context, actor string, in Workspac
 			in.Knowledge.Nodes[i].ProductID = product
 			in.Knowledge.Nodes[i].Actor = attributedActor(ctx, in.Knowledge.Nodes[i].Actor)
 		}
-		in.Knowledge.Meta = m
-		st.ProjectKnowledge = append(st.ProjectKnowledge, in.Knowledge)
+		before := knowledgeFor(*st, product)
+		delta := knowledgeDelta(before, in.Knowledge)
+		putKnowledge(st, product, in.Knowledge, actor)
 		if in.WorkspaceAgents != nil {
 			st.WorkspaceDocuments = append(st.WorkspaceDocuments, domain.WorkspaceDocument{Meta: workspaceMeta(product, actor), Agents: in.WorkspaceAgents})
 		}
@@ -630,7 +719,7 @@ func (s *Service) ImportWorkspace(ctx context.Context, actor string, in Workspac
 			}
 			st.LocalCheckouts = append(st.LocalCheckouts, domain.LocalCheckout{Meta: workspaceMeta(product, actor), RepositoryID: repo, Agents: d})
 		}
-		workspaceAudit(st, m, "import_workspace_configuration", map[string]any{"product_id": product})
+		workspaceAudit(st, m, "import_workspace_configuration", delta)
 		if err := validateBackupState(*st); err != nil {
 			return fmt.Errorf("%w", err)
 		}

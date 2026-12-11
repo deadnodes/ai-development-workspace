@@ -384,7 +384,7 @@ Set the current Product overview, agent instructions, areas and typed relationsh
 - `actor` (string, optional): Attribution
 - `knowledge` (object, required): Overview, instructions, areas and relationships
 
-**Output:** Updated project knowledge snapshot with audit history.
+**Output:** Updated the Product's single knowledge record; audit history stores a compact delta.
 
 **Errors:**
 
@@ -1033,7 +1033,7 @@ Search curated Product knowledge nodes and links.
 
 ### `POST /api/products/{id}/knowledge` — http_route
 
-Append a project knowledge snapshot for this Product.
+Replace the Product's single project knowledge record.
 
 **When:** Use to maintain the structured overview, instructions, parameters and area relationships; read current knowledge before replacing it.
 
@@ -1043,7 +1043,7 @@ Append a project knowledge snapshot for this Product.
 - `actor` (string, optional): Attribution
 - `knowledge` (object, required): ProjectKnowledge fields: overview, instructions, parameters, areas and relationships
 
-**Output:** Persisted project knowledge snapshot.
+**Output:** Persisted project knowledge record.
 
 **Errors:**
 

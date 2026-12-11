@@ -45,7 +45,7 @@ Use actual Product repository IDs in areas; parent and relationship references u
 
 ### Product knowledge graph
 
-The overview document is complemented by a small append-only knowledge graph. A
+The overview document is complemented by a small knowledge graph. A
 node is one durable product fact that an agent may need in a later session: a
 decision, contract, architecture constraint, discovery or runbook fact. Nodes
 have a stable `id`, `kind`, `title`, `content`, optional `keywords`, area and
@@ -54,8 +54,8 @@ with a short relationship type and description. This is deterministic keyword
 search, not a vector database or an execution engine.
 
 Use a stable node ID when correcting a fact. The Control Plane replaces the
-current node, keeps the previous project-knowledge snapshot in the audit
-history, and records who changed it. Archive a node instead of deleting it if
+current node within the Product's single project-knowledge record and records
+the compact change delta and who changed it in audit history. Archive a node instead of deleting it if
 the fact is no longer current. Never store tokens, passwords or permission
 instructions in graph content.
 

@@ -3,9 +3,11 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"reflect"
 	"releasecontrol/internal/domain"
 	"strings"
 	"testing"
@@ -174,8 +176,8 @@ func TestKnowledgeGraphUpsertSearchAndCorrection(t *testing.T) {
 	if len(got) != 1 || got[0].Content != node.Content || got[0].Actor != "agent/two" {
 		t.Fatalf("unexpected search result: %+v", got)
 	}
-	if len(m.state.ProjectKnowledge) != 2 {
-		t.Fatalf("expected append-only snapshots, got %d", len(m.state.ProjectKnowledge))
+	if len(m.state.ProjectKnowledge) != 1 {
+		t.Fatalf("expected one knowledge record, got %d", len(m.state.ProjectKnowledge))
 	}
 	if m.state.Events[len(m.state.Events)-1].Action != "upsert_knowledge_node" {
 		t.Fatalf("missing graph audit event: %+v", m.state.Events[len(m.state.Events)-1])
@@ -187,5 +189,92 @@ func TestKnowledgeGraphUpsertSearchAndCorrection(t *testing.T) {
 	result, err = s.SearchKnowledge(ctx, "p", "learning", 20)
 	if err != nil || len(result.(map[string]any)["nodes"].([]domain.KnowledgeNode)) != 1 {
 		t.Fatalf("overview edit erased graph: %v %+v", err, result)
+	}
+}
+
+func TestKnowledgeSingleRecordAndCompactAudit(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T, *Service, *memoryStore)
+	}{
+		{"sequential upserts", func(t *testing.T, s *Service, m *memoryStore) {
+			var id string
+			for i := 0; i < 50; i++ {
+				if _, err := s.UpsertKnowledgeNode(context.Background(), "p", "agent", domain.KnowledgeNode{Meta: domain.Meta{ID: fmt.Sprintf("n-%d", i)}, Kind: "fact", Title: "Fact", Content: "content"}); err != nil {
+					t.Fatal(err)
+				}
+				k := m.state.ProjectKnowledge[0]
+				if i == 0 {
+					id = k.ID
+				} else if k.ID != id {
+					t.Fatalf("record ID changed: %s != %s", k.ID, id)
+				}
+			}
+			if len(m.state.ProjectKnowledge) != 1 || len(m.state.ProjectKnowledge[0].Nodes) != 50 {
+				t.Fatalf("knowledge growth: records=%d nodes=%d", len(m.state.ProjectKnowledge), len(m.state.ProjectKnowledge[0].Nodes))
+			}
+		}},
+		{"set stable metadata and delta", func(t *testing.T, s *Service, m *memoryStore) {
+			_, err := s.SetProjectKnowledge(context.Background(), "p", "agent", domain.ProjectKnowledge{Overview: "one", Nodes: []domain.KnowledgeNode{{Meta: domain.Meta{ID: "a"}, Kind: "fact", Title: "A", Content: "a"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := m.state.ProjectKnowledge[0]
+			_, err = s.SetProjectKnowledge(context.Background(), "p", "agent", domain.ProjectKnowledge{Overview: "two", Nodes: []domain.KnowledgeNode{{Meta: domain.Meta{ID: "b"}, Kind: "fact", Title: "B", Content: "b"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := m.state.ProjectKnowledge[0]
+			if len(m.state.ProjectKnowledge) != 1 || got.ID != first.ID || !got.CreatedAt.Equal(first.CreatedAt) {
+				t.Fatal("record identity or creation time changed")
+			}
+			data := m.state.Events[len(m.state.Events)-1].Data.Data
+			if _, ok := data["knowledge"]; ok {
+				t.Fatal("audit contains full knowledge")
+			}
+			if !reflect.DeepEqual(data["added_node_ids"], []string{"b"}) || !reflect.DeepEqual(data["removed_node_ids"], []string{"a"}) || data["overview_changed"] != true {
+				t.Fatalf("unexpected delta: %#v", data)
+			}
+		}},
+		{"parameter-only delta", func(t *testing.T, s *Service, m *memoryStore) {
+			if _, err := s.SetProjectKnowledge(context.Background(), "p", "agent", domain.ProjectKnowledge{Parameters: map[string]string{"a": "1", "b": "1"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetProjectKnowledge(context.Background(), "p", "agent", domain.ProjectKnowledge{Parameters: map[string]string{"a": "2", "c": "1"}}); err != nil {
+				t.Fatal(err)
+			}
+			data := m.state.Events[len(m.state.Events)-1].Data.Data
+			if !reflect.DeepEqual(data["changed_parameter_keys"], []string{"a", "b", "c"}) {
+				t.Fatalf("unexpected delta: %#v", data)
+			}
+		}},
+		{"legacy duplicates update last", func(t *testing.T, s *Service, m *memoryStore) {
+			m.state.ProjectKnowledge = []domain.ProjectKnowledge{{Meta: domain.Meta{ID: "1", ProductID: "p"}}, {Meta: domain.Meta{ID: "2", ProductID: "p"}}, {Meta: domain.Meta{ID: "3", ProductID: "p"}}}
+			if _, err := s.UpsertKnowledgeNode(context.Background(), "p", "agent", domain.KnowledgeNode{Meta: domain.Meta{ID: "new"}, Kind: "fact", Title: "New", Content: "new"}); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.state.ProjectKnowledge) != 3 || m.state.ProjectKnowledge[2].ID != "3" || len(knowledgeFor(m.state, "p").Nodes) != 1 {
+				t.Fatal("legacy records not preserved or effective record not updated")
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { s, m := fixture(t); tt.run(t, s, m) })
+	}
+	// Products have independent records.
+	s, m := fixture(t)
+	if err := s.store.Update(context.Background(), func(st *domain.State) error {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p2"}, Name: "Second"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"p", "p2"} {
+		if _, err := s.UpsertKnowledgeNode(context.Background(), p, "agent", domain.KnowledgeNode{Meta: domain.Meta{ID: "node"}, Kind: "fact", Title: "N", Content: "C"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(m.state.ProjectKnowledge) != 2 {
+		t.Fatalf("expected independent product records: %d", len(m.state.ProjectKnowledge))
 	}
 }
