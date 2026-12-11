@@ -68,7 +68,7 @@ func TestEmbeddedWorkspaceMCPEntryAndConfigImport(t *testing.T) {
 	}
 	defer reopened.Close()
 	st, e := reopened.Read(ctx)
-	if e != nil || len(st.ProjectKnowledge) != 3 || len(st.Products) != 2 || len(st.Features) != 0 {
+	if e != nil || len(st.ProjectKnowledge) != 2 || len(st.Products) != 2 || len(st.Features) != 0 {
 		t.Fatalf("restart lost knowledge: %v %+v", e, st)
 	}
 }

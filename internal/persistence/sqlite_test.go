@@ -171,3 +171,35 @@ func TestSQLiteRejectsBoltFile(t *testing.T) {
 		t.Fatalf("source file changed: %v", err)
 	}
 }
+
+func TestSQLiteKnowledgeUpsertsRemainSingleRecordAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	store, err := persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := application.New(store)
+	if _, err = svc.Execute(ctx, domain.Command{Action: "create_product", ID: "p", Actor: "agent", Data: map[string]any{"name": "Product"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		_, err = svc.UpsertKnowledgeNode(ctx, "p", "agent", domain.KnowledgeNode{Meta: domain.Meta{ID: fmt.Sprintf("n-%d", i)}, Kind: "fact", Title: "Fact", Content: "content"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.ProjectKnowledge) != 1 || len(state.ProjectKnowledge[0].Nodes) != 50 {
+		t.Fatalf("reopened knowledge records=%d nodes=%d", len(state.ProjectKnowledge), len(state.ProjectKnowledge[0].Nodes))
+	}
+}
