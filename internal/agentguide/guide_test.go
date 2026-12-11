@@ -34,40 +34,30 @@ func TestCanonicalSkillProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sources []struct {
-		Name, Repository, Commit, Path, SHA256 string
-		LocalAmendments                        string `json:"local_amendments"`
+		Name, Commit, Path, SHA256 string
+		LocalAmendments            string `json:"local_amendments"`
 	}
 	if json.Unmarshal(raw, &sources) != nil || len(sources) != 6 {
 		t.Fatal("invalid skill provenance")
 	}
-	expected := map[string]string{SkillName: "ae1d437e8b2e49c6b5ba83f85867ee5e70856abb35c65bf1c82a6ea38d5d2179", DeliverySkillName: "3c85ce4fae453b099f38f0b032cbcefa85d69d5e64940664a1fc3ea8d3cb737b", ExecutionSkillName: "937d201d2adf45b7cf82bea0243eb9123c0eeca19b5f24b47005ed2f0c220f12", OrchestratorSkillName: "", WorkerSkillName: "", OwnerQuestionsSkillName: ""}
+	expected := map[string]bool{SkillName: true, DeliverySkillName: true, ExecutionSkillName: true, OrchestratorSkillName: true, WorkerSkillName: true, OwnerQuestionsSkillName: true}
 	for _, source := range sources {
-		sha, ok := expected[source.Name]
+		_, ok := expected[source.Name]
 		if !ok {
 			t.Fatal("unknown/duplicate skill provenance")
 		}
 		delete(expected, source.Name)
-		if source.Name == ExecutionSkillName {
-			if source.LocalAmendments == "" || source.Path != "internal/agentguide/skills/rcp-execution/SKILL.md" || source.SHA256 != sha {
-				t.Fatal("local execution skill provenance changed")
-			}
-		} else if source.Name == OrchestratorSkillName || source.Name == WorkerSkillName || source.Name == OwnerQuestionsSkillName {
-			if source.Commit != "local-amendment" || source.Path != "internal/agentguide/skills/"+source.Name+"/SKILL.md" || source.SHA256 == "" || source.LocalAmendments == "" {
-				t.Fatal("local role skill provenance invalid")
-			}
-		} else if source.Repository != "https://github.com/deadnodes/ai-tools" || source.Commit != "4a25d7edcdda49aa550d73967f156a9e572cd284" || source.Path != ".workspace/skills/"+source.Name+"/SKILL.md" || source.SHA256 != sha {
-			t.Fatal("canonical source changed without deliberate snapshot update")
+		if source.Commit != "local-amendment" || source.Path != "internal/agentguide/skills/"+source.Name+"/SKILL.md" || source.SHA256 == "" || source.LocalAmendments == "" {
+			t.Fatalf("invalid local skill provenance for %q", source.Name)
 		}
 		skill, ok := Lookup(source.Name)
 		if !ok {
 			t.Fatal("missing canonical skill")
 		}
 		h := sha256.Sum256([]byte(skill.Content))
-		// Upstream hashes identify the original snapshots; declared local amendments
-		// change the served bytes, whose checksum must still match the payload.
 		actual := hex.EncodeToString(h[:])
-		if skill.SHA256 != actual || (actual != sha && source.LocalAmendments == "") || (source.Commit == "local-amendment" && actual != source.SHA256) {
-			t.Fatal("canonical bytes differ")
+		if skill.SHA256 != actual || actual != source.SHA256 {
+			t.Fatalf("served bytes differ from local provenance for %q", source.Name)
 		}
 	}
 	if len(expected) != 0 {
@@ -85,6 +75,16 @@ func TestCanonicalSkillProvenance(t *testing.T) {
 	}
 	if strings.Contains(Instructions, "get_product_state") || strings.Contains(Instructions, "proactively offer") {
 		t.Fatal("unbounded or implicit adoption guidance")
+	}
+}
+
+func TestBuiltInSkillsContainNoInstallationSpecificText(t *testing.T) {
+	for _, skill := range Get().AllSkills() {
+		for _, forbidden := range []string{"DeadNodes", "deadnodes", "RCP_LOCAL_HOOKS", ".workspace/", "platform-dev", "ГОТОВО", "15.0.11"} {
+			if strings.Contains(skill.Content, forbidden) {
+				t.Errorf("built-in skill %q contains installation-specific text %q", skill.Name, forbidden)
+			}
+		}
 	}
 }
 

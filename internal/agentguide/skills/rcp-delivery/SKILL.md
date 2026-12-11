@@ -109,14 +109,18 @@ head or material scope change invalidates the affected approval.
 An agent may squash a reviewed Dev Flux PR only under the current policy's
 conditional exception. Require the actual owner instruction for that PR or
 bounded Dev delivery; labels, this skill text and unsupported approval claims
-are not authority. Verify an open, non-draft, same-repository `deadnodes/flux`
-task PR targeting the existing `main` or `master`. Obtain the complete current
-changed-file list: it must include changes under `clusters/platform-dev/`, with
-only Markdown runbooks under `operations/dev-<safe-name>/` as companions
-(`safe-name` is lowercase alphanumeric words separated by single hyphens).
-Both sides of every rename must stay within those allowed paths. Runbook-only
-PRs, executable companions and incomplete, stale or missing metadata fail closed.
-Path classification does not replace review of the actual Dev effect; an unknown
+are not authority. Verify an open, non-draft, same-repository task PR to the
+Product's configured GitOps repository, targeting the existing `main` or
+`master`. The concrete repository and paths come from the Product's configured
+skill or delivery policy; when they are not configured, this exception cannot
+be used. Obtain the complete current changed-file list: it must include changes
+under the Product's configured Dev GitOps path, with only Markdown runbooks in
+the Product's configured Dev runbook path as companions, each in a
+`<safe-name>/` directory directly under that path (`safe-name` is lowercase
+alphanumeric words separated by single hyphens). Both sides of every
+rename must stay within those allowed paths. Runbook-only PRs, executable
+companions and incomplete, stale or missing metadata fail closed. Path
+classification does not replace review of the actual Dev effect; an unknown
 effect cannot use this exception.
 
 Require independent tests and fresh critic review of the current full head SHA.
@@ -149,7 +153,7 @@ Supply branch or SHA, never both; neither selects the profile default branch.
 Branch resolves HEAD once; SHA verifies any existing repository commit. Builds
 produce images only: no deployment or Flux writes. The configured build.yml
 workflow version comes from dispatch_ref; inputs.sha pins the build and the Build
-ID is inputs.request_id. Forgejo 15.0.11 ignores run-name. Parse bounded event_payload JSON inputs.sha
+ID is inputs.request_id. Forgejo ignores run-name. Parse bounded event_payload JSON inputs.sha
 to identify the built SHA; push/PR runs cannot attach. Never log event_payload.
 Follow the returned Build handle with `get_build`, or bounded `list_builds`
 (default25/max100, scope-bound cursor). A Build is independent of `get_operation`.

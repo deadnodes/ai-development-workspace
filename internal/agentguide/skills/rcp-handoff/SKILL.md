@@ -1,17 +1,17 @@
 ---
 name: rcp-handoff
-description: Use Release Control Plane as the canonical current-work context for tracked DeadNodes features, keeping product intent, integrations, progress, evidence, and handoffs synchronized across sessions.
+description: Use Release Control Plane as the canonical current-work context for tracked features, keeping product intent, integrations, progress, evidence, and handoffs synchronized across sessions.
 ---
 
 # Release Control Plane workflow
 
-Local Codex persistence enforcement is described in
-`.workspace/RCP_LOCAL_HOOKS.md`. Save both `record_progress` and `handoff` for the
+If the installation or workspace enforces local persistence hooks, follow
+them; their location is described in the Product's own skills or guidance. Save both `record_progress` and `handoff` for the
 same real Feature/Integration and read their IDs back via MCP `resume` after
 the latest work, before publishing or successful completion. Publishing creates
 another checkpoint. Do not manufacture proof or bypass a blocked hook.
 
-Use this skill for any DeadNodes work tracked by a Release Control Plane
+Use this skill for any work tracked by a Release Control Plane
 Feature. RCP is the source of truth for the current Feature and Integration
 state; chat history, local memory, Linear, and repository branches are
 supporting context. This skill does not authorize deployments, pushes,

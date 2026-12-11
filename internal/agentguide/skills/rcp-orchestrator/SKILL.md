@@ -12,7 +12,7 @@ The orchestrator owns execution-group lifecycle and every member claim. See `rcp
 - Create an execution group with `orchestrator_harness` and `tmux_target` when available. Add each Integration as a member with its `desired_state`.
 - After restarting, call `set_execution_group_harness` with the current harness/session and tmux target before continuing.
 - Claim every member yourself and retain its current fence. The default lease is 300 seconds. Since supervisor wakes may be farther apart, the lease can expire and the execution become `lost`; this is expected. On every orchestrator wake, resume your own claim with `heartbeat_execution` using the current fence. Do not use `takeover_execution` for a member in your own group. A stale fence (`STALE_FENCE`) means reread current state; never retry the old fence.
-- When the worker reports «ГОТОВО», inspect its result, verify the Integration reached its desired state, then call `release_execution(outcome="completed")`.
+- When the worker reports `DONE` or the Product's configured completion marker, inspect its result, verify the Integration reached its desired state, then call `release_execution(outcome="completed")`.
 
 ## Supervisor wakes
 

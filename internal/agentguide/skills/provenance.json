@@ -1,50 +1,44 @@
 [
   {
     "name": "rcp-handoff",
-    "repository": "https://github.com/deadnodes/ai-tools",
-    "commit": "4a25d7edcdda49aa550d73967f156a9e572cd284",
-    "path": ".workspace/skills/rcp-handoff/SKILL.md",
-    "sha256": "ae1d437e8b2e49c6b5ba83f85867ee5e70856abb35c65bf1c82a6ea38d5d2179",
-    "local_amendments": "Checkout-free code and architecture planning guidance maintained in this repository."
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-handoff/SKILL.md",
+    "sha256": "ef1962c9a4acff9182dc7ace5b67b1499fe63e8fdbc4c4c8247a153a9eaba28b",
+    "local_amendments": "Installation-neutral workflow guidance maintained in this repository."
   },
   {
     "name": "rcp-delivery",
-    "repository": "https://github.com/deadnodes/ai-tools",
-    "commit": "4a25d7edcdda49aa550d73967f156a9e572cd284",
-    "path": ".workspace/skills/rcp-delivery/SKILL.md",
-    "sha256": "3c85ce4fae453b099f38f0b032cbcefa85d69d5e64940664a1fc3ea8d3cb737b",
-    "local_amendments": "Forgejo build queue and Dev deployment guidance maintained in this repository; upstream locator identifies original snapshot."
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-delivery/SKILL.md",
+    "sha256": "b2a789d466ffa35edd424f6953996a1d5be894ffcc87adaaa325dbadfe6f19db",
+    "local_amendments": "Provider delivery policy and configured-path guidance maintained in this repository."
   },
   {
     "name": "rcp-execution",
-    "repository": "https://github.com/deadnodes/ai-tools",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-execution/SKILL.md",
     "sha256": "937d201d2adf45b7cf82bea0243eb9123c0eeca19b5f24b47005ed2f0c220f12",
-    "local_amendments": "New execution protocol maintained in this repository."
+    "local_amendments": "Execution protocol maintained in this repository."
   },
   {
     "name": "rcp-orchestrator",
-    "repository": "https://github.com/deadnodes/ai-tools",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-orchestrator/SKILL.md",
-    "sha256": "d7ffe239d52467ad8dc2167c60d77b145184db8ee238855373f84f7f87a6a0db",
+    "sha256": "bbb59f5955e4e4db96ef2cc9d9e7f742771aadd2af2cc3c7d58f3d1296bfb080",
     "local_amendments": "RCP role interaction guidance maintained in this repository."
   },
   {
     "name": "rcp-worker",
-    "repository": "https://github.com/deadnodes/ai-tools",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-worker/SKILL.md",
-    "sha256": "3aee5ac30dee89344f8c30c699d09befa8eb6785e9ed88eb8310cc1a00f1785f",
+    "sha256": "66d735127c771216992bbf4d830f04d786540980c5e917583ad2304216a1b2b8",
     "local_amendments": "RCP role interaction guidance maintained in this repository."
   },
   {
     "name": "rcp-owner-questions",
-    "repository": "https://github.com/deadnodes/ai-tools",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-owner-questions/SKILL.md",
     "sha256": "b4c8860d017911053222f8b0c2538868c0dcf139ebc920f6207ea5accdd8ee61",
-    "local_amendments": "RCP role interaction guidance maintained in this repository."
+    "local_amendments": "RCP owner question workflow maintained in this repository."
   }
 ]
