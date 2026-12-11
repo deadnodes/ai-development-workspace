@@ -501,7 +501,7 @@ func TestScopeAndServiceCannotApprove(t *testing.T) {
 	c.Products = []string{"product-a"}
 	c.BootstrapToken = strings.Repeat("b", 40)
 	m := makeManager(t, f, c)
-	for _, body := range []string{`{"name":"bad","scope":"admin"}`, `{"name":"bad","products":["*"]}`} {
+	for _, body := range []string{`{"name":"bad","scope":"admin"}`, `{"name":"bad","products":["*"]}`, `{"name":"bad","products":["q"]}`} {
 		w := call(t, m, f, "POST", "/auth/device/code", body, nil, "")
 		if w.Code != 400 {
 			t.Fatal("invalid scope accepted")
@@ -850,4 +850,83 @@ func loginBuiltinTest(t *testing.T, m *Manager, token, origin string) *http.Cook
 		t.Fatalf("login %d %s", w.Code, w.Body.String())
 	}
 	return w.Result().Cookies()[0]
+}
+
+func TestBuiltinSignInRejectsKeyRevokedAfterLookup(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("r", 40), Products: []string{"p"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	token := "rcpa_race-sign-in-key"
+	if e = m.store.update(context.Background(), func(st *authState) error {
+		st.Agents["agent/race"] = agentRecord{Info: agent{ID: "agent/race", SignIn: true, Products: []string{"p"}, Permissions: []string{"read"}}, Owner: "human/admin", Verifier: hash(token)}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest("POST", c.PublicURL+"/auth/login", strings.NewReader("token="+url.QueryEscape(token)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", c.PublicURL)
+	req.RemoteAddr = "127.0.0.1:1000"
+	w := httptest.NewRecorder()
+	m.builtinLoginWithBeforeSessionInsert(w, req, func() {
+		if err := m.store.update(context.Background(), func(st *authState) error {
+			a := st.Agents["agent/race"]
+			now := time.Now()
+			a.Info.RevokedAt = &now
+			st.Agents["agent/race"] = a
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked key login status=%d body=%s", w.Code, w.Body.String())
+	}
+	sessions := 0
+	if e = m.store.update(context.Background(), func(st *authState) error { sessions = len(st.Sessions); return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if sessions != 0 {
+		t.Fatalf("revoked key created %d session(s)", sessions)
+	}
+}
+
+func TestBuiltinDeviceCodeDefersProductScopeToApprover(t *testing.T) {
+	c := Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("s", 40), Products: []string{"p"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	m, e := New(context.Background(), c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	code := call(t, m, nil, "POST", "/auth/device/code", `{"name":"agent","scope":"read","products":["q"]}`, nil, "")
+	if code.Code != 200 {
+		t.Fatalf("builtin device code was pre-filtered: %d %s", code.Code, code.Body.String())
+	}
+	deviceCodeResult := parseBody(t, code)
+	approval := httptest.NewRequest("POST", c.PublicURL+"/auth/device/approve", strings.NewReader(`{"user_code":"`+deviceCodeResult["user_code"].(string)+`"}`))
+	approval.Header.Set("Content-Type", "application/json")
+	approval.RemoteAddr = "127.0.0.1:1000"
+	approver := Principal{ID: "human/limited", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+	w := httptest.NewRecorder()
+	m.deviceApprove(w, approval, approver)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_scope") {
+		t.Fatalf("approver without q grant was accepted: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLocalDeviceCodeStillFiltersConfiguredProducts(t *testing.T) {
+	m, e := New(context.Background(), Config{Mode: "local", Products: []string{"p"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest("POST", "/auth/device/code", strings.NewReader(`{"name":"agent","products":["q"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	m.deviceCode(w, req)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_scope") {
+		t.Fatalf("local device code accepted unconfigured product: %d %s", w.Code, w.Body.String())
+	}
 }

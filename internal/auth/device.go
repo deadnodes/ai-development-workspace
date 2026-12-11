@@ -45,7 +45,7 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 		req.Products = m.config.Products
 	}
 	req.Products = unique(req.Products)
-	if !subset(req.Products, m.config.Products) {
+	if m.config.Mode != "builtin" && !subset(req.Products, m.config.Products) {
 		m.fail(w, 400, "invalid_scope")
 		return
 	}

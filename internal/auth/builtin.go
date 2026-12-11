@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -11,6 +12,12 @@ import (
 var builtinLoginPage = template.Must(template.New("login").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in</title><style>body{font:17px system-ui;max-width:520px;margin:12vh auto;padding:24px}input,button{font:inherit;padding:10px}label{display:block;margin:1rem 0}</style><h1>Sign in</h1>{{if .Error}}<p role="alert">Invalid token.</p>{{end}}<form method="post" action="/auth/login"><label>Token <input name="token" type="password" required autocomplete="current-password"></label><input type="hidden" name="return_to" value="{{.ReturnTo}}"><button type="submit">Sign in</button></form></html>`))
 
 func (m *Manager) builtinLogin(w http.ResponseWriter, r *http.Request) {
+	m.builtinLoginWithBeforeSessionInsert(w, r, nil)
+}
+
+// The callback is an internal seam for deterministic tests of changes between
+// token lookup and session creation.
+func (m *Manager) builtinLoginWithBeforeSessionInsert(w http.ResponseWriter, r *http.Request, beforeInsert func()) {
 	ret := safeReturn(r.URL.Query().Get("return_to"))
 	if r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -40,32 +47,7 @@ func (m *Manager) builtinLogin(w http.ResponseWriter, r *http.Request) {
 		p = Principal{ID: "human/admin", Kind: "human", Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
 	} else if strings.HasPrefix(token, "rcpa_") {
 		lookupErr := m.store.update(r.Context(), func(st *authState) error {
-			for id, a := range st.Agents {
-				if a.Info.RevokedAt != nil || !equal(a.Verifier, hash(token)) {
-					continue
-				}
-				if !a.Info.SignIn {
-					break
-				}
-				keyID = id
-				u, ok := st.Users[a.Owner]
-				if a.Owner == "human/admin" {
-					u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
-					ok = true
-				}
-				if !ok || u.DisabledAt != nil {
-					continue
-				}
-				p = Principal{ID: u.ID, Owner: u.ID, Kind: "human", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions)}
-				_ = id
-				if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
-					p.Permissions = unique(append(p.Permissions, "admin"))
-					if isAdmin(p) {
-						p.Role = "admin"
-					}
-				}
-				break
-			}
+			p, keyID, _ = builtinSignInPrincipal(st, token, m.config.Products)
 			return nil
 		})
 		if lookupErr != nil {
@@ -82,16 +64,72 @@ func (m *Manager) builtinLogin(w http.ResponseWriter, r *http.Request) {
 		}{ReturnTo: ret, Error: true})
 		return
 	}
-	raw := randomToken()
-	if err := m.store.update(r.Context(), func(st *authState) error {
-		st.Sessions[hash(raw)] = session{Principal: p, KeyID: keyID, Expires: time.Now().Add(m.config.SessionTTL)}
-		return nil
-	}); err != nil {
+	if beforeInsert != nil {
+		beforeInsert()
+	}
+	raw, valid, err := m.createBuiltinSession(r.Context(), token, keyID, p)
+	if err != nil {
 		m.fail(w, 503, "authentication_unavailable")
+		return
+	}
+	if !valid {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(401)
+		_ = builtinLoginPage.Execute(w, struct {
+			ReturnTo string
+			Error    bool
+		}{ReturnTo: ret, Error: true})
 		return
 	}
 	setCookie(w, sessionCookie, raw, m.config.SessionTTL)
 	http.Redirect(w, r, ret, http.StatusSeeOther)
+}
+
+func builtinSignInPrincipal(st *authState, token string, products []string) (Principal, string, bool) {
+	for id, a := range st.Agents {
+		if a.Info.RevokedAt != nil || !a.Info.SignIn || !equal(a.Verifier, hash(token)) {
+			continue
+		}
+		u, ok := st.Users[a.Owner]
+		if a.Owner == "human/admin" {
+			u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
+			ok = true
+		}
+		if !ok || u.DisabledAt != nil {
+			return Principal{}, "", false
+		}
+		p := Principal{ID: u.ID, Owner: u.ID, Kind: "human", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions)}
+		if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
+			p.Permissions = unique(append(p.Permissions, "admin"))
+			if isAdmin(p) {
+				p.Role = "admin"
+			}
+		}
+		return p, id, true
+	}
+	return Principal{}, "", false
+}
+
+func sameStrings(a, b []string) bool {
+	return len(a) == len(b) && subset(a, b) && subset(b, a)
+}
+
+func (m *Manager) createBuiltinSession(ctx context.Context, token, keyID string, principal Principal) (string, bool, error) {
+	raw := randomToken()
+	valid := true
+	err := m.store.update(ctx, func(st *authState) error {
+		if keyID != "" {
+			current, currentKeyID, ok := builtinSignInPrincipal(st, token, m.config.Products)
+			if !ok || currentKeyID != keyID || current.ID != principal.ID || current.Owner != principal.Owner || current.Role != principal.Role || !sameStrings(current.Products, principal.Products) || !sameStrings(current.Permissions, principal.Permissions) {
+				valid = false
+				return nil
+			}
+			principal = current
+		}
+		st.Sessions[hash(raw)] = session{Principal: principal, KeyID: keyID, Expires: time.Now().Add(m.config.SessionTTL)}
+		return nil
+	})
+	return raw, valid, err
 }
 func safeReturn(s string) string {
 	u, e := url.Parse(s)
