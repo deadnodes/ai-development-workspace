@@ -67,7 +67,7 @@ async function loadWorkerHistory(collection,cursor=''){
  try{
   const response=await fetch(`/api/worker-history?${query}`,{method:'GET',credentials:'same-origin',cache:'no-store',headers:scope.token?{Authorization:`Bearer ${scope.token}`}:{},signal:page.controller.signal});
   if(!current())return;
-  if(response.status===401){if(authMode==='oidc'){requireSignIn();return;}throw new Error('Access expired or unavailable. Check Settings, then retry.');}
+  if(response.status===401){if((authMode==='oidc'||authMode==='builtin')){requireSignIn();return;}throw new Error('Access expired or unavailable. Check Settings, then retry.');}
   if(response.status===403)throw new Error('You do not have access to this history. Check the selected Product and your account, then retry.');
   if(response.status===404||response.status===501)throw new Error('Native worker history is unavailable on this server. Retry after the bounded reader is available.');
   if(!response.ok)throw new Error(`History could not be loaded (${response.status}). Retry, or start from the beginning if the scope or cursor changed.`);

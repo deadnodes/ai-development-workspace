@@ -53,7 +53,7 @@ async function pollLive(){
  try{
   const response=await fetch(uiStateURL(),{credentials:'same-origin',headers:{...(liveETag?{'If-None-Match':liveETag}:{}),...(token?{'Authorization':`Bearer ${token}`}:{})},cache:'no-store',signal:controller.signal});
   if(epoch!==liveEpoch||route!==location.hash||product!==productID||token!==browserToken()||!canPollLive())return;
-  if(response.status===401&&authMode==='oidc'){requireSignIn();return;}
+  if(response.status===401&&(authMode==='oidc'||authMode==='builtin')){requireSignIn();return;}
   if(response.status===304){if(typeof revalidateOwnerGraph==='function')revalidateOwnerGraph(selectedFeature());if(typeof revalidateOwnerQuestions==='function')revalidateOwnerQuestions();if(liveFailed)notice('Connection restored. Shared state is current.');liveFailed=false;return;}
   if([401,403,404].includes(response.status)&&typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
   if(!response.ok)throw new Error(`State refresh failed (${response.status})`);

@@ -87,7 +87,7 @@ func ConfigFromEnvForData(domainPath string) (Config, error) {
 			return c, fmt.Errorf("RCP_AUTH_SESSION_TTL: %w", err)
 		}
 	}
-	if c.Mode == "oidc" && c.DatabaseURL == "" && c.FilePath != "" {
+	if (c.Mode == "oidc" || c.Mode == "builtin") && c.DatabaseURL == "" && c.FilePath != "" {
 		if domainPath == "" {
 			var err error
 			domainPath, err = sqlitefile.DefaultPath()
@@ -124,10 +124,14 @@ func (c Config) validate() error {
 	if c.Mode == "local" {
 		return nil
 	}
-	if c.Mode != "oidc" {
-		return errors.New("RCP_AUTH_MODE must be local or oidc")
+	if c.Mode != "oidc" && c.Mode != "builtin" {
+		return errors.New("RCP_AUTH_MODE must be local, oidc or builtin")
 	}
-	for name, raw := range map[string]string{"RCP_PUBLIC_URL": c.PublicURL, "RCP_OIDC_ISSUER_URL": c.IssuerURL} {
+	urls := map[string]string{"RCP_PUBLIC_URL": c.PublicURL}
+	if c.Mode == "oidc" {
+		urls["RCP_OIDC_ISSUER_URL"] = c.IssuerURL
+	}
+	for name, raw := range urls {
 		u, e := url.Parse(raw)
 		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("%s must be an absolute HTTPS URL without credentials/query/fragment", name)
@@ -135,6 +139,18 @@ func (c Config) validate() error {
 		if name == "RCP_PUBLIC_URL" && u.Path != "" && u.Path != "/" {
 			return errors.New("RCP_PUBLIC_URL must use the origin root")
 		}
+	}
+	if c.Mode == "builtin" {
+		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
+			return errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
+		}
+		if len(c.EncryptionKey) != 32 || len(c.BootstrapToken) < 32 || (c.DatabaseURL == "" && c.FilePath == "") {
+			return errors.New("builtin mode requires a 32-byte encryption key, bootstrap token (at least 32 characters), and DATABASE_URL or RCP_AUTH_FILE")
+		}
+		if c.SessionTTL < time.Minute || c.SessionTTL > 24*time.Hour {
+			return errors.New("auth session TTL must be between 1m and 24h")
+		}
+		return nil
 	}
 	if c.ClientID == "" || len(c.EncryptionKey) != 32 || (len(c.AllowedRoles) == 0 && len(c.AdminRoles) == 0) {
 		return errors.New("OIDC mode requires client ID, 32-byte encryption key and allowed/admin roles")

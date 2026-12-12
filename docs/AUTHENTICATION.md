@@ -1,8 +1,8 @@
 # Human and agent authentication
 
 `RCP_AUTH_MODE=local` preserves the trusted local installation and its optional
-legacy `RC_TOKEN`. Public installations must explicitly use
-`RCP_AUTH_MODE=oidc`. OIDC mode fails startup when required configuration is
+legacy `RC_TOKEN`. Public installations can use `RCP_AUTH_MODE=oidc` or
+`RCP_AUTH_MODE=builtin`. Both protected modes fail startup when configuration is
 missing and ignores the legacy shared token. It protects both HTTP API and MCP;
 static login assets and health endpoints remain publicly reachable.
 
@@ -12,7 +12,7 @@ into the application.
 
 | Environment variable | Meaning |
 | --- | --- |
-| `RCP_AUTH_MODE` | `local` or `oidc`; omitted defaults to local only when public/OIDC settings are absent |
+| `RCP_AUTH_MODE` | `local`, `oidc` or `builtin`; omitted defaults to local only when public/OIDC settings are absent |
 | `RCP_PUBLIC_URL` | Exact HTTPS public origin, without a path, query or fragment |
 | `RCP_OIDC_ISSUER_URL` | Exact HTTPS issuer, including realm path when applicable |
 | `RCP_OIDC_CLIENT_ID` | Dedicated OIDC client audience |
@@ -25,7 +25,23 @@ into the application.
 | `DATABASE_URL` | PostgreSQL connection; authentication uses its own private table |
 | `RCP_AUTH_FILE` | Separate SQLite authentication file when PostgreSQL is absent; required in that mode |
 | `RCP_AUTH_SESSION_TTL` | Human session lifetime, default `8h`, bounded to `1m`–`24h` |
-| `RCP_AUTH_BOOTSTRAP_TOKEN` | Optional independently random service bootstrap secret, at least 32 characters |
+| `RCP_AUTH_BOOTSTRAP_TOKEN` | Required initial administrator token in builtin mode (at least 32 characters); optional service bootstrap credential in OIDC mode |
+
+### Builtin token login
+
+Builtin mode requires `RCP_PUBLIC_URL` (HTTPS origin), `RCP_AUTH_BOOTSTRAP_TOKEN`,
+`RCP_AUTH_ENCRYPTION_KEY`, and `DATABASE_URL` or a separate `RCP_AUTH_FILE`.
+OIDC variables are rejected. Open `/auth/login` and sign in with the bootstrap
+token; it creates the instance owner’s human administrator browser session with
+`products: ["*"]`, regardless of `RCP_AUTH_PRODUCTS`. `RCP_AUTH_PRODUCTS` remains
+the default product scope for newly created users when no products are supplied.
+In the account dialog, “Create API key” issues an agent key (`sign_in=false`) for Bearer API/MCP access
+only. Administrators can issue a personal sign-in key for a user (`sign_in=true`);
+only these keys can open a human browser session through `/auth/login`. Device-flow
+credentials are always agent-only. Keys are shown once and can be revoked from the
+same dialog; revoking a sign-in key also deletes its browser sessions.
+`release-control login`
+device enrollment remains available after browser sign-in.
 
 For Keycloak, enable the authorization-code flow for a dedicated client and allow
 only the exact redirect URI `${RCP_PUBLIC_URL}/auth/callback`. Publish the role

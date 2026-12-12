@@ -124,3 +124,15 @@ func TestBootstrapAdministrationDoesNotGrantReleaseAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentAdminPermissionDoesNotBypassWorkOwnership(t *testing.T) {
+	agent := auth.Principal{ID: "agent/key", Kind: "agent", Owner: "human/admin", Role: "admin", Products: []string{"*"}, Permissions: []string{"admin", "write"}}
+	ctx := auth.WithPrincipal(context.Background(), agent)
+	user, enforced := principalUser(ctx)
+	if !enforced || user != "human/admin" {
+		t.Fatalf("agent admin bypassed owner enforcement: user=%q enforced=%v", user, enforced)
+	}
+	if instanceAdmin(agent) {
+		t.Fatal("agent with admin permission became instance admin")
+	}
+}

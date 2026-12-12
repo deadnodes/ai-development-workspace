@@ -14,7 +14,7 @@ import (
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
 func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, "POST") {
+	if !method(w, r, "POST", m.Mode()) {
 		return
 	}
 	var req struct {
@@ -22,12 +22,12 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 		Scope    string   `json:"scope"`
 		Products []string `json:"products"`
 	}
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, m.Mode()) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || len(req.Name) > 120 {
-		failure(w, 400, "invalid_request")
+		m.fail(w, 400, "invalid_request")
 		return
 	}
 	scopes := strings.Fields(req.Scope)
@@ -37,7 +37,7 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 	scopes = unique(scopes)
 	for _, v := range scopes {
 		if v != "read" && v != "write" && v != "deploy" {
-			failure(w, 400, "invalid_scope")
+			m.fail(w, 400, "invalid_scope")
 			return
 		}
 	}
@@ -45,14 +45,14 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 		req.Products = m.config.Products
 	}
 	req.Products = unique(req.Products)
-	if !subset(req.Products, m.config.Products) {
-		failure(w, 400, "invalid_scope")
+	if m.config.Mode != "builtin" && !subset(req.Products, m.config.Products) {
+		m.fail(w, 400, "invalid_scope")
 		return
 	}
 	raw := randomToken()
 	userBytes := make([]byte, 7)
 	if _, e := rand.Read(userBytes); e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	user := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(userBytes)
@@ -68,7 +68,7 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil || full {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	uri := m.config.PublicURL + "/auth/device"
@@ -104,22 +104,22 @@ func normalizeCode(s string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), "-", ""))
 }
 func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, "POST") {
+	if !method(w, r, "POST", m.Mode()) {
 		return
 	}
 	var req struct {
 		GrantType  string `json:"grant_type"`
 		DeviceCode string `json:"device_code"`
 	}
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, m.Mode()) {
 		return
 	}
 	if req.GrantType != deviceGrant {
-		failure(w, 400, "unsupported_grant_type")
+		m.fail(w, 400, "unsupported_grant_type")
 		return
 	}
 	if len(req.DeviceCode) != 43 {
-		failure(w, 400, "invalid_grant")
+		m.fail(w, 400, "invalid_grant")
 		return
 	}
 	token := "rcpa_" + m.mac("agent-token", req.DeviceCode)
@@ -176,11 +176,11 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	if code != "" {
-		failure(w, 400, code)
+		m.fail(w, 400, code)
 		return
 	}
 	jsonResponse(w, 200, map[string]any{"access_token": token, "token_type": "Bearer", "scope": strings.Join(scopes, " ")})
@@ -188,22 +188,22 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 
 var approvalPage = template.Must(template.New("device").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize agent · Release Control Plane</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}button,input{font:inherit;padding:10px}button{cursor:pointer}code{overflow-wrap:anywhere}</style><h1>Authorize an agent</h1>{{if .Device}}<p>Only approve a code displayed by an agent you started.</p><dl><dt>Code</dt><dd><code>{{.Code}}</code></dd><dt>Agent name (supplied by agent)</dt><dd>{{.Device.Name}}</dd><dt>Permissions</dt><dd>{{range .Device.Permissions}}<code>{{.}}</code> {{end}}</dd><dt>Products</dt><dd>{{range .Device.Products}}<code>{{.}}</code> {{end}}</dd></dl><p>The agent receives its own permanent credential. Signing out does not revoke it. Revoke it from your agent list when it is no longer needed.</p><form method="post" action="/auth/device/approve"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="user_code" value="{{.Code}}"><button type="submit">Approve this agent</button><button type="submit" formaction="/auth/device/deny">Deny</button></form>{{else}}<form method="get" action="/auth/device"><label>Agent verification code <input name="user_code" required maxlength="24" autocomplete="off"></label><button>Continue</button></form>{{end}}</html>`))
 
-func human(w http.ResponseWriter, p Principal) bool {
+func human(w http.ResponseWriter, p Principal, mode ...string) bool {
 	if p.Kind != "human" {
-		failure(w, 403, "human_session_required")
+		failureMode(w, 403, "human_session_required", firstMode(mode))
 		return false
 	}
 	return true
 }
 func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal, raw string) {
-	if !method(w, r, "GET") || !human(w, p) || m.limited(w, r) {
+	if !method(w, r, "GET", m.Mode()) || !human(w, p, m.Mode()) || m.limited(w, r) {
 		return
 	}
 	code := r.URL.Query().Get("user_code")
 	var d *device
 	if code != "" {
 		if len(code) > 24 {
-			failure(w, 400, "invalid_user_code")
+			m.fail(w, 400, "invalid_user_code")
 			return
 		}
 		e := m.store.update(r.Context(), func(st *authState) error {
@@ -217,15 +217,15 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 			return nil
 		})
 		if e != nil {
-			failure(w, 503, "authentication_unavailable")
+			m.fail(w, 503, "authentication_unavailable")
 			return
 		}
 		if d == nil {
-			failure(w, 400, "invalid_user_code")
+			m.fail(w, 400, "invalid_user_code")
 			return
 		}
 		if !subset(d.Products, p.Products) || !subset(d.Permissions, p.Permissions) {
-			failure(w, 403, "invalid_scope")
+			m.fail(w, 403, "invalid_scope")
 			return
 		}
 	}
@@ -236,7 +236,7 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 	}{d, code, m.mac("csrf", raw)})
 }
 func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Principal) {
-	if !method(w, r, "POST") || !human(w, p) || m.limited(w, r) {
+	if !method(w, r, "POST", m.Mode()) || !human(w, p, m.Mode()) || m.limited(w, r) {
 		return
 	}
 	var req struct {
@@ -245,15 +245,15 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 		if r.ParseForm() != nil {
-			failure(w, 400, "invalid_request")
+			m.fail(w, 400, "invalid_request")
 			return
 		}
 		req.UserCode = r.PostForm.Get("user_code")
-	} else if !decodeJSON(w, r, &req) {
+	} else if !decodeJSON(w, r, &req, m.Mode()) {
 		return
 	}
 	if len(req.UserCode) > 24 || req.UserCode == "" {
-		failure(w, 400, "invalid_user_code")
+		m.fail(w, 400, "invalid_user_code")
 		return
 	}
 	code := "invalid_user_code"
@@ -289,11 +289,11 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	if code != "" {
-		failure(w, 400, code)
+		m.fail(w, 400, code)
 		return
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
@@ -304,39 +304,39 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal) {
-	if !method(w, r, "GET") || !human(w, p) {
+	if !method(w, r, "GET", m.Mode()) || !human(w, p, m.Mode()) {
 		return
 	}
 	out := []agent{}
 	e := m.store.update(r.Context(), func(st *authState) error {
 		for _, a := range st.Agents {
-			if a.Owner == p.ID || p.Role == "admin" {
+			if a.Owner == p.ID || m.crossOwnerAgentAdmin(p) {
 				out = append(out, a.Info)
 			}
 		}
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	jsonResponse(w, 200, map[string]any{"agents": out})
 }
 func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principal) {
-	if !method(w, r, "POST") || !human(w, p) {
+	if !method(w, r, "POST", m.Mode()) || !human(w, p, m.Mode()) {
 		return
 	}
 	var req struct {
 		ID string `json:"id"`
 	}
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, m.Mode()) {
 		return
 	}
 	found := false
 	e := m.store.update(r.Context(), func(st *authState) error {
 		a, ok := st.Agents[req.ID]
-		if !ok || (a.Owner != p.ID && p.Role != "admin") {
+		if !ok || (a.Owner != p.ID && !m.crossOwnerAgentAdmin(p)) {
 			return nil
 		}
 		found = true
@@ -344,16 +344,31 @@ func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principa
 			now := time.Now()
 			a.Info.RevokedAt = &now
 			st.Agents[req.ID] = a
+			for k, v := range st.Sessions {
+				if v.KeyID == req.ID {
+					delete(st.Sessions, k)
+				}
+			}
 		}
 		return nil
 	})
 	if e != nil {
-		failure(w, 503, "authentication_unavailable")
+		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
 	if !found {
-		failure(w, 404, "agent_not_found")
+		m.fail(w, 404, "agent_not_found")
 		return
 	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
+}
+
+// crossOwnerAgentAdmin may list and revoke other principals' keys. Builtin
+// mode scopes users per product, so only an instance-wide human admin
+// qualifies there; local and OIDC keep the role-based rule.
+func (m *Manager) crossOwnerAgentAdmin(p Principal) bool {
+	if m.config.Mode == "builtin" {
+		return isInstanceAdmin(p)
+	}
+	return p.Role == "admin"
 }

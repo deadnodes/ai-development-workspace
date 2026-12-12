@@ -22,6 +22,7 @@ type loginFlow struct {
 }
 type session struct {
 	Principal Principal
+	KeyID     string
 	Expires   time.Time
 }
 type agent struct {
@@ -31,6 +32,7 @@ type agent struct {
 	Verifier    string     `json:"-"`
 	Products    []string   `json:"products"`
 	Permissions []string   `json:"permissions"`
+	SignIn      bool       `json:"sign_in,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
 }
@@ -40,6 +42,15 @@ type agent struct {
 type agentRecord struct {
 	Info            agent
 	Owner, Verifier string
+}
+type userRecord struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Role        string     `json:"role"`
+	Products    []string   `json:"products"`
+	Permissions []string   `json:"permissions"`
+	CreatedAt   time.Time  `json:"created_at"`
+	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
 }
 type device struct {
 	Name, UserHash, Status, AgentID, Owner string
@@ -54,10 +65,11 @@ type authState struct {
 	Sessions map[string]session
 	Agents   map[string]agentRecord
 	Devices  map[string]device
+	Users    map[string]userRecord
 }
 
 func emptyState() authState {
-	return authState{Version: 1, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}}
+	return authState{Version: 1, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}, Users: map[string]userRecord{}}
 }
 func (s *authState) prune(now time.Time) {
 	for k, v := range s.Flows {
@@ -156,6 +168,9 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 	}
 	var st authState
 	e = json.Unmarshal(plain, &st)
+	if e == nil && st.Users == nil {
+		st.Users = map[string]userRecord{}
+	}
 	if e == nil && (st.Version != 1 || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil) {
 		e = errors.New("invalid auth state schema")
 	}
