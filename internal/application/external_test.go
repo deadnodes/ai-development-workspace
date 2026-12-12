@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -20,11 +21,12 @@ type fakeDelivery struct {
 	dispatchError, applyLost bool
 	currentDigest            string
 	branchSHA                string
+	repositoryURL            string
 }
 
 func (f *fakeDelivery) TestConnection(context.Context, delivery.Connection) error { return nil }
 func (f *fakeDelivery) DiscoverRepositories(context.Context, delivery.Connection) ([]delivery.RepositoryInfo, error) {
-	return []delivery.RepositoryInfo{{ID: 42, FullName: "owner/source", DefaultBranch: "main"}, {ID: 43, FullName: "owner/gitops", DefaultBranch: "main"}}, nil
+	return []delivery.RepositoryInfo{{ID: 42, FullName: "owner/source", DefaultBranch: "main", URL: f.repositoryURL}, {ID: 43, FullName: "owner/gitops", DefaultBranch: "main"}}, nil
 }
 func (f *fakeDelivery) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
 	sha := f.branchSHA
@@ -80,7 +82,7 @@ func (f *fakeDelivery) ApplyGitOps(_ context.Context, _ delivery.Connection, a d
 func externalFixture(t *testing.T) (*Service, *memoryStore, *fakeDelivery) {
 	t.Helper()
 	s, m := fixture(t)
-	f := &fakeDelivery{}
+	f := &fakeDelivery{repositoryURL: "https://gitlab.example/owner/source.git"}
 	s = NewWithProvider(m, f)
 	exec(t, s, domain.Command{Action: "create_github_connection", ID: "conn", ProductID: "p", Data: map[string]any{"name": "GitHub", "app_id": 1, "installation_id": 2, "private_key_ref": "env:TEST_APP_KEY", "owner": "owner"}})
 	if _, err := s.Query(context.Background(), "discover_repositories", "conn"); err != nil {
@@ -363,4 +365,93 @@ func TestOtherProductArtifactDoesNotGrantSourceProvenance(t *testing.T) {
 	if f.dispatches != 1 {
 		t.Fatal("foreign product artifact supplied trusted provenance")
 	}
+}
+
+func TestGitLabConnectionAndRepositoryLocation(t *testing.T) {
+	s, m := fixture(t)
+	f := &fakeDelivery{repositoryURL: "https://gitlab.example/owner/source.git"}
+	s.ConfigureGitLabProvider(f)
+	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
+	if _, err := s.Query(context.Background(), "discover_repositories", "gl"); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, s, domain.Command{Action: "import_repository", ID: "gl-repo", ProductID: "p", Data: map[string]any{"connection_id": "gl", "full_name": "owner/source", "role": "APPLICATION", "default_branch": "main"}})
+	if got := m.state.Repositories[len(m.state.Repositories)-1].URL; got != f.repositoryURL {
+		t.Fatalf("import did not reuse discovered clone URL: got %q want %q", got, f.repositoryURL)
+	}
+	var registered domain.RegisteredRepository
+	for _, r := range m.state.RegisteredRepositories {
+		if r.ID == m.state.Repositories[len(m.state.Repositories)-1].RegisteredRepositoryID {
+			registered = r
+		}
+	}
+	if registered.ProviderKind != "gitlab" || registered.ConnectionRef != "gl" || registered.CurrentLocation == nil || registered.CurrentLocation.ProviderProjectID != 42 || registered.BaseURL != "https://gitlab.example" {
+		t.Fatalf("location missing: %#v", registered)
+	}
+	if m.state.GitHubConnections[0].ProductID != "" || len(m.state.ConnectionGrants) == 0 || m.state.ConnectionGrants[0].ProductID != "p" {
+		t.Fatalf("GitLab connection scope must be instance-level with a Product grant: %#v grants=%#v", m.state.GitHubConnections[0], m.state.ConnectionGrants)
+	}
+	raw, err := json.Marshal(m.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "fixture-secret") {
+		t.Fatal("credential material persisted")
+	}
+}
+
+func TestGitLabDiscoveryRetainsPriorCloneURL(t *testing.T) {
+	s, m := fixture(t)
+	f := &fakeDelivery{repositoryURL: "https://gitlab.example/team/service.git"}
+	s.ConfigureGitLabProvider(f)
+	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl-url", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
+	if _, err := s.Query(context.Background(), "discover_repositories", "gl-url"); err != nil {
+		t.Fatal(err)
+	}
+	var originalVerifiedAt time.Time
+	for _, repo := range m.state.RegisteredRepositories {
+		if repo.ProviderRepositoryID == 42 && repo.CurrentLocation != nil {
+			originalVerifiedAt = repo.CurrentLocation.VerifiedAt
+		}
+	}
+	f.repositoryURL = "ssh://git@gitlab.example/team/service.git"
+	if _, err := s.Query(context.Background(), "discover_repositories", "gl-url"); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range m.state.RegisteredRepositories {
+		if repo.ProviderRepositoryID == 42 {
+			if repo.CurrentLocation == nil || repo.CurrentLocation.URL != f.repositoryURL || len(repo.LocationHistory) != 1 || repo.LocationHistory[0].URL != "https://gitlab.example/team/service.git" || repo.LocationHistory[0].RetiredAt == nil || !repo.LocationHistory[0].VerifiedAt.Equal(originalVerifiedAt) {
+				t.Fatalf("URL change lost location provenance: %#v", repo)
+			}
+			return
+		}
+	}
+	t.Fatal("discovered registry record missing")
+}
+
+func TestGitLabImportLocationRemainsUnverifiedUntilDiscovery(t *testing.T) {
+	s, _ := fixture(t)
+	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl-unverified", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
+	exec(t, s, domain.Command{Action: "import_repository", ID: "unverified", ProductID: "p", Data: map[string]any{"connection_id": "gl-unverified", "full_name": "team/service", "role": "APPLICATION", "default_branch": "main", "url": "https://gitlab.example/team/service.git"}})
+	state, err := s.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range state.RegisteredRepositories {
+		if repo.ID == state.Repositories[len(state.Repositories)-1].RegisteredRepositoryID {
+			if repo.CurrentLocation == nil || !repo.CurrentLocation.VerifiedAt.IsZero() {
+				t.Fatalf("import metadata must not count as provider verification: %#v", repo.CurrentLocation)
+			}
+			return
+		}
+	}
+	t.Fatal("imported registry record missing")
+}
+
+func TestGitLabImportAllowsNestedGroupsButGitHubDoesNot(t *testing.T) {
+	s, _ := fixture(t)
+	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl-nested", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
+	exec(t, s, domain.Command{Action: "import_repository", ID: "nested", ProductID: "p", Data: map[string]any{"connection_id": "gl-nested", "full_name": "team/sub/service", "role": "APPLICATION", "default_branch": "main"}})
+	exec(t, s, domain.Command{Action: "create_github_connection", ID: "gh-nested", ProductID: "p", Data: map[string]any{"name": "GitHub", "app_id": 1, "installation_id": 2, "owner": "team", "private_key_ref": "env:RCP_TEST_KEY"}})
+	reject(t, s, domain.Command{Action: "import_repository", ID: "nested-gh", ProductID: "p", Data: map[string]any{"connection_id": "gh-nested", "full_name": "team/sub/service", "role": "APPLICATION", "default_branch": "main"}})
 }

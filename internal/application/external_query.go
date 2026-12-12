@@ -364,11 +364,12 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if c == nil {
 			return nil, missing("connection", id)
 		}
-		if s.provider == nil {
+		provider := s.providerFor(c.Config)
+		if provider == nil {
 			return nil, invalid("external provider not configured")
 		}
 		if name == "test_connection" {
-			err := s.provider.TestConnection(ctx, c.Config)
+			err := provider.TestConnection(ctx, c.Config)
 			now := time.Now().UTC()
 			saveErr := s.store.Update(ctx, func(current *domain.State) error {
 				v := connection(current, id)
@@ -391,7 +392,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 			return map[string]any{"ok": true, "connection_id": id}, nil
 		}
-		repos, err := s.provider.DiscoverRepositories(ctx, c.Config)
+		repos, err := provider.DiscoverRepositories(ctx, c.Config)
 		if err != nil {
 			return nil, invalid("repository discovery: %s", err)
 		}
@@ -414,6 +415,19 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 					current.RegisteredRepositories = append(current.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: generateRegistryID(), Actor: attributedActor(ctx, "discovery"), CreatedAt: now, UpdatedAt: now}, ConnectionID: id})
 					registered = &current.RegisteredRepositories[len(current.RegisteredRepositories)-1]
 				}
+				kind := v.Config.ProviderKind
+				if kind == "" {
+					kind = "github"
+				}
+				baseURL := strings.TrimRight(v.Config.APIURL, "/")
+				if registered.ProviderKind != "" && (registered.ProviderKind != kind || registered.BaseURL != baseURL || registered.ProviderRepositoryID != info.ID || registered.FullName != info.FullName || registered.ConnectionRef != id || registered.URL != info.URL) {
+					previous := domain.RepositoryLocation{ProviderKind: registered.ProviderKind, BaseURL: registered.BaseURL, ProviderProjectID: registered.ProviderRepositoryID, Path: registered.FullName, ConnectionRef: registered.ConnectionRef, URL: registered.URL, VerifiedAt: registered.ObservedAt}
+					if registered.CurrentLocation != nil {
+						previous = *registered.CurrentLocation
+					}
+					previous.RetiredAt = &now
+					registered.LocationHistory = append(registered.LocationHistory, previous)
+				}
 				associateRegistryConnection(registered, v)
 				registered.ProviderRepositoryID = info.ID
 				registered.FullName = info.FullName
@@ -421,6 +435,8 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				registered.URL = info.URL
 				registered.Private = info.Private
 				registered.ObservedAt = now
+				registered.ProviderKind, registered.BaseURL, registered.ConnectionRef = kind, baseURL, id
+				registered.CurrentLocation = &domain.RepositoryLocation{ProviderKind: kind, BaseURL: baseURL, ProviderProjectID: info.ID, Path: info.FullName, ConnectionRef: id, URL: info.URL, VerifiedAt: now}
 				registered.UpdatedAt = now
 			}
 			return nil
@@ -770,7 +786,7 @@ func (s *Service) listBranches(ctx context.Context, repositoryID string) (any, e
 	}); err != nil {
 		return nil, err
 	}
-	branches, err := s.provider.Branches(ctx, selected.Config, locator)
+	branches, err := s.providerFor(selected.Config).Branches(ctx, selected.Config, locator)
 	if err != nil {
 		return nil, invalid("branch discovery: %s", err)
 	}

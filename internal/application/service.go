@@ -48,7 +48,18 @@ type Service struct {
 	codeMemory              *memoryCodeIndexes
 	executionDefaults       *buildconfig.Config
 	provider                delivery.Provider
+	gitlabProvider          delivery.Provider
 	workerID                string
+}
+
+// ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
+func (s *Service) ConfigureGitLabProvider(provider delivery.Provider) { s.gitlabProvider = provider }
+
+func (s *Service) providerFor(c delivery.Connection) delivery.Provider {
+	if c.ProviderKind == "gitlab" && s.gitlabProvider != nil {
+		return s.gitlabProvider
+	}
+	return s.provider
 }
 
 func (s *Service) nativeNow() time.Time {
@@ -388,6 +399,27 @@ func gateResult(st *domain.State, g domain.Gate) string {
 	return "passed"
 }
 func derive(st *domain.State) {
+	for i := range st.RegisteredRepositories {
+		r := &st.RegisteredRepositories[i]
+		if r.CurrentLocation != nil {
+			continue
+		}
+		conn := connection(st, r.ConnectionID)
+		if conn == nil {
+			continue
+		}
+		kind := conn.Config.ProviderKind
+		if kind == "" {
+			kind = "github"
+		}
+		verified := r.ObservedAt
+		base := r.ProviderAPIURL
+		if base == "" {
+			base = conn.Config.APIURL
+		}
+		r.ProviderKind, r.BaseURL, r.ConnectionRef = kind, strings.TrimRight(base, "/"), r.ConnectionID
+		r.CurrentLocation = &domain.RepositoryLocation{ProviderKind: kind, BaseURL: r.BaseURL, ProviderProjectID: r.ProviderRepositoryID, Path: r.FullName, ConnectionRef: r.ConnectionID, URL: r.URL, VerifiedAt: verified}
+	}
 	for i := range st.Gates {
 		st.Gates[i].Result = gateResult(st, st.Gates[i])
 	}
@@ -732,7 +764,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {

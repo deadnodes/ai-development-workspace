@@ -24,6 +24,34 @@ func (p *fakePRObserver) ObservePullRequest(_ context.Context, _ delivery.Connec
 	}
 	return delivery.PullRequestObservation{Number: n, State: "MERGED", Title: "Completed change", Head: "deleted-feature", Base: "main", HeadSHA: shaHead, MergeSHA: shaBase}, nil
 }
+
+type unsupportedGitLabMRProvider struct {
+	*fakeDelivery
+	calls int
+}
+
+func (p *unsupportedGitLabMRProvider) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	p.calls++
+	return delivery.PullRequestObservation{}, errors.New("unsupported")
+}
+
+func TestRefreshGitLabLinkedMRDoesNotBlockBranchObservations(t *testing.T) {
+	s, m, f := externalFixture(t)
+	connection(&m.state, "conn").Config.ProviderKind = "gitlab"
+	in := integration(&m.state, "i")
+	in.PullRequests = []domain.PullRequest{{ID: "17", RepositoryID: "source", URL: "https://gitlab.example/team/service/-/merge_requests/17", Status: "open"}}
+	p := &unsupportedGitLabMRProvider{fakeDelivery: f}
+	s.ConfigureGitLabProvider(p)
+	exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: "i"})
+	tickNow(t, s, m)
+	if len(m.state.Operations) != 1 || m.state.Operations[0].Status != "SUCCEEDED" {
+		t.Fatalf("GitLab MR blocked Git refresh: %#v", m.state.Operations)
+	}
+	if p.calls != 0 || len(m.state.GitObservations) != 1 || m.state.GitObservations[0].Branch != "feature/work" {
+		t.Fatalf("expected branch observation without MR read, calls=%d observations=%#v", p.calls, m.state.GitObservations)
+	}
+}
+
 func TestRefreshGitLinkedPRWithoutBranch(t *testing.T) {
 	for _, mode := range []string{"pr-only", "both", "failure", "released"} {
 		t.Run(mode, func(t *testing.T) {

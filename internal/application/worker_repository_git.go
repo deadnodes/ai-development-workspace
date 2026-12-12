@@ -26,7 +26,8 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 	if err != nil {
 		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 	}
-	branches, err := s.provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
+	provider := s.providerFor(conn.Config)
+	branches, err := provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
 	if err != nil {
 		return s.finish(ctx, op, token, "FAILED", "repository branch discovery failed: "+err.Error(), nil)
 	}
@@ -58,7 +59,7 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		if branch.Name == baseName || branch.SHA == "" {
 			continue
 		}
-		comparison, compareErr := s.provider.Compare(ctx, conn.Config, repositoryLocator(&st, *binding), base.SHA, branch.SHA)
+		comparison, compareErr := provider.Compare(ctx, conn.Config, repositoryLocator(&st, *binding), base.SHA, branch.SHA)
 		if compareErr != nil {
 			return s.finish(ctx, op, token, "FAILED", fmt.Sprintf("compare %s failed: %v", branch.Name, compareErr), nil)
 		}
