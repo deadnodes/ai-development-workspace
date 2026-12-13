@@ -113,3 +113,27 @@ Render for review with `kubectl kustomize deploy/overlays/in-cluster` (this is a
 The graph's repository lanes show the latest snapshot per environment/component/context/workload/container, including observations made outside Control Plane deployment operations. New persisted runtime snapshots invalidate the graph through the existing UI state polling; Refresh graph only rereads stored evidence, while Sync Kubernetes requests a new cluster read.
 
 Source labels distinguish observed branch HEAD, recorded PR HEAD/merge commit and Actions build commit. `Digest provenance` requires matching image repository, runtime imageID digest and a scoped artifact record with source commit. `Tag SHA hint` only matches an unambiguous 7–40 hex SHA suffix against known full commits; it does not establish provenance, current branch HEAD or commit ancestry. Missing matches never imply the feature is absent. Multiple running versions and workloads are retained, and timestamps identify stale evidence. Historical reports remain available in Source slices/Environments.
+
+## Argo CD Application observation
+
+A runtime target can observe an Argo CD Application either by itself (application-level status only) or alongside a configured Deployment/container (workload and Application status). Argo fields are mutually exclusive with Flux fields. An Argo-only example:
+
+```json
+{
+  "product_id": "your-product",
+  "environment_id": "your-dev",
+  "application_id": "your-component",
+  "api_url": "https://kubernetes.example:6443",
+  "context": "production-readonly",
+  "argocd_namespace": "argocd",
+  "argocd_application": "shop-dev"
+}
+```
+
+To also observe workload pods, add `namespace`, `deployment`, and `container`. The observer makes an HTTPS GET for the named `applications.argoproj.io` resource and retains only bounded sync, health, operation, image, revision, and history fields. It never reads Secrets, manifests, Helm values, parameters, source repository credentials, or resource inventories.
+
+Grant the observer a Role in the Argo CD namespace with `get` on `applications.argoproj.io`; restrict it with `resourceNames: ["shop-dev"]` where practical. Bind that Role to the Control Plane service account. The Argo API read is read-only.
+
+Argo status is `READY` only when sync is `Synced`, health is `Healthy`, and no operation is `Running` or `Terminating`. Argo-only runtime health is `HEALTHY` only for a `Synced` and `Healthy` Application. Revisions remain strings as Argo reports them: for Helm sources this may be a chart version rather than a Git SHA. Argo observations are informational and are not accepted by `verify_candidate_dev_runtime`.
+
+RCP stores observed sync history as append-only environment events, independent of Argo's rolling history. For each product/environment/target it keeps the latest three sync events regardless of age, plus all events newer than 48 hours; older events outside the latest three are pruned.

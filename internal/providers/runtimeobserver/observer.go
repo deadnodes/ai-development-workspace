@@ -34,6 +34,8 @@ type Target struct {
 	ClientKeyFile     string `json:"client_key_file"`
 	FluxNamespace     string `json:"flux_namespace"`
 	Kustomization     string `json:"kustomization"`
+	ArgoCDNamespace   string `json:"argocd_namespace"`
+	ArgoCDApplication string `json:"argocd_application"`
 	Namespace         string `json:"namespace"`
 	Deployment        string `json:"deployment"`
 	Container         string `json:"container"`
@@ -46,6 +48,10 @@ type Observer struct {
 	binding           []byte
 	verificationTrust bool
 }
+
+// IsInformational reports whether this observer is Argo CD based. Its evidence
+// is useful in runtime snapshots but cannot certify candidate runtime.
+func (o *Observer) IsInformational() bool { return o != nil && o.Target.ArgoCDApplication != "" }
 
 func Load(path string) ([]*Observer, error) {
 	b, e := os.ReadFile(path)
@@ -79,13 +85,23 @@ func newObserver(t Target, accountDirectory string) (*Observer, error) {
 	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("observer requires HTTPS Kubernetes API URL")
 	}
-	for _, s := range []string{t.ProductID, t.EnvironmentID, t.ApplicationID, t.Namespace, t.Deployment, t.Container} {
+	for _, s := range []string{t.ProductID, t.EnvironmentID, t.ApplicationID} {
 		if strings.TrimSpace(s) == "" {
 			return nil, fmt.Errorf("observer target identifiers are required")
 		}
 	}
 	if (t.FluxNamespace == "") != (t.Kustomization == "") {
 		return nil, fmt.Errorf("Flux namespace and kustomization must be configured together")
+	}
+	if (t.ArgoCDNamespace == "") != (t.ArgoCDApplication == "") || (t.ArgoCDNamespace != "" && t.FluxNamespace != "") {
+		return nil, fmt.Errorf("Argo CD namespace/application must be configured together and are mutually exclusive with Flux")
+	}
+	if t.ArgoCDNamespace == "" || t.Deployment != "" || t.Container != "" {
+		if t.Namespace == "" || t.Deployment == "" || t.Container == "" {
+			return nil, fmt.Errorf("namespace, deployment and container are required unless Argo CD is configured")
+		}
+	} else if t.Deployment == "" && t.Container != "" || t.Deployment != "" && t.Container == "" {
+		return nil, fmt.Errorf("deployment and container must be configured together")
 	}
 	binding := []string{material.serverName}
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -183,6 +199,10 @@ func (o *Observer) Observe(ctx context.Context, commit, digest string) Result {
 	result := Result{}
 	evidence := map[string]any{"source": "kubernetes-api", "expected_gitops_commit": commit, "expected_digest": digest, "flux": "UNKNOWN", "runtime": "UNKNOWN"}
 	finish := func() Result { b, _ := json.Marshal(evidence); result.Details = string(b); return result }
+	if o.Target.ArgoCDApplication != "" && o.Target.Deployment == "" {
+		evidence["error"] = "legacy runtime observer does not support Argo-only targets"
+		return finish()
+	}
 	if !regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`).MatchString(commit) || !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(digest) {
 		evidence["error"] = "full expected GitOps commit and artifact digest required"
 		return finish()
@@ -288,6 +308,9 @@ func (o *Observer) TargetIdentity() delivery.RuntimeTarget {
 		}
 	}
 	key := cluster + "|" + t.FluxNamespace + "/" + t.Kustomization + "|" + t.Namespace + "/" + t.Deployment + "/" + t.Container
+	if t.ArgoCDApplication != "" {
+		key += "|argocd_" + t.ArgoCDNamespace + "/" + t.ArgoCDApplication
+	}
 	runes := []rune(key)
 	if len(runes) > 300 {
 		sum := sha256.Sum256([]byte(string(runes[235:])))
@@ -300,6 +323,9 @@ var _ delivery.RuntimeVerificationObserver = (*Observer)(nil)
 
 func (o *Observer) RuntimeVerificationScope() (delivery.RuntimeVerificationScope, error) {
 	t := o.Target
+	if t.ArgoCDApplication != "" {
+		return delivery.RuntimeVerificationScope{}, fmt.Errorf("Argo CD observation is informational and cannot verify candidate DEV runtime")
+	}
 	scope := delivery.RuntimeVerificationScope{ProductID: t.ProductID, EnvironmentID: t.EnvironmentID, ApplicationID: t.ApplicationID, Context: t.Context, Namespace: t.Namespace, Deployment: t.Deployment, Container: t.Container, FluxNamespace: t.FluxNamespace, Kustomization: t.Kustomization, VerificationGroup: t.VerificationGroup}
 	if len(o.binding) == 0 || o.client == nil {
 		return scope, fmt.Errorf("observer binding unavailable")

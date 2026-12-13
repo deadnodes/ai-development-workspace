@@ -36,6 +36,37 @@ func TestMergeRequestSnapshotProviderTimesDoNotShadowMeta(t *testing.T) {
 	}
 }
 
+func TestSQLiteArgoSyncEventsPersistAndPrunedRowsStayDeletedAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "argo.db")
+	store, err := persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Update(ctx, func(st *domain.State) error {
+		st.ArgoCDSyncEvents = append(st.ArgoCDSyncEvents, domain.ArgoCDSyncEvent{Meta: domain.Meta{ID: "keep", ProductID: "p"}, EnvironmentID: "e", HistoryID: 4, Revision: "chart-1.2.3"}, domain.ArgoCDSyncEvent{Meta: domain.Meta{ID: "pruned", ProductID: "p"}, EnvironmentID: "e", HistoryID: 3, Revision: "sha"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"argocd_sync_events"}}, func(st *domain.State) error { st.ArgoCDSyncEvents = st.ArgoCDSyncEvents[:1]; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	got, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ArgoCDSyncEvents) != 1 || got.ArgoCDSyncEvents[0].ID != "keep" {
+		t.Fatalf("pruned record survived reopen: %+v", got.ArgoCDSyncEvents)
+	}
+}
+
 func TestSQLiteRestartRollbackAndDomainValidation(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "nested", "state.db")

@@ -150,6 +150,10 @@ func (o *devRuntimeObserver) Snapshot(context.Context) delivery.RuntimeSnapshot 
 
 type runtimeInformationalOnly struct{ value *devRuntimeObserver }
 
+type informationalCoverageObserver struct{ *devRuntimeObserver }
+
+func (informationalCoverageObserver) IsInformational() bool { return true }
+
 func (o runtimeInformationalOnly) TargetIdentity() delivery.RuntimeTarget {
 	return o.value.TargetIdentity()
 }
@@ -166,6 +170,23 @@ func runtimeQuery(t *testing.T, f *nativeFixture) map[string]any {
 		t.Fatal(e)
 	}
 	return v.(map[string]any)
+}
+
+func TestRuntimeCoverageSkipsInformationalArgoObserver(t *testing.T) {
+	scope := delivery.RuntimeVerificationScope{ProductID: "p", EnvironmentID: "e", ApplicationID: "a", Context: "cluster", Namespace: "ns", Deployment: "api", Container: "api", FluxNamespace: "flux-system", Kustomization: "app", VerificationGroup: "complete", BindingHash: strings.Repeat("a", 64)}
+	flux := &devRuntimeObserver{scope: scope}
+	argoScope := scope
+	argoScope.Deployment = "argo-target"
+	argo := informationalCoverageObserver{devRuntimeObserver: &devRuntimeObserver{scope: argoScope}}
+	s := &Service{runtimeObservers: []delivery.RuntimeSnapshotObserver{argo, flux}}
+	coverage, err := s.runtimeCoverage("p", "e", "a", "cluster", "ns")
+	if err != nil || len(coverage) != 1 || coverage[0].Deployment != "api" {
+		t.Fatalf("Argo observer counted as runtime proof: %+v err=%v", coverage, err)
+	}
+	s.runtimeObservers = []delivery.RuntimeSnapshotObserver{argo}
+	if _, err = s.runtimeCoverage("p", "e", "a", "cluster", "ns"); err == nil {
+		t.Fatal("Argo-only observer satisfied runtime verification coverage")
+	}
 }
 func runRuntimeVerification(t *testing.T, f *nativeFixture, c domain.Command) domain.ExternalOperation {
 	t.Helper()

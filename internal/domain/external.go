@@ -109,6 +109,24 @@ type MergeRequestObservation struct {
 	ObservedAt             time.Time `json:"observed_at"`
 	LastSeenAt             time.Time `json:"last_seen_at"`
 }
+type ArgoCDSyncEvent struct {
+	Meta
+	EnvironmentID     string    `json:"environment_id"`
+	ApplicationID     string    `json:"application_id"`
+	Target            string    `json:"target"`
+	ArgoCDNamespace   string    `json:"argocd_namespace"`
+	ArgoCDApplication string    `json:"argocd_application"`
+	HistoryID         int64     `json:"history_id"`
+	Revision          string    `json:"revision"`
+	Revisions         []string  `json:"revisions,omitempty"`
+	DeployedAt        time.Time `json:"deployed_at"`
+	DeployStartedAt   time.Time `json:"deploy_started_at,omitempty"`
+	InitiatedBy       string    `json:"initiated_by,omitempty"`
+	Automated         bool      `json:"automated"`
+	FirstSeenAt       time.Time `json:"first_seen_at"`
+	SnapshotID        string    `json:"snapshot_id"`
+}
+
 type CommitStatusObservation struct {
 	Meta
 	IntegrationID                string `json:"integration_id,omitempty"`

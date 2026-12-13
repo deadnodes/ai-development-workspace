@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
+	"sort"
 	"strings"
 	"time"
 )
@@ -40,6 +41,8 @@ func (s *Service) tickRuntime(ctx context.Context, op domain.ExternalOperation, 
 	actions := map[string][]delivery.ActionsRun{}
 	actionsErrors := map[string]string{}
 	snapshots := []domain.RuntimeSnapshot{}
+	// Stable observer identity per snapshot; several targets may share one component.
+	targetBySnapshot := map[string]string{}
 	for _, observer := range s.runtimeObservers {
 		target := observer.TargetIdentity()
 		if target.ProductID != op.ProductID || target.EnvironmentID != op.EnvironmentID || (op.ApplicationID != "" && target.ApplicationID != op.ApplicationID) {
@@ -73,12 +76,20 @@ func (s *Service) tickRuntime(ctx context.Context, op domain.ExternalOperation, 
 				}
 			}
 		}
+		targetBySnapshot[v.ID] = target.Target
 		snapshots = append(snapshots, v)
 	}
 	if len(snapshots) == 0 {
 		return s.finish(ctx, op, token, "FAILED", "no read-only runtime targets configured for this environment/component", nil)
 	}
-	err = s.store.Update(ctx, func(current *domain.State) error {
+	now := time.Now().UTC()
+	scopedStore, supportsScoped := s.store.(interface {
+		UpdateScoped(context.Context, domain.StateMutationScope, func(*domain.State) error) error
+	})
+	if !supportsScoped {
+		return s.finish(ctx, op, token, "FAILED", "runtime history persistence requires scoped store", nil)
+	}
+	err = scopedStore.UpdateScoped(ctx, domain.StateMutationScope{AppendCollections: []string{"runtime_snapshots"}, MutableCollections: []string{"argocd_sync_events"}}, func(current *domain.State) error {
 		active := operationByID(current, op.ID)
 		if active == nil || active.LeaseOwner != token || active.Status == "CANCELLED" {
 			return fmt.Errorf("runtime operation lease lost")
@@ -93,6 +104,63 @@ func (s *Service) tickRuntime(ctx context.Context, op domain.ExternalOperation, 
 			}
 		}
 		current.RuntimeSnapshots = append(current.RuntimeSnapshots, snapshots...)
+		// Append Argo history by provider identity. A reused history ID after an
+		// application recreation remains distinct when deployed_at changes.
+		for _, snap := range snapshots {
+			if snap.Runtime.ArgoCD == nil {
+				continue
+			}
+			identity := targetBySnapshot[snap.ID]
+			for _, h := range snap.Runtime.ArgoCD.History {
+				deployed, e := time.Parse(time.RFC3339Nano, h.DeployedAt)
+				if e != nil {
+					continue
+				}
+				var started time.Time
+				if h.DeployStartedAt != "" {
+					started, _ = time.Parse(time.RFC3339Nano, h.DeployStartedAt)
+				}
+				found := false
+				for _, old := range current.ArgoCDSyncEvents {
+					if old.ProductID == op.ProductID && old.EnvironmentID == op.EnvironmentID && old.Target == identity && old.HistoryID == h.ID && old.DeployedAt.Equal(deployed) {
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+				current.ArgoCDSyncEvents = append(current.ArgoCDSyncEvents, domain.ArgoCDSyncEvent{Meta: domain.Meta{ID: id(), ProductID: op.ProductID, Actor: "system/runtime-observer", CreatedAt: now, UpdatedAt: now}, EnvironmentID: op.EnvironmentID, ApplicationID: snap.ApplicationID, Target: identity, ArgoCDNamespace: snap.Runtime.ArgoCD.Namespace, ArgoCDApplication: snap.Runtime.ArgoCD.Application, HistoryID: h.ID, Revision: h.Revision, Revisions: append([]string(nil), h.Revisions...), DeployedAt: deployed, DeployStartedAt: started, InitiatedBy: h.InitiatedBy, Automated: h.Automated, FirstSeenAt: now, SnapshotID: snap.ID})
+			}
+		}
+		// Keep every event from the rolling 48h window and the latest three
+		// events per target regardless of age. Removed rows are deleted by the
+		// state store in this same update transaction.
+		groups := map[string][]int{}
+		for i, e := range current.ArgoCDSyncEvents {
+			groups[e.ProductID+"\x00"+e.EnvironmentID+"\x00"+e.Target] = append(groups[e.ProductID+"\x00"+e.EnvironmentID+"\x00"+e.Target], i)
+		}
+		remove := map[int]bool{}
+		cutoff := now.Add(-48 * time.Hour)
+		for _, idx := range groups {
+			sort.Slice(idx, func(i, j int) bool {
+				return current.ArgoCDSyncEvents[idx[i]].DeployedAt.After(current.ArgoCDSyncEvents[idx[j]].DeployedAt)
+			})
+			for rank, n := range idx {
+				if rank >= 3 && current.ArgoCDSyncEvents[n].DeployedAt.Before(cutoff) {
+					remove[n] = true
+				}
+			}
+		}
+		if len(remove) > 0 {
+			kept := make([]domain.ArgoCDSyncEvent, 0, len(current.ArgoCDSyncEvents)-len(remove))
+			for i, e := range current.ArgoCDSyncEvents {
+				if !remove[i] {
+					kept = append(kept, e)
+				}
+			}
+			current.ArgoCDSyncEvents = kept
+		}
 		return nil
 	})
 	if err != nil {

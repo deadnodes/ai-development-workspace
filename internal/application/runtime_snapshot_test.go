@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"strings"
@@ -67,6 +68,50 @@ func TestRuntimeSnapshotIndependentOfDeploymentAndMultipleWorkloads(t *testing.T
 	}
 	if len(m.state.RuntimeSnapshots) != 4 || operationByID(&m.state, "inventory-failure").Status != "FAILED" {
 		t.Fatal("failed evidence lost")
+	}
+}
+
+func TestArgoCDHistoryAppendsOnceAndRetainsRecentOrLatestThree(t *testing.T) {
+	s, m, _ := flowFixture(t)
+	now := time.Now().UTC()
+	target := delivery.RuntimeTarget{ProductID: "p", EnvironmentID: "dev", ApplicationID: "component", Target: "cluster|argocd_ns/app"}
+	stamp := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
+	f := &inventoryFake{target: target, result: delivery.RuntimeSnapshot{Health: "HEALTHY", ArgoCD: &delivery.RuntimeArgoCDSnapshot{Namespace: "ns", Application: "app", History: []delivery.RuntimeArgoCDHistory{{ID: 1, Revision: "one", DeployedAt: stamp(-100 * time.Hour)}, {ID: 2, Revision: "two", DeployedAt: stamp(-90 * time.Hour)}, {ID: 3, Revision: "three", DeployedAt: stamp(-80 * time.Hour)}, {ID: 4, Revision: "four", DeployedAt: stamp(-1 * time.Hour)}}}}}
+	s.SetRuntimeObservers([]delivery.RuntimeSnapshotObserver{f})
+	for _, op := range []string{"argo-history-a", "argo-history-b"} {
+		exec(t, s, domain.Command{Action: "refresh_environment_runtime", ID: op, ProductID: "p", Data: map[string]any{"environment_id": "dev"}})
+		if _, err := s.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(m.state.ArgoCDSyncEvents) != 3 {
+		t.Fatalf("overlapping history duplicated or pruned incorrectly: %d", len(m.state.ArgoCDSyncEvents))
+	}
+	// A re-used provider ID with a different deployed timestamp is a new sync.
+	f.result.ArgoCD.History = append(f.result.ArgoCD.History, delivery.RuntimeArgoCDHistory{ID: 4, Revision: "recreated", DeployedAt: stamp(-30 * time.Minute)})
+	exec(t, s, domain.Command{Action: "refresh_environment_runtime", ID: "argo-history-c", ProductID: "p", Data: map[string]any{"environment_id": "dev"}})
+	if _, err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.state.ArgoCDSyncEvents) != 3 {
+		t.Fatalf("history ID reuse was collapsed or retention failed: %d", len(m.state.ArgoCDSyncEvents))
+	}
+}
+
+func TestEnvironmentStateBoundsAndSortsArgoHistory(t *testing.T) {
+	s, m, _ := flowFixture(t)
+	base := time.Now().UTC()
+	for i := 0; i < 52; i++ {
+		m.state.ArgoCDSyncEvents = append(m.state.ArgoCDSyncEvents, domain.ArgoCDSyncEvent{Meta: domain.Meta{ID: fmt.Sprintf("argo-%02d", i), ProductID: "p"}, EnvironmentID: "dev", HistoryID: int64(i), DeployedAt: base.Add(time.Duration(i) * time.Minute)})
+	}
+	value, err := s.Query(context.Background(), "get_environment_state", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := value.(map[string]any)
+	history := out["argocd_sync_history"].([]domain.ArgoCDSyncEvent)
+	if len(history) != 50 || out["argocd_sync_history_truncated"] != true || !history[0].DeployedAt.After(history[1].DeployedAt) {
+		t.Fatalf("unexpected history projection: %d truncated=%v", len(history), out["argocd_sync_history_truncated"])
 	}
 }
 func TestRuntimeComparisonNeverCertifiesTags(t *testing.T) {

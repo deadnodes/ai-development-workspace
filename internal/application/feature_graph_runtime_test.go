@@ -47,3 +47,22 @@ func TestGraphRuntimeMatchesAndIsolation(t *testing.T) {
 		t.Fatal("cross-product runtime leak")
 	}
 }
+
+func TestGraphRuntimeKeepsDistinctArgoApplications(t *testing.T) {
+	st := domain.State{Applications: []domain.Application{{Meta: domain.Meta{ID: "app", ProductID: "p"}, RepositoryID: "repo", Name: "app"}}}
+	now := time.Now()
+	for _, name := range []string{"web", "api"} {
+		st.RuntimeSnapshots = append(st.RuntimeSnapshots, domain.RuntimeSnapshot{Meta: domain.Meta{ID: name, ProductID: "p"}, ApplicationID: "app", EnvironmentID: "dev", Runtime: delivery.RuntimeSnapshot{Context: "in-cluster", ObservedAt: now, Health: "HEALTHY", ArgoCD: &delivery.RuntimeArgoCDSnapshot{Namespace: "argocd", Application: name}}})
+	}
+	g := FeatureGraph{Feature: domain.Feature{Meta: domain.Meta{ProductID: "p"}}, Repositories: []GraphRepository{{Repository: domain.Repository{Meta: domain.Meta{ID: "repo", ProductID: "p"}}}}}
+	attachGraphRuntime(&st, &g)
+	got := g.Repositories[0].Runtime
+	if len(got) != 2 {
+		t.Fatalf("Argo applications collapsed: %+v", got)
+	}
+	for _, r := range got {
+		if !strings.HasPrefix(r.Workload, "Argo CD argocd/") {
+			t.Fatalf("workload label %q", r.Workload)
+		}
+	}
+}
