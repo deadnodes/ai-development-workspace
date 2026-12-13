@@ -98,14 +98,23 @@ supplied freshness map. Runtime snapshots have their own `runtime.observed_at`
 and are independent of legacy observation heartbeats.
 
 An hourly pass (also when observers are paused/unconfigured) prunes observations
-older than `RCP_RUNTIME_OBSERVATION_RETENTION`, a Go duration defaulting to `168h`.
+older than `RCP_RUNTIME_OBSERVATION_RETENTION`, a Go duration defaulting to `48h`.
+The same rule applies to Git branch, merge request, commit status, and runtime
+snapshot history: per scope key the latest three rows are always retained, and
+other rows older than the configured cutoff are deleted. Runtime observations
+keep their release and artifact witness protections. Runtime snapshots are only
+current-state evidence (older ones merely count as stale), so only snapshots
+referenced by a kept Argo CD sync event are protected. Commit statuses are keyed
+per commit SHA. Branch observations of force-pushed or deleted branches age out
+like the rest: unlinked-commit discovery covers the retained window only. Argo CD sync history
+continues to use its existing inline latest-three and 48-hour rule.
 The minimum nonzero value is `24h`; `0` disables pruning. It deletes at most 5,000
 rows per pass, retaining the latest per `(operation_id, target)` and per product/environment/app,
 one historical witness per operation/digest (retention's protected image roots),
 reconciliation and release-time witnesses per observation target, and evidence matching active artifact
 pins. Existing audit history remains append-only. A borrowed-view plan skips idle
 writes; a scoped transaction revalidates only the selected IDs using linear reference
-indexes and emits one `prune_runtime_observations`
-summary event with `deleted` and `cutoff` for an actual deletion batch.
+indexes and emits one `prune_observation_history`
+summary event with per-collection `deleted` counts and `cutoff` for an actual deletion batch.
 
 The legacy GitOps `RuntimeObserver` does not use Argo CD targets. It skips Argo-only targets without a Deployment workload; Argo CD observation is available through runtime snapshots and cannot verify candidate DEV runtime.

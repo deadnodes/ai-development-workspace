@@ -239,7 +239,7 @@ func run() error {
 			slog.Warn("initial workspace scan incomplete; server will remain available", "error", err)
 		}
 	}
-	runtimeRetention := 168 * time.Hour
+	runtimeRetention := 48 * time.Hour
 	if raw := os.Getenv("RCP_RUNTIME_OBSERVATION_RETENTION"); raw != "" {
 		runtimeRetention, err = time.ParseDuration(raw)
 		if err != nil || runtimeRetention < 0 || runtimeRetention > 0 && runtimeRetention < 24*time.Hour {

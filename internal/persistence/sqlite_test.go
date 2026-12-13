@@ -175,6 +175,48 @@ func TestSQLiteGitSnapshotLastSeenCanAdvanceWithoutChangingIdentity(t *testing.T
 		t.Fatalf("last seen update changed identity or failed to persist: %+v %+v", st.MergeRequestObservations, st.CommitStatusObservations)
 	}
 }
+
+func TestSQLiteObservationCollectionsDeleteAndStayDeletedAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "observation-retention.db")
+	store, err := persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := domain.StateMutationScope{AppendCollections: []string{"git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}}
+	if err = store.UpdateScoped(ctx, rows, func(st *domain.State) error {
+		st.GitObservations = append(st.GitObservations, domain.GitObservation{Meta: domain.Meta{ID: "g", ProductID: "p"}, Status: "unknown"})
+		st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "m", ProductID: "p"}})
+		st.CommitStatusObservations = append(st.CommitStatusObservations, domain.CommitStatusObservation{Meta: domain.Meta{ID: "c", ProductID: "p"}})
+		st.RuntimeSnapshots = append(st.RuntimeSnapshots, domain.RuntimeSnapshot{Meta: domain.Meta{ID: "s", ProductID: "p"}, ReferenceComparison: "UNKNOWN", Comparison: "UNKNOWN", Runtime: delivery.RuntimeSnapshot{Health: "UNKNOWN"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{"git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: kinds}, func(st *domain.State) error {
+		st.GitObservations = nil
+		st.MergeRequestObservations = nil
+		st.CommitStatusObservations = nil
+		st.RuntimeSnapshots = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	st, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.GitObservations)+len(st.MergeRequestObservations)+len(st.CommitStatusObservations)+len(st.RuntimeSnapshots) != 0 {
+		t.Fatalf("deleted history reappeared after reopen: %+v", st)
+	}
+}
 func TestSQLiteConcurrentUpdatesAndCancelledWait(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "shared #.sqlite")

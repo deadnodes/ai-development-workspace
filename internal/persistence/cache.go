@@ -289,7 +289,7 @@ func (s *stateSnapshots) updateCollections(ctx context.Context, tx stateTransact
 			oldByID[id] = old.Index(j)
 			positions[id] = s.cached.positions[id]
 		}
-		deleteMissing := kind == "product_agent_skills" || !full && (kind == "runtime_observations" || kind == "argocd_sync_events" || kind == "operations" || kind == "operation_steps") && selected[kind] && !appendOnly[kind]
+		deleteMissing := kind == "product_agent_skills" || !full && (kind == "runtime_observations" || kind == "git_observations" || kind == "merge_request_observations" || kind == "commit_status_observations" || kind == "runtime_snapshots" || kind == "argocd_sync_events" || kind == "operations" || kind == "operation_steps") && selected[kind] && !appendOnly[kind]
 		var currentIDs map[string]bool
 		if full || deleteMissing {
 			currentIDs = make(map[string]bool, cur.Len())

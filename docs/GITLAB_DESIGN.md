@@ -30,7 +30,7 @@ Migration: deterministically create one identity per existing `RegisteredReposit
 
 Persist bounded append-only `MergeRequestObservation` rows in State/PostgreSQL and backup, associated with stable repository identity, Integration/Product scope, provider+instance, MR IID and observation time. Snapshot: MR IID/URL/title/state/draft, source and target project identities/branches, head SHA, merge SHA only after merged, author and merged_by identities, created/updated/merged timestamps, approval state/count and bounded approver identities if API exposes them, plus source payload version. Do not persist descriptions, diff patches, arbitrary discussion bodies or user-supplied webhook payloads by default. A separately selected review-comment import may preserve individual comments under current review policy.
 
-Keep each snapshot small (e.g. ≤16 KiB serialized; bounded approvers and fields), list latest snapshots in context, and retain the append-only record for history after disconnection. Dedup key: stable repository identity + provider instance + MR IID + provider `updated_at` + canonical content hash. Exact replay is no-op; same timestamp with changed canonical data is retained and flagged as provider inconsistency. Never let an older observation overwrite a newer one. Retention/compaction limit is an owner decision; no silent destructive GC. This follows `docs/PR_REVIEWS.md:34-46` repeated-read and provenance principles.
+Keep each snapshot small (e.g. ≤16 KiB serialized; bounded approvers and fields), list latest snapshots in context, and retain the append-only record for history after disconnection. Dedup key: stable repository identity + provider instance + MR IID + provider `updated_at` + canonical content hash. Exact replay is no-op; same timestamp with changed canonical data is retained and flagged as provider inconsistency. Never let an older observation overwrite a newer one. The hourly retention pass always keeps the latest three observations per scope key and deletes older rows beyond 48 hours, using `RCP_RUNTIME_OBSERVATION_RETENTION` (default `48h`, minimum `24h`; `0` disables the pass). This follows `docs/PR_REVIEWS.md:34-46` repeated-read and provenance principles.
 
 ## Connection, secrets, and transport
 
@@ -60,7 +60,7 @@ Expected total: roughly 23–38 touched files, with overlap between steps; schem
 
 1. Which GitLab versions/tiers must be supported, especially approval APIs and self-managed API compatibility?
 2. Should the initial read scope include only attached project branches/MRs, or enumerate every project visible to a connection? Default recommendation: discovery permitted, refresh restricted to explicitly attached projects.
-3. What MR history retention/size limit is acceptable, and should approved reviewer identities be retained after disconnection?
+3. MR observation history keeps the latest three rows per integration, repository, provider instance and IID; older rows beyond the configured 48-hour cutoff are removed. Approved reviewer identities remain in retained observation rows.
 4. Which CA delivery mechanism is operationally preferred: mounted PEM file under `RCP_SECRET_DIR` or system trust bundle provisioned by the operator?
 5. Are GitLab commit statuses/pipeline summary required in the first acceptance, or are branches/commits/compare/MR snapshots the minimum read-only milestone?
 
