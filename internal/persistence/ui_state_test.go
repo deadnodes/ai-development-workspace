@@ -136,6 +136,36 @@ func TestSQLiteRuntimeLatestKeyIncludesArgoApplication(t *testing.T) {
 	}
 }
 
+func TestSQLiteUIStateIncludesBoundedArgoSyncHistory(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "ui-argo-history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,document,position) VALUES ('p','products','', '{"id":"p","name":"P"}',0)`); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 205; i++ {
+		v := domain.ArgoCDSyncEvent{Meta: domain.Meta{ID: fmt.Sprintf("ev-%03d", i), ProductID: "p"}, EnvironmentID: "e", ApplicationID: "component", HistoryID: int64(i), DeployedAt: base.Add(time.Duration(i) * time.Minute)}
+		b, e := json.Marshal(v)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,document,position) VALUES (?,'argocd_sync_events','p',?,?)`, v.ID, string(b), i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.ArgoCDSyncEvents) != 200 || out.ArgoCDSyncEvents[0].ID != "ev-204" {
+		t.Fatalf("browser Argo history not bounded to newest 200: %d", len(out.ArgoCDSyncEvents))
+	}
+}
+
 func TestLocalUIStatePinsSelectedFeatureOutsideNavigationWindow(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "ui.db"))

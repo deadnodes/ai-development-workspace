@@ -115,6 +115,22 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 		}
 		rows.Close()
 	}
+	// Argo CD sync history is retention-bounded; the browser gets only the newest events.
+	rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='argocd_sync_events' AND product_id=$1 ORDER BY document->>'deployed_at' DESC, id DESC LIMIT 200`, q.ProductID)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var d []byte
+		if err = rows.Scan(&d); err != nil {
+			return out, err
+		}
+		groups["argocd_sync_events"] = append(groups["argocd_sync_events"], json.RawMessage(d))
+	}
+	if err = rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
 	rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='operations' AND product_id=$1 AND coalesce(document->>'kind','') NOT LIKE 'REFRESH%' ORDER BY position DESC LIMIT 201`, q.ProductID)
 	if err != nil {
 		return out, err
