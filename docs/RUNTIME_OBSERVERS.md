@@ -107,3 +107,5 @@ pins. Existing audit history remains append-only. A borrowed-view plan skips idl
 writes; a scoped transaction revalidates only the selected IDs using linear reference
 indexes and emits one `prune_runtime_observations`
 summary event with `deleted` and `cutoff` for an actual deletion batch.
+
+The legacy GitOps `RuntimeObserver` does not use Argo CD targets. It skips Argo-only targets without a Deployment workload; Argo CD observation is available through runtime snapshots and cannot verify candidate DEV runtime.

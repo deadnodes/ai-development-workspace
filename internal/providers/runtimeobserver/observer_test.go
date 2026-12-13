@@ -140,3 +140,11 @@ contexts:
 		keys = append(keys, got)
 	}
 }
+
+func TestLegacyObserverRejectsArgoOnlyTarget(t *testing.T) {
+	o := &Observer{Target: Target{ArgoCDNamespace: "argocd", ArgoCDApplication: "shop"}}
+	got := o.Observe(context.Background(), strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64))
+	if got.Healthy || !strings.Contains(got.Details, "legacy runtime observer does not support Argo-only targets") {
+		t.Fatalf("Argo-only target was not rejected: %+v", got)
+	}
+}

@@ -604,6 +604,22 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				snapshots = append(snapshots, v)
 			}
 		}
+		argoHistory := []domain.ArgoCDSyncEvent{}
+		for _, event := range st.ArgoCDSyncEvents {
+			if event.EnvironmentID == id && event.ProductID == env.ProductID {
+				argoHistory = append(argoHistory, event)
+			}
+		}
+		sort.Slice(argoHistory, func(i, j int) bool {
+			if !argoHistory[i].DeployedAt.Equal(argoHistory[j].DeployedAt) {
+				return argoHistory[i].DeployedAt.After(argoHistory[j].DeployedAt)
+			}
+			return argoHistory[i].HistoryID > argoHistory[j].HistoryID
+		})
+		argoHistoryTruncated := len(argoHistory) > 50
+		if argoHistoryTruncated {
+			argoHistory = argoHistory[:50]
+		}
 		out := s.candidateRuntimeState(&st, id, "")
 		for k, v := range s.restorationQuery(&st, id) {
 			out[k] = v
@@ -611,7 +627,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		for k, v := range s.baselineQuery(&st, id) {
 			out[k] = v
 		}
-		for k, v := range map[string]any{"dev_reservation": ReservationState(&st, id), "runtime_targets": s.runtimeTargets(env.ProductID, id), "runtime_snapshots": snapshots, "environment": env, "bindings": bindings, "operations": operations, "desired_composition": compositionByID(&st, env.DesiredCompositionID), "runtime_observations": observationViews(observations, freshness), "reconciliation": "Runtime evidence is recorded by the configured read-only Flux/Kubernetes observer or an external executor. Inspect each observation actor, timestamp and details; only exact matching healthy commit/digest evidence confirms reconciliation."} {
+		for k, v := range map[string]any{"dev_reservation": ReservationState(&st, id), "runtime_targets": s.runtimeTargets(env.ProductID, id), "runtime_snapshots": snapshots, "argocd_sync_history": argoHistory, "argocd_sync_history_truncated": argoHistoryTruncated, "environment": env, "bindings": bindings, "operations": operations, "desired_composition": compositionByID(&st, env.DesiredCompositionID), "runtime_observations": observationViews(observations, freshness), "reconciliation": "Runtime evidence is recorded by the configured read-only Flux, Argo CD, Kubernetes observer or an external executor. Inspect each observation actor, timestamp and details; only exact matching healthy commit/digest evidence confirms reconciliation."} {
 			out[k] = v
 		}
 		return out, nil

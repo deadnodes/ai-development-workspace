@@ -12,7 +12,7 @@ import (
 const uiCollectionLimit = 1000
 const uiHistoryLimit = 100
 
-var uiOmitted = []string{"runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}
+var uiOmitted = []string{"runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "git_observations", "merge_request_observations", "commit_status_observations", "argocd_sync_events", "runtime_snapshots"}
 
 func uiProjection(q domain.UIStateRequest) domain.UIProjection {
 	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; selected feature history shows at most 100. Background refresh history and raw runtime/audit payloads are omitted. Full history remains in operator snapshots/backups and scoped context queries."}
@@ -98,7 +98,7 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 	}
 	rows.Close()
 	// Materialized latest observations use identity groups, not an arbitrary history window.
-	for _, spec := range []struct{ kind, keys string }{{"git_observations", "coalesce(document->>'integration_id',''),coalesce(document->>'repository_id',''),coalesce(document->>'branch','')"}, {"runtime_snapshots", "coalesce(document->>'environment_id',''),coalesce(document->>'application_id',''),coalesce(document->'runtime'->>'context',''),coalesce(document->'runtime'->>'namespace',''),coalesce(document->'runtime'->>'deployment',''),coalesce(document->'runtime'->>'container','')"}} {
+	for _, spec := range []struct{ kind, keys string }{{"git_observations", "coalesce(document->>'integration_id',''),coalesce(document->>'repository_id',''),coalesce(document->>'branch','')"}, {"runtime_snapshots", "coalesce(document->>'environment_id',''),coalesce(document->>'application_id',''),coalesce(document->'runtime'->>'context',''),coalesce(document->'runtime'->>'namespace',''),coalesce(document->'runtime'->>'deployment',''),coalesce(document->'runtime'->>'container',''),coalesce(document->'runtime'->'argocd'->>'namespace',''),coalesce(document->'runtime'->'argocd'->>'application','')"}} {
 		rows, err = tx.Query(ctx, `SELECT document FROM (SELECT DISTINCT ON (`+spec.keys+`) document,position FROM records WHERE kind=$1 AND product_id=$2 ORDER BY `+spec.keys+`,position DESC) latest ORDER BY position LIMIT 1000`, spec.kind, q.ProductID)
 		if err != nil {
 			return out, err

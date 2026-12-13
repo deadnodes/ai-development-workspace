@@ -94,7 +94,7 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 	}
 	rows.Close()
 	// Materialized latest observations use identity groups, not an arbitrary history window.
-	for _, spec := range []struct{ kind, keys string }{{"git_observations", "coalesce(document->>'integration_id',''),coalesce(document->>'repository_id',''),coalesce(document->>'branch','')"}, {"runtime_snapshots", "coalesce(document->>'environment_id',''),coalesce(document->>'application_id',''),coalesce(document->'runtime'->>'context',''),coalesce(document->'runtime'->>'namespace',''),coalesce(document->'runtime'->>'deployment',''),coalesce(document->'runtime'->>'container','')"}} {
+	for _, spec := range []struct{ kind, keys string }{{"git_observations", "coalesce(document->>'integration_id',''),coalesce(document->>'repository_id',''),coalesce(document->>'branch','')"}, {"runtime_snapshots", "coalesce(document->>'environment_id',''),coalesce(document->>'application_id',''),coalesce(document->'runtime'->>'context',''),coalesce(document->'runtime'->>'namespace',''),coalesce(document->'runtime'->>'deployment',''),coalesce(document->'runtime'->>'container',''),coalesce(document->'runtime'->'argocd'->>'namespace',''),coalesce(document->'runtime'->'argocd'->>'application','')"}} {
 		rows, err = tx.Query(ctx, `SELECT document FROM (SELECT document,position,row_number() OVER(PARTITION BY `+spec.keys+` ORDER BY position DESC,id DESC) AS rn FROM records WHERE kind=$1 AND product_id=$2) latest WHERE rn=1 ORDER BY position LIMIT 1000`, spec.kind, q.ProductID)
 		if err != nil {
 			return out, err

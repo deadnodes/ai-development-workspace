@@ -2,6 +2,7 @@ package application
 
 import (
 	"regexp"
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"sort"
 	"strings"
@@ -38,7 +39,11 @@ func attachGraphRuntime(st *domain.State, g *FeatureGraph) {
 			if s.ProductID != g.Feature.ProductID || a == nil || a.ProductID != g.Feature.ProductID || a.RepositoryID != r.Repository.ID {
 				continue
 			}
-			key := strings.Join([]string{s.EnvironmentID, s.ApplicationID, s.Runtime.Context, s.Runtime.Namespace, s.Runtime.Deployment, s.Runtime.Container}, "\x00")
+			argoNS, argoApp := "", ""
+			if s.Runtime.ArgoCD != nil {
+				argoNS, argoApp = s.Runtime.ArgoCD.Namespace, s.Runtime.ArgoCD.Application
+			}
+			key := strings.Join([]string{s.EnvironmentID, s.ApplicationID, s.Runtime.Context, s.Runtime.Namespace, s.Runtime.Deployment, s.Runtime.Container, argoNS, argoApp}, "\x00")
 			old, ok := latest[key]
 			if !ok || s.Runtime.ObservedAt.After(old.Runtime.ObservedAt) || (s.Runtime.ObservedAt.Equal(old.Runtime.ObservedAt) && s.ID > old.ID) {
 				latest[key] = s
@@ -46,7 +51,7 @@ func attachGraphRuntime(st *domain.State, g *FeatureGraph) {
 		}
 		for _, s := range latest {
 			a := applicationByID(st, s.ApplicationID)
-			v := GraphRuntime{Environment: s.EnvironmentID, Component: a.Name, Context: s.Runtime.Context, Workload: s.Runtime.Namespace + "/" + s.Runtime.Deployment + " · " + s.Runtime.Container, ObservedAt: s.Runtime.ObservedAt, Health: s.Runtime.Health, Images: []string{}, Matches: []GraphRuntimeMatch{}}
+			v := GraphRuntime{Environment: s.EnvironmentID, Component: a.Name, Context: s.Runtime.Context, Workload: graphRuntimeWorkload(s.Runtime), ObservedAt: s.Runtime.ObservedAt, Health: s.Runtime.Health, Images: []string{}, Matches: []GraphRuntimeMatch{}}
 			if e := environmentByID(st, s.EnvironmentID); e != nil && e.ProductID == g.Feature.ProductID {
 				v.Environment = e.Name
 			}
@@ -126,4 +131,11 @@ func attachGraphRuntime(st *domain.State, g *FeatureGraph) {
 			return a.Environment+a.Component+a.Context+a.Workload < b.Environment+b.Component+b.Context+b.Workload
 		})
 	}
+}
+
+func graphRuntimeWorkload(r delivery.RuntimeSnapshot) string {
+	if r.Deployment == "" && r.ArgoCD != nil {
+		return "Argo CD " + r.ArgoCD.Namespace + "/" + r.ArgoCD.Application
+	}
+	return r.Namespace + "/" + r.Deployment + " · " + r.Container
 }

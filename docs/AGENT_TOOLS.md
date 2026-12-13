@@ -1783,9 +1783,9 @@ Prepare PR-only Dev delivery using exact existing main-candidate artifacts under
 
 **Same operation:** `http_route:GET /api/environments/{id}/state`
 
-Read desired GitOps state separately from reconciled and runtime observations.
+Read desired GitOps state separately from reconciled and runtime observations, including Argo CD sync history.
 
-**When:** Use before/after deployment to compare desired, reconciled and observed environment state.
+**When:** Use before/after deployment to compare desired, reconciled and observed environment state, including Argo CD Applications.
 
 **Inputs:**
 
@@ -1955,9 +1955,9 @@ Record caller-supplied runtime observation against an exact child operation, env
 
 **Same operation:** `execute_action:refresh_environment_runtime`
 
-Queue read-only Kubernetes/Flux and GitOps/Actions inventory for an environment.
+Queue read-only Kubernetes, Flux, Argo CD and GitOps/Actions inventory for an environment.
 
-**When:** Use when a fresh runtime inventory is needed; poll the returned operation.
+**When:** Use when a fresh runtime inventory is needed, including configured Argo CD Applications; poll the returned operation.
 
 **Inputs:**
 

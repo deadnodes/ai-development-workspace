@@ -49,11 +49,103 @@ func (o *Observer) Snapshot(ctx context.Context) delivery.RuntimeSnapshot {
 		}
 		if err := o.get(ctx, "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/"+url.PathEscape(t.FluxNamespace)+"/kustomizations/"+url.PathEscape(t.Kustomization), &x); err != nil {
 			f.Error = err.Error()
+			r.Errors = append(r.Errors, "flux: "+err.Error())
 		} else {
 			f.Revision = x.Status.LastAppliedRevision
 			f.Status = "PENDING"
 			if x.Metadata.Generation > 0 && x.Status.ObservedGeneration >= x.Metadata.Generation && ready(x.Status.Conditions) {
 				f.Status = "READY"
+			}
+		}
+	}
+	if t.ArgoCDApplication != "" {
+		f := &delivery.RuntimeArgoCDSnapshot{Namespace: t.ArgoCDNamespace, Application: t.ArgoCDApplication, Status: "UNKNOWN", Images: []string{}, History: []delivery.RuntimeArgoCDHistory{}}
+		r.ArgoCD = f
+		var x struct {
+			Metadata struct {
+				Name string `json:"name"`
+			}
+			Status struct {
+				Sync struct {
+					Status    string   `json:"status"`
+					Revision  string   `json:"revision"`
+					Revisions []string `json:"revisions"`
+				} `json:"sync"`
+				Health struct {
+					Status  string `json:"status"`
+					Message string `json:"message"`
+				} `json:"health"`
+				Summary struct {
+					Images []string `json:"images"`
+				} `json:"summary"`
+				OperationState struct {
+					Phase      string `json:"phase"`
+					Message    string `json:"message"`
+					StartedAt  string `json:"startedAt"`
+					FinishedAt string `json:"finishedAt"`
+					SyncResult struct {
+						Revision  string   `json:"revision"`
+						Revisions []string `json:"revisions"`
+					} `json:"syncResult"`
+				} `json:"operationState"`
+				ReconciledAt string `json:"reconciledAt"`
+				History      []struct {
+					ID              int64    `json:"id"`
+					Revision        string   `json:"revision"`
+					Revisions       []string `json:"revisions"`
+					DeployedAt      string   `json:"deployedAt"`
+					DeployStartedAt string   `json:"deployStartedAt"`
+					InitiatedBy     struct {
+						Username  string `json:"username"`
+						Automated bool   `json:"automated"`
+					} `json:"initiatedBy"`
+				} `json:"history"`
+			} `json:"status"`
+		}
+		path := "/apis/argoproj.io/v1alpha1/namespaces/" + url.PathEscape(t.ArgoCDNamespace) + "/applications/" + url.PathEscape(t.ArgoCDApplication)
+		if err := o.get(ctx, path, &x); err != nil {
+			f.Error = err.Error()
+			r.Errors = append(r.Errors, "argocd: "+err.Error())
+		} else {
+			f.SyncStatus = x.Status.Sync.Status
+			f.HealthStatus = x.Status.Health.Status
+			f.HealthMessage = truncate(x.Status.Health.Message, 300)
+			f.Revision = x.Status.Sync.Revision
+			f.Revisions = x.Status.Sync.Revisions
+			f.ReconciledAt = x.Status.ReconciledAt
+			if f.Revisions == nil {
+				f.Revisions = []string{}
+			}
+			f.Images = uniqueSorted(x.Status.Summary.Images)
+			if len(f.Images) > 50 {
+				f.Images = f.Images[:50]
+			}
+			f.Operation = delivery.RuntimeArgoCDOperation{Phase: x.Status.OperationState.Phase, Message: truncate(x.Status.OperationState.Message, 300), StartedAt: x.Status.OperationState.StartedAt, FinishedAt: x.Status.OperationState.FinishedAt, Revision: x.Status.OperationState.SyncResult.Revision, Revisions: x.Status.OperationState.SyncResult.Revisions}
+			for _, h := range x.Status.History {
+				f.History = append(f.History, delivery.RuntimeArgoCDHistory{ID: h.ID, Revision: h.Revision, Revisions: h.Revisions, DeployedAt: h.DeployedAt, DeployStartedAt: h.DeployStartedAt, InitiatedBy: h.InitiatedBy.Username, Automated: h.InitiatedBy.Automated})
+			}
+			sort.Slice(f.History, func(i, j int) bool { return f.History[i].ID > f.History[j].ID })
+			if len(f.History) > 20 {
+				f.History = f.History[:20]
+			}
+			f.Status = "PENDING"
+			if f.SyncStatus == "Synced" && f.HealthStatus == "Healthy" && f.Operation.Phase != "Running" && f.Operation.Phase != "Terminating" {
+				f.Status = "READY"
+			}
+			if t.Deployment == "" {
+				switch f.HealthStatus {
+				case "Healthy":
+					if f.SyncStatus == "Synced" {
+						r.Health = "HEALTHY"
+					} else {
+						r.Health = "NOT_READY"
+					}
+				case "Progressing", "Degraded", "Missing", "Suspended":
+					r.Health = "NOT_READY"
+				default:
+					r.Health = "UNKNOWN"
+				}
+				return r
 			}
 		}
 	}
@@ -77,6 +169,9 @@ func (o *Observer) Snapshot(ctx context.Context) delivery.RuntimeSnapshot {
 		}
 	}
 	fail := func(s string) delivery.RuntimeSnapshot { r.Errors = append(r.Errors, s); return r }
+	if t.Deployment == "" {
+		return r
+	}
 	if err := o.get(ctx, "/apis/apps/v1/namespaces/"+url.PathEscape(t.Namespace)+"/deployments/"+url.PathEscape(t.Deployment), &d); err != nil {
 		return fail("deployment: " + err.Error())
 	}
@@ -173,4 +268,22 @@ func (o *Observer) Snapshot(ctx context.Context) delivery.RuntimeSnapshot {
 		r.Health = "SCALED_ZERO"
 	}
 	return r
+}
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+func uniqueSorted(in []string) []string {
+	m := map[string]bool{}
+	out := []string{}
+	for _, s := range in {
+		if !m[s] {
+			m[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

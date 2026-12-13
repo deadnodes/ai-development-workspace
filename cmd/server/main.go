@@ -288,10 +288,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("load runtime observers: %w", err)
 		}
-		observers := make([]delivery.RuntimeObserver, len(configuredObservers))
-		for i, o := range configuredObservers {
-			observers[i] = o
-		}
+		observers := legacyRuntimeObservers(configuredObservers)
 		snapshots := make([]delivery.RuntimeSnapshotObserver, len(configuredObservers))
 		for i, o := range configuredObservers {
 			snapshots[i] = o
@@ -381,6 +378,19 @@ func run() error {
 		defer cancel()
 		return server.Shutdown(shutdown)
 	}
+}
+
+// legacyRuntimeObservers excludes Argo CD observers from the legacy GitOps
+// observation loop. Their snapshots remain available through the inventory path.
+func legacyRuntimeObservers(configured []*runtimeobserver.Observer) []delivery.RuntimeObserver {
+	out := make([]delivery.RuntimeObserver, 0, len(configured))
+	for _, observer := range configured {
+		if observer.IsInformational() {
+			continue
+		}
+		out = append(out, observer)
+	}
+	return out
 }
 
 // runtimeReporterConfig binds the single reporter credential to at most one scope.

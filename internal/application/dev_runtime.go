@@ -99,6 +99,9 @@ func (s *Service) runtimeCoverage(product, environment, application, cluster, na
 		if target.ProductID != product || target.EnvironmentID != environment || target.ApplicationID != application {
 			continue
 		}
+		if informational, ok := observer.(interface{ IsInformational() bool }); ok && informational.IsInformational() {
+			continue
+		}
 		verifier, ok := observer.(delivery.RuntimeVerificationObserver)
 		if !ok {
 			return nil, invalid("all configured runtime roles require verification capability")

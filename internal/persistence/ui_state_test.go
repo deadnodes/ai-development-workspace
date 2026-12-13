@@ -108,6 +108,34 @@ func TestUIStateOmitsSnapshotsWhileScopedReadRetainsThem(t *testing.T) {
 	}
 }
 
+func TestSQLiteRuntimeLatestKeyIncludesArgoApplication(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "ui-argo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	docs := make([]string, 2)
+	for i, app := range []string{"app-a", "app-b"} {
+		v := domain.RuntimeSnapshot{Meta: domain.Meta{ID: fmt.Sprintf("snap-%d", i), ProductID: "p"}, EnvironmentID: "e", ApplicationID: "component", Runtime: delivery.RuntimeSnapshot{EnvironmentID: "e", ApplicationID: "component", ArgoCD: &delivery.RuntimeArgoCDSnapshot{Namespace: "argocd", Application: app}}}
+		b, e := json.Marshal(v)
+		if e != nil {
+			t.Fatal(e)
+		}
+		docs[i] = string(b)
+	}
+	if _, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,document,position) VALUES ('p','products','', '{"id":"p","name":"P"}',0),('snap-0','runtime_snapshots','p',?,1),('snap-1','runtime_snapshots','p',?,2)`, docs[0], docs[1]); err != nil {
+		t.Fatal(err)
+	}
+	out, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.RuntimeSnapshots) != 2 {
+		t.Fatalf("Argo targets collapsed in UI latest query: %d", len(out.RuntimeSnapshots))
+	}
+}
+
 func TestLocalUIStatePinsSelectedFeatureOutsideNavigationWindow(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "ui.db"))

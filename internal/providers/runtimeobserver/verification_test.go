@@ -188,3 +188,10 @@ func TestVerificationDefaultTrustRemainsInformational(t *testing.T) {
 		t.Fatal("informational snapshot path changed")
 	}
 }
+
+func TestArgoCDCannotBeRuntimeVerificationScope(t *testing.T) {
+	o := &Observer{Target: Target{ArgoCDNamespace: "argocd", ArgoCDApplication: "shop"}}
+	if _, err := o.RuntimeVerificationScope(); err == nil || !strings.Contains(err.Error(), "Argo CD") {
+		t.Fatalf("expected clear Argo CD verification scope error, got %v", err)
+	}
+}
