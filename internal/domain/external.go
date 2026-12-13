@@ -80,6 +80,47 @@ type GitObservation struct {
 	Status        string    `json:"status"`
 	ObservedAt    time.Time `json:"observed_at"`
 }
+
+type MergeRequestObservation struct {
+	Meta
+	IntegrationID          string    `json:"integration_id,omitempty"`
+	RepositoryID           string    `json:"repository_id"`
+	RegisteredRepositoryID string    `json:"registered_repository_id"`
+	ConnectionRef          string    `json:"connection_ref"`
+	ProviderBaseURL        string    `json:"provider_base_url"`
+	IID                    int       `json:"iid"`
+	URL                    string    `json:"url"`
+	Title                  string    `json:"title"`
+	State                  string    `json:"state"`
+	Draft                  bool      `json:"draft"`
+	SourceBranch           string    `json:"source_branch"`
+	TargetBranch           string    `json:"target_branch"`
+	HeadSHA                string    `json:"head_sha"`
+	MergeSHA               string    `json:"merge_sha,omitempty"`
+	Author                 string    `json:"author"`
+	MergedBy               string    `json:"merged_by"`
+	ProviderCreatedAt      time.Time `json:"provider_created_at"`
+	ProviderUpdatedAt      time.Time `json:"provider_updated_at"`
+	ProviderMergedAt       time.Time `json:"provider_merged_at"`
+	ApprovalState          string    `json:"approval_state"`
+	ApprovalsCount         int       `json:"approvals_count"`
+	Approvers              []string  `json:"approvers"`
+	ContentHash            string    `json:"content_hash"`
+	ObservedAt             time.Time `json:"observed_at"`
+	LastSeenAt             time.Time `json:"last_seen_at"`
+}
+type CommitStatusObservation struct {
+	Meta
+	IntegrationID                string `json:"integration_id,omitempty"`
+	RepositoryID                 string `json:"repository_id"`
+	RegisteredRepositoryID       string `json:"registered_repository_id"`
+	ConnectionRef                string `json:"connection_ref"`
+	ProviderBaseURL              string `json:"provider_base_url"`
+	delivery.CommitStatusSummary `json:"summary"`
+	ContentHash                  string    `json:"content_hash"`
+	ObservedAt                   time.Time `json:"observed_at"`
+	LastSeenAt                   time.Time `json:"last_seen_at"`
+}
 type DeliverySnapshot struct {
 	MainCandidate    *MainCandidateProof    `json:"main_candidate,omitempty"`
 	BuildBaseline    *ComponentBuild        `json:"build_baseline,omitempty"`

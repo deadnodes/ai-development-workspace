@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"slices"
 	"strings"
@@ -61,6 +62,49 @@ func TestUIBudgetIncludesAppendedHistory(t *testing.T) {
 	}
 	if len(groups["events"]) != 0 || len(groups["products"]) != 1 || !slices.Contains(p.Truncated, "events") {
 		t.Fatal("appended audit escaped budget or mutable record removed")
+	}
+}
+
+func TestUIStateOmitsGitObservationHistories(t *testing.T) {
+	for _, collection := range []string{"git_observations", "merge_request_observations", "commit_status_observations"} {
+		if !slices.Contains(uiOmitted, collection) {
+			t.Fatalf("UI state must omit scoped Git history collection %q", collection)
+		}
+	}
+}
+
+func TestUIStateOmitsSnapshotsWhileScopedReadRetainsThem(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "ui-observations.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	meta := domain.Meta{ID: "mr", ProductID: "p", Actor: "worker"}
+	mr, err := json.Marshal(domain.MergeRequestObservation{Meta: meta, RepositoryID: "r", RegisteredRepositoryID: "registry", IID: 8, State: "opened", LastSeenAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := json.Marshal(domain.CommitStatusObservation{Meta: domain.Meta{ID: "status", ProductID: "p", Actor: "worker"}, RepositoryID: "r", RegisteredRepositoryID: "registry", CommitStatusSummary: delivery.CommitStatusSummary{SHA: "abc", State: "passed", Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}, LastSeenAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,document,position) VALUES ('p','products','', '{"id":"p","name":"P"}',0),('mr','merge_request_observations','p',?,0),('status','commit_status_observations','p',?,0)`, string(mr), string(status)); err != nil {
+		t.Fatal(err)
+	}
+	ui, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.MergeRequestObservations) != 0 || len(ui.CommitStatusObservations) != 0 {
+		t.Fatal("observation histories were included in UI projection")
+	}
+	scoped, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scoped.MergeRequestObservations) != 1 || len(scoped.CommitStatusObservations) != 1 {
+		t.Fatal("scoped state read lost observation snapshots")
 	}
 }
 

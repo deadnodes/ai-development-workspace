@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -349,5 +350,169 @@ func TestCustomCAPEMRotationAtSameReference(t *testing.T) {
 	}
 	if firstClient == secondClient || len(p.caClient) != 2 {
 		t.Fatal("rotated PEM reused the old CA transport")
+	}
+}
+
+func TestMergeRequestApprovalsAndBranchDiscovery(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/merge_requests/17/approvals"):
+			fmt.Fprint(w, `{"approvals_required":2,"approvals_left":0,"approved_by":[{"user":{"username":"alice"}},{"user":{"username":"bob"}}]}`)
+		case strings.HasSuffix(r.URL.Path, "/merge_requests/17"):
+			fmt.Fprint(w, `{"iid":17,"web_url":"https://gitlab.test/mr/17","title":"Title","state":"opened","draft":true,"source_branch":"feature/x","target_branch":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z","author":{"username":"author"}}`)
+		case strings.Contains(r.URL.Path, "/merge_requests"):
+			if r.URL.Query().Get("source_branch") != "feature/x" {
+				t.Errorf("source branch query missing: %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `[{"iid":17,"source_project_id":42,"source_branch":"feature/x","target_branch":"main","state":"opened"},{"iid":18,"source_project_id":99,"source_branch":"feature/x","target_branch":"main","state":"opened"}]`)
+		case strings.Contains(r.URL.Path, "/projects/group/project"):
+			fmt.Fprint(w, `{"id":42}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	v, err := p.ObservePullRequest(context.Background(), c, "group/project", 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Number != 17 || v.State != "open" || !v.Draft || v.Author != "author" || v.ApprovalState != "approved" || v.ApprovalsCount != 2 || len(v.Approvers) != 2 {
+		t.Fatalf("MR=%+v", v)
+	}
+	rows, err := p.DiscoverBranchPullRequests(context.Background(), c, "group/project", "feature/x")
+	if err != nil || len(rows) != 1 || rows[0].Number != 17 || rows[0].State != "open" {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+}
+
+func TestGitLabMRStateNormalization(t *testing.T) {
+	for raw, want := range map[string]string{"opened": "open", "merged": "merged", "closed": "closed", "locked": "closed"} {
+		if got := normalizeMRState(raw); got != want {
+			t.Errorf("normalizeMRState(%q)=%q want %q", raw, got, want)
+		}
+	}
+}
+
+func TestMergeRequestApprovalsForbiddenIsUnknown(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/approvals") {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		fmt.Fprint(w, `{"iid":3,"state":"opened","source_branch":"f","target_branch":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	})
+	v, err := p.ObservePullRequest(context.Background(), c, "project", 3)
+	if err != nil || v.ApprovalState != "unknown" {
+		t.Fatalf("MR=%+v err=%v", v, err)
+	}
+}
+
+func TestMergeRequestApprovalPayloadFieldRules(t *testing.T) {
+	for _, tc := range []struct{ name, payload, want string }{
+		{"explicit true wins", `{"approved":true,"approvals_left":2}`, "approved"},
+		{"explicit false wins", `{"approved":false,"approvals_left":0}`, "not_approved"},
+		{"zero left", `{"approvals_required":1,"approvals_left":0,"approved_by":[{"user":{"username":"x"}}]}`, "approved"},
+		{"remaining", `{"approvals_required":2,"approvals_left":1}`, "not_approved"},
+		{"missing decision fields", `{"approvals_required":0,"approved_by":[]}`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/approvals") {
+					fmt.Fprint(w, tc.payload)
+					return
+				}
+				fmt.Fprint(w, `{"iid":3,"state":"opened","source_branch":"f","target_branch":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+			})
+			v, err := p.ObservePullRequest(context.Background(), c, "project", 3)
+			if err != nil || v.ApprovalState != tc.want {
+				t.Fatalf("MR=%+v err=%v", v, err)
+			}
+		})
+	}
+}
+
+func TestCommitStatusNormalisationAndBounds(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/statuses") {
+			fmt.Fprint(w, `[{"name":"s","status":"success","target_url":"https://status"}]`)
+			return
+		}
+		var rows []map[string]any
+		for i := 0; i < 12; i++ {
+			status := "running"
+			if i == 0 {
+				status = "failed"
+			}
+			rows = append(rows, map[string]any{"id": i, "web_url": "https://pipe", "status": status, "ref": "main", "updated_at": "2026-12-01T00:00:00Z"})
+		}
+		b, _ := json.Marshal(rows)
+		w.Write(b)
+	})
+	v, err := p.CommitStatus(context.Background(), c, "project", strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != "running" || len(v.Pipelines) != 10 || len(v.Statuses) != 1 || v.Statuses[0].Status != "passed" {
+		t.Fatalf("summary=%+v", v)
+	}
+}
+
+func TestCommitStatusSuccessfulRetryOverridesFailedPipeline(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/statuses") {
+			fmt.Fprint(w, `[{"id":21,"name":"build","status":"success","pipeline_id":11,"created_at":"2026-12-02T00:00:00Z"},{"id":20,"name":"build","status":"failed","pipeline_id":10,"created_at":"2026-12-01T00:00:00Z"}]`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":10,"status":"failed","updated_at":"2026-12-01T00:00:00Z"},{"id":11,"status":"success","updated_at":"2026-12-02T00:00:00Z"}]`)
+	})
+	v, err := p.CommitStatus(context.Background(), c, "project", strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != "passed" || len(v.Pipelines) != 2 || v.Pipelines[0].ID != 11 || len(v.Statuses) != 0 {
+		t.Fatalf("retry state incorrectly retained failure: %+v", v)
+	}
+}
+
+func TestCommitStatusAllowedFailureJobDoesNotOverrideSuccessfulPipeline(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/statuses") {
+			fmt.Fprint(w, `[{"id":31,"name":"lint","status":"failed","allow_failure":true,"pipeline_id":12,"created_at":"2026-12-02T00:00:00Z"},{"id":30,"name":"build","status":"success","pipeline_id":12,"created_at":"2026-12-02T00:00:00Z"}]`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":12,"status":"success","updated_at":"2026-12-02T00:00:00Z"}]`)
+	})
+	v, err := p.CommitStatus(context.Background(), c, "project", strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != "passed" || len(v.Statuses) != 0 {
+		t.Fatalf("pipeline job overrode pipeline state: %+v", v)
+	}
+}
+
+func TestGitLabStatusStateMapping(t *testing.T) {
+	for raw, want := range map[string]string{"pending": "pending", "preparing": "pending", "running": "running", "success": "passed", "failed": "failed", "canceled": "canceled", "manual": "pending", "skipped": "skipped", "unknown-from-future": "unknown"} {
+		if got := normalizeStatus(raw); got != want {
+			t.Errorf("normalizeStatus(%q)=%q want %q", raw, got, want)
+		}
+	}
+}
+
+func TestAggregateStatusPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		states []string
+		want   string
+	}{
+		{[]string{"passed", "unknown"}, "unknown"},
+		{[]string{"canceled", "passed"}, "canceled"},
+		{[]string{"unknown", "pending", "failed"}, "failed"},
+		{[]string{"passed", "running"}, "running"},
+		{[]string{"skipped", "skipped"}, "skipped"},
+		{[]string{"skipped", "passed"}, "passed"},
+		{nil, "unknown"},
+	} {
+		if got := aggregateStatus(tc.states); got != tc.want {
+			t.Errorf("aggregateStatus(%v)=%q want %q", tc.states, got, tc.want)
+		}
 	}
 }

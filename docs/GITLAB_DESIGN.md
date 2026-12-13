@@ -94,6 +94,15 @@ base path.
 
 Use a project access token or personal access token with `read_api` and
 `read_repository`. These allow current-user connection checks, visible-project
-discovery, branch and commit reads, and compare. Do not grant `api`, `write_*`,
-or repository write scopes for this read-only adapter. Store the token and any
-custom CA PEM as mounted secret files; never put their contents in commands.
+discovery, branch and commit reads, compare, merge-request detail/list reads,
+approvals when the endpoint is available, commit statuses, and pipeline summaries.
+Approvals are reported as `unknown` when the tier denies or does not expose the
+approvals endpoint; absence of approval data is never treated as approval. Do
+not grant `api`, `write_*`, or repository write scopes for this read-only
+adapter. Store the token and any custom CA PEM as mounted secret files; never
+put their contents in commands.
+
+GitLab is read-only. `EnsureRef`, `ComposeSource`, `AdvanceMain`, check
+publication, and other write operations are unsupported. The
+`sync_pull_request_review` command is unsupported for GitLab; MR and approval
+snapshots do not import discussion comments or findings.

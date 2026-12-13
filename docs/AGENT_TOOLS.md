@@ -3105,7 +3105,7 @@ Read recorded provider observations for an Integration's branch, pull request, a
 
 - `integration_id` (string, required): Exact Integration ID
 
-**Output:** Stored Git observation; unknown means no synchronized observation, not synchronized state.
+**Output:** Stored branches, the latest merge request snapshots, and up to 50 exact-SHA commit/pipeline summaries with observed_at and last_seen_at; missing or stale check data is unknown, never passed.
 
 **Errors:**
 
@@ -5701,7 +5701,7 @@ Read saved Git observations for an Integration.
 
 - `id` (string, required): Integration ID path parameter
 
-**Output:** Stored Integration Git state and provenance.
+**Output:** Stored Integration Git state, latest MR snapshots, and up to 50 exact-SHA commit/pipeline summaries with observed_at and last_seen_at.
 
 **Errors:**
 

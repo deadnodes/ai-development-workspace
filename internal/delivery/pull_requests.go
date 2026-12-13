@@ -15,6 +15,12 @@ type PullRequestObservation struct {
 	BaseRepositoryID, HeadRepositoryID               int64
 	URL, Title, State, Head, Base, HeadSHA, MergeSHA string
 	CreatedAt, MergedAt                              time.Time
+	Draft                                            bool
+	Author, MergedBy                                 string
+	UpdatedAt                                        time.Time
+	ApprovalState                                    string
+	ApprovalsCount                                   int
+	Approvers                                        []string
 }
 
 // ScopedGitObserver reads only a bound branch and its latest PRs.

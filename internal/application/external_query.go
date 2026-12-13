@@ -14,6 +14,13 @@ import (
 	"releasecontrol/internal/workspace"
 )
 
+func observationSeenAt(lastSeen, observed time.Time) time.Time {
+	if !lastSeen.IsZero() {
+		return lastSeen
+	}
+	return observed
+}
+
 func executionNextAction(in *domain.Integration, ex *domain.IntegrationExecution, events []domain.ExecutionEvent, group *domain.ExecutionGroup) map[string]string {
 	current := in.Status
 	desired := "ready"
@@ -488,7 +495,81 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				}
 			}
 		}
-		return map[string]any{"integration_id": id, "branches": in.Branches, "commits": in.Commits, "revisions": revisions, "observations": obs, "pull_requests": prs}, nil
+		type mergeRequestKey struct {
+			repositoryID string
+			providerBase string
+			iid          int
+		}
+		latestMR := map[mergeRequestKey]domain.MergeRequestObservation{}
+		latestMRRank := map[mergeRequestKey]int{}
+		for _, mr := range st.MergeRequestObservations {
+			if mr.IntegrationID != id {
+				continue
+			}
+			repositoryID := mr.RegisteredRepositoryID
+			if repositoryID == "" {
+				repositoryID = mr.RepositoryID
+			}
+			key := mergeRequestKey{repositoryID, mr.ProviderBaseURL, mr.IID}
+			old, ok := latestMR[key]
+			rank := snapshotConnectionRank(&st, mr.RepositoryID, mr.ConnectionRef)
+			if !ok || rank > latestMRRank[key] || rank == latestMRRank[key] && snapshotSeenAt(mr.LastSeenAt, mr.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+				latestMR[key] = mr
+				latestMRRank[key] = rank
+			}
+		}
+		mergeRequests := make([]domain.MergeRequestObservation, 0, len(latestMR))
+		for _, mr := range latestMR {
+			mergeRequests = append(mergeRequests, mr)
+		}
+		sort.Slice(mergeRequests, func(i, j int) bool {
+			iSeen, jSeen := observationSeenAt(mergeRequests[i].LastSeenAt, mergeRequests[i].ObservedAt), observationSeenAt(mergeRequests[j].LastSeenAt, mergeRequests[j].ObservedAt)
+			if iSeen.Equal(jSeen) {
+				return mergeRequests[i].ObservedAt.After(mergeRequests[j].ObservedAt)
+			}
+			return iSeen.After(jSeen)
+		})
+		if len(mergeRequests) > 50 {
+			mergeRequests = mergeRequests[:50]
+		}
+		type commitStatusKey struct {
+			repositoryID string
+			providerBase string
+			sha          string
+		}
+		latestStatus := map[commitStatusKey]domain.CommitStatusObservation{}
+		latestStatusRank := map[commitStatusKey]int{}
+		for _, status := range st.CommitStatusObservations {
+			if status.IntegrationID != id {
+				continue
+			}
+			repositoryID := status.RegisteredRepositoryID
+			if repositoryID == "" {
+				repositoryID = status.RepositoryID
+			}
+			key := commitStatusKey{repositoryID, status.ProviderBaseURL, status.SHA}
+			old, ok := latestStatus[key]
+			rank := snapshotConnectionRank(&st, status.RepositoryID, status.ConnectionRef)
+			if !ok || rank > latestStatusRank[key] || rank == latestStatusRank[key] && snapshotSeenAt(status.LastSeenAt, status.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+				latestStatus[key] = status
+				latestStatusRank[key] = rank
+			}
+		}
+		statuses := make([]GitCommitStatusProjection, 0, len(latestStatus))
+		for _, status := range latestStatus {
+			statuses = append(statuses, projectCommitStatus(status, time.Now()))
+		}
+		sort.Slice(statuses, func(i, j int) bool {
+			iSeen, jSeen := observationSeenAt(statuses[i].LastSeenAt, statuses[i].ObservedAt), observationSeenAt(statuses[j].LastSeenAt, statuses[j].ObservedAt)
+			if iSeen.Equal(jSeen) {
+				return statuses[i].ObservedAt.After(statuses[j].ObservedAt)
+			}
+			return iSeen.After(jSeen)
+		})
+		if len(statuses) > 50 {
+			statuses = statuses[:50]
+		}
+		return map[string]any{"integration_id": id, "branches": in.Branches, "commits": in.Commits, "revisions": revisions, "observations": obs, "pull_requests": prs, "merge_requests": mergeRequests, "commit_statuses": statuses}, nil
 	case "get_unlinked_git_commits":
 		if !productExists(&st, id) {
 			return nil, missing("product", id)

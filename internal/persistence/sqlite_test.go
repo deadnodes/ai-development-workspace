@@ -2,6 +2,7 @@ package persistence_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,11 +11,30 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"releasecontrol/internal/application"
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/persistence"
 )
+
+func TestMergeRequestSnapshotProviderTimesDoNotShadowMeta(t *testing.T) {
+	metaCreated := time.Date(2026, 12, 1, 1, 2, 3, 0, time.UTC)
+	providerCreated := metaCreated.Add(-24 * time.Hour)
+	in := domain.MergeRequestObservation{Meta: domain.Meta{ID: "mr", ProductID: "p", CreatedAt: metaCreated, UpdatedAt: metaCreated.Add(time.Minute)}, ProviderCreatedAt: providerCreated, ProviderUpdatedAt: providerCreated.Add(time.Hour), ProviderMergedAt: providerCreated.Add(2 * time.Hour)}
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out domain.MergeRequestObservation
+	if err = json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Meta.CreatedAt.Equal(metaCreated) || !out.Meta.UpdatedAt.Equal(metaCreated.Add(time.Minute)) || !out.ProviderCreatedAt.Equal(providerCreated) || !out.ProviderUpdatedAt.Equal(providerCreated.Add(time.Hour)) || !out.ProviderMergedAt.Equal(providerCreated.Add(2*time.Hour)) {
+		t.Fatalf("snapshot timestamps did not round trip independently: %+v json=%s", out, data)
+	}
+}
 
 func TestSQLiteRestartRollbackAndDomainValidation(t *testing.T) {
 	ctx := context.Background()
@@ -33,6 +53,10 @@ func TestSQLiteRestartRollbackAndDomainValidation(t *testing.T) {
 	}
 	if err := store.Update(ctx, func(st *domain.State) error {
 		st.Events = append(st.Events, domain.Event{ID: "provenance", Action: "close_deployment", Actor: "agent"})
+		seen := time.Now().UTC()
+		meta := domain.Meta{ID: "mr-snapshot", ProductID: "p", FeatureID: "f", Actor: "worker"}
+		st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: meta, RepositoryID: "repo", RegisteredRepositoryID: "registry", ProviderBaseURL: "https://gitlab.example", IID: 7, State: "opened", ApprovalState: "unknown", Approvers: []string{}, LastSeenAt: seen})
+		st.CommitStatusObservations = append(st.CommitStatusObservations, domain.CommitStatusObservation{Meta: domain.Meta{ID: "status-snapshot", ProductID: "p", FeatureID: "f", Actor: "worker"}, RepositoryID: "repo", RegisteredRepositoryID: "registry", ProviderBaseURL: "https://gitlab.example", CommitStatusSummary: delivery.CommitStatusSummary{SHA: "abc", State: "unknown", Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}, LastSeenAt: seen})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -85,8 +109,39 @@ func TestSQLiteRestartRollbackAndDomainValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved, err := destination.Read(ctx)
-	if err != nil || len(moved.Events) != len(before.Events)+1 || len(moved.Features) != 1 {
+	if err != nil || len(moved.Events) != len(before.Events)+1 || len(moved.Features) != 1 || len(moved.MergeRequestObservations) != 1 || len(moved.CommitStatusObservations) != 1 || moved.MergeRequestObservations[0].LastSeenAt.IsZero() || moved.CommitStatusObservations[0].LastSeenAt.IsZero() {
 		t.Fatal("portable backup lost history", err)
+	}
+}
+
+func TestSQLiteGitSnapshotLastSeenCanAdvanceWithoutChangingIdentity(t *testing.T) {
+	ctx := context.Background()
+	store, err := persistence.OpenSQLite(ctx, filepath.Join(t.TempDir(), "last-seen.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	seen := time.Now().UTC().Add(-10 * time.Minute)
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{AppendCollections: []string{"merge_request_observations", "commit_status_observations"}}, func(st *domain.State) error {
+		st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "mr", ProductID: "p"}, IntegrationID: "i", IID: 4, ContentHash: "same", LastSeenAt: seen})
+		st.CommitStatusObservations = append(st.CommitStatusObservations, domain.CommitStatusObservation{Meta: domain.Meta{ID: "status", ProductID: "p"}, IntegrationID: "i", CommitStatusSummary: delivery.CommitStatusSummary{SHA: "abc", State: "passed"}, ContentHash: "same", LastSeenAt: seen})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "commit_status_observations"}}, func(st *domain.State) error {
+		st.MergeRequestObservations[0].LastSeenAt = seen.Add(10 * time.Minute)
+		st.CommitStatusObservations[0].LastSeenAt = seen.Add(10 * time.Minute)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.MergeRequestObservations) != 1 || len(st.CommitStatusObservations) != 1 || st.MergeRequestObservations[0].ID != "mr" || st.CommitStatusObservations[0].ID != "status" || !st.MergeRequestObservations[0].LastSeenAt.After(seen) || !st.CommitStatusObservations[0].LastSeenAt.After(seen) {
+		t.Fatalf("last seen update changed identity or failed to persist: %+v %+v", st.MergeRequestObservations, st.CommitStatusObservations)
 	}
 }
 func TestSQLiteConcurrentUpdatesAndCancelledWait(t *testing.T) {
