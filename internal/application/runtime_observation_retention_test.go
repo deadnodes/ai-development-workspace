@@ -77,13 +77,13 @@ func TestRuntimeRetentionBoundedScopedAndIdle(t *testing.T) {
 	if e := s.PruneRuntimeObservations(ctx, now, 168*time.Hour); e != nil {
 		t.Fatal(e)
 	}
-	if len(m.state.RuntimeObservations) != 10 || m.updates != 1 || !reflect.DeepEqual(m.scopes[0], domain.StateMutationScope{MutableCollections: []string{"runtime_observations"}}) {
+	if len(m.state.RuntimeObservations) != 10 || m.updates != 1 || !reflect.DeepEqual(m.scopes[0], domain.StateMutationScope{MutableCollections: []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}}) {
 		t.Fatalf("cap or scope failed: %d %+v", len(m.state.RuntimeObservations), m.scopes)
 	}
 	if m.state.RuntimeObservations[0].ID != "r00000" || m.state.RuntimeObservations[9].ID != "r05009" {
 		t.Fatal("lost historical root or latest")
 	}
-	if len(m.state.Events) != 1 || m.state.Events[0].Action != "prune_runtime_observations" {
+	if len(m.state.Events) != 1 || m.state.Events[0].Action != "prune_observation_history" {
 		t.Fatal("missing summary")
 	}
 	if e := s.PruneRuntimeObservations(ctx, now, 168*time.Hour); e != nil {

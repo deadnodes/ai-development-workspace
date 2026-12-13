@@ -192,4 +192,4 @@ Runtime-observation storage: migration `008_runtime_observation_freshness.sql`
 adds lightweight observer liveness outside State. It is applied at normal startup;
 this change does not itself authorize an installation update. See
 [RUNTIME_OBSERVERS.md](RUNTIME_OBSERVERS.md#recording-freshness-and-retention) for
-change-only recording and `RCP_RUNTIME_OBSERVATION_RETENTION` (default `168h`).
+change-only recording and `RCP_RUNTIME_OBSERVATION_RETENTION` (default `48h`).
