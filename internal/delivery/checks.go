@@ -5,6 +5,30 @@ import (
 	"time"
 )
 
+// CommitStatusObserver reads bounded pipeline and commit status summaries for an exact SHA.
+type CommitStatusObserver interface {
+	CommitStatus(context.Context, Connection, string, string) (CommitStatusSummary, error)
+}
+
+type CommitStatusSummary struct {
+	SHA       string             `json:"sha"`
+	State     string             `json:"state"`
+	Pipelines []PipelineSummary  `json:"pipelines"`
+	Statuses  []CommitStatusItem `json:"statuses"`
+}
+type PipelineSummary struct {
+	ID        int64     `json:"id"`
+	URL       string    `json:"url"`
+	Status    string    `json:"status"`
+	Ref       string    `json:"ref"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+type CommitStatusItem struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	URL    string `json:"url"`
+}
+
 // CheckRunProvider is an optional, exact-identity GitHub App publication port.
 // The application owns durable write intent and recovery; adapters never retry
 // a POST/PATCH or substitute another check after an uncertain response.

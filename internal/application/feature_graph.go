@@ -2,8 +2,10 @@ package application
 
 import (
 	"encoding/json"
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,22 +39,57 @@ type GraphBranch struct {
 	Evidence   string `json:"evidence"`
 }
 type GraphPullRequest struct {
-	ID             string   `json:"id"`
-	URL            string   `json:"url"`
-	RepositoryID   string   `json:"repository_id"`
-	IntegrationIDs []string `json:"integration_ids"`
-	Title          string   `json:"title"`
-	Status         string   `json:"status"`
-	SourceBranch   string   `json:"source_branch"`
-	TargetBranch   string   `json:"target_branch"`
-	HeadSHA        string   `json:"head_sha"`
-	MergeSHA       string   `json:"merge_sha"`
-	CreatedAt      string   `json:"created_at"`
-	MergedAt       string   `json:"merged_at"`
-	ObservedAt     string   `json:"observed_at"`
-	Evidence       string   `json:"evidence"`
-	SourceMemoryID string   `json:"source_memory_id,omitempty"`
+	ID                     string   `json:"id"`
+	URL                    string   `json:"url"`
+	RepositoryID           string   `json:"repository_id"`
+	IntegrationIDs         []string `json:"integration_ids"`
+	Title                  string   `json:"title"`
+	Status                 string   `json:"status"`
+	SourceBranch           string   `json:"source_branch"`
+	TargetBranch           string   `json:"target_branch"`
+	HeadSHA                string   `json:"head_sha"`
+	MergeSHA               string   `json:"merge_sha"`
+	CreatedAt              string   `json:"created_at"`
+	MergedAt               string   `json:"merged_at"`
+	ObservedAt             string   `json:"observed_at"`
+	Evidence               string   `json:"evidence"`
+	SourceMemoryID         string   `json:"source_memory_id,omitempty"`
+	Draft                  bool     `json:"draft"`
+	ApprovalState          string   `json:"approval_state,omitempty"`
+	ApprovalsCount         int      `json:"approvals_count,omitempty"`
+	Approvers              []string `json:"approvers,omitempty"`
+	Author                 string   `json:"author,omitempty"`
+	MergedBy               string   `json:"merged_by,omitempty"`
+	PipelineState          string   `json:"pipeline_state"`
+	PipelineObservedAt     string   `json:"pipeline_observed_at,omitempty"`
+	PipelineLastSeenAt     string   `json:"pipeline_last_seen_at,omitempty"`
+	PipelineLastKnownState string   `json:"pipeline_last_known_state,omitempty"`
 }
+
+const commitStatusFreshness = 5 * time.Minute
+
+type GitCommitStatusProjection struct {
+	RepositoryID           string                      `json:"repository_id"`
+	RegisteredRepositoryID string                      `json:"registered_repository_id,omitempty"`
+	SHA                    string                      `json:"sha"`
+	State                  string                      `json:"state"`
+	LastKnownState         string                      `json:"last_known_state,omitempty"`
+	Pipelines              []delivery.PipelineSummary  `json:"pipelines"`
+	Statuses               []delivery.CommitStatusItem `json:"statuses"`
+	ObservedAt             time.Time                   `json:"observed_at"`
+	LastSeenAt             time.Time                   `json:"last_seen_at"`
+}
+
+func projectCommitStatus(o domain.CommitStatusObservation, now time.Time) GitCommitStatusProjection {
+	seen := statusSeenAt(&o)
+	out := GitCommitStatusProjection{RepositoryID: o.RepositoryID, RegisteredRepositoryID: o.RegisteredRepositoryID, SHA: o.SHA, State: o.State, Pipelines: o.Pipelines, Statuses: o.Statuses, ObservedAt: o.ObservedAt, LastSeenAt: seen}
+	if now.Sub(seen) > commitStatusFreshness {
+		out.State = "unknown"
+		out.LastKnownState = o.State
+	}
+	return out
+}
+
 type GraphDeploymentSource struct {
 	RepositoryID string `json:"repository_id"`
 	Branch       string `json:"branch"`
@@ -350,6 +387,73 @@ func featureGraph(st domain.State, id string) (*FeatureGraph, error) {
 		}
 	}
 	for _, r := range repos {
+		for i := range r.PullRequests {
+			pr := &r.PullRequests[i]
+			var latestExact, latestFallback *domain.MergeRequestObservation
+			binding := repositoryBinding(&st, pr.RepositoryID)
+			for n := range st.MergeRequestObservations {
+				o := &st.MergeRequestObservations[n]
+				if !snapshotRepositoryMatches(r.Repository, o.RepositoryID, o.RegisteredRepositoryID) || strconv.Itoa(o.IID) != pr.ID || !ins[o.IntegrationID] {
+					continue
+				}
+				target := &latestFallback
+				if binding != nil && o.ConnectionRef == binding.ConnectionID {
+					target = &latestExact
+				}
+				if *target == nil || snapshotSeenAt(o.LastSeenAt, o.ObservedAt).After(snapshotSeenAt((*target).LastSeenAt, (*target).ObservedAt)) {
+					*target = o
+				}
+			}
+			latest := latestExact
+			if latest == nil {
+				latest = latestFallback
+			}
+			if latest != nil {
+				pr.URL = latest.URL
+				pr.Status = strings.ToUpper(latest.State)
+				pr.Title = latest.Title
+				pr.Draft = latest.Draft
+				pr.ApprovalState = latest.ApprovalState
+				pr.ApprovalsCount = latest.ApprovalsCount
+				pr.Approvers = append([]string{}, latest.Approvers...)
+				pr.Author = latest.Author
+				pr.MergedBy = latest.MergedBy
+				pr.MergeSHA = latest.MergeSHA
+				pr.HeadSHA = latest.HeadSHA
+				pr.SourceBranch = latest.SourceBranch
+				pr.TargetBranch = latest.TargetBranch
+				pr.CreatedAt = gitTime(latest.ProviderCreatedAt)
+				pr.MergedAt = gitTime(latest.ProviderMergedAt)
+				pr.ObservedAt = gitTime(latest.ObservedAt)
+				pr.Evidence = "observed"
+			}
+			pr.PipelineState = "unknown"
+			var statusExact, statusFallback *domain.CommitStatusObservation
+			for n := range st.CommitStatusObservations {
+				o := &st.CommitStatusObservations[n]
+				if !snapshotRepositoryMatches(r.Repository, o.RepositoryID, o.RegisteredRepositoryID) || o.SHA != pr.HeadSHA || !ins[o.IntegrationID] {
+					continue
+				}
+				target := &statusFallback
+				if binding != nil && o.ConnectionRef == binding.ConnectionID {
+					target = &statusExact
+				}
+				if *target == nil || statusObservationNewer(*o, **target) {
+					*target = o
+				}
+			}
+			status := statusExact
+			if status == nil {
+				status = statusFallback
+			}
+			if status != nil {
+				projected := projectCommitStatus(*status, time.Now())
+				pr.PipelineState = projected.State
+				pr.PipelineLastKnownState = projected.LastKnownState
+				pr.PipelineObservedAt = gitTime(status.ObservedAt)
+				pr.PipelineLastSeenAt = gitTime(projected.LastSeenAt)
+			}
+		}
 		for _, p := range r.PullRequests {
 			for _, name := range []string{p.SourceBranch, p.TargetBranch} {
 				if name != "" {
@@ -395,6 +499,50 @@ func featureGraph(st domain.State, id string) (*FeatureGraph, error) {
 	})
 	attachGraphRuntime(&st, g)
 	return g, nil
+}
+
+func mrNewer(a, b domain.MergeRequestObservation) bool {
+	return !a.ObservedAt.Before(b.ObservedAt)
+}
+
+func snapshotRepositoryMatches(repository domain.Repository, observedRepositoryID, registeredRepositoryID string) bool {
+	if repository.RegisteredRepositoryID != "" {
+		return registeredRepositoryID == repository.RegisteredRepositoryID
+	}
+	return registeredRepositoryID == "" && observedRepositoryID == repository.ID
+}
+
+func snapshotSeenAt(lastSeen, observed time.Time) time.Time {
+	if !lastSeen.IsZero() {
+		return lastSeen
+	}
+	return observed
+}
+
+func snapshotConnectionRank(st *domain.State, repositoryID, connectionRef string) int {
+	binding := repositoryBinding(st, repositoryID)
+	if binding != nil && connectionRef != "" && connectionRef == binding.ConnectionID {
+		return 1
+	}
+	return 0
+}
+
+func statusSeenAt(s *domain.CommitStatusObservation) time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	if !s.LastSeenAt.IsZero() {
+		return s.LastSeenAt
+	}
+	return s.ObservedAt
+}
+
+func statusObservationNewer(a, b domain.CommitStatusObservation) bool {
+	aSeen, bSeen := statusSeenAt(&a), statusSeenAt(&b)
+	if aSeen.Equal(bSeen) {
+		return a.ObservedAt.After(b.ObservedAt)
+	}
+	return aSeen.After(bSeen)
 }
 func graphContains(xs []string, s string) bool {
 	for _, x := range xs {

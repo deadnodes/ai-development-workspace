@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,6 +95,8 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 	}
 	prs := []GraphPullRequest{}
+	mergeRequestRows := []domain.MergeRequestObservation{}
+	statusRows := []domain.CommitStatusObservation{}
 	if len(in.PullRequests) > 0 {
 		for _, pr := range in.PullRequests {
 			binding := repositoryBinding(&st, pr.RepositoryID)
@@ -103,9 +106,6 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
 			if err != nil {
 				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
-			}
-			if conn.Config.ProviderKind == "gitlab" {
-				continue
 			}
 			number, err := strconv.Atoi(pr.ID)
 			if err != nil || number <= 0 {
@@ -123,6 +123,17 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 				return s.finish(ctx, op, token, "FAILED", "incomplete or mismatched pull request observation", nil)
 			}
 			prs = append(prs, GraphPullRequest{ID: pr.ID, URL: pr.URL, RepositoryID: pr.RepositoryID, Title: v.Title, Status: v.State, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: v.MergeSHA, CreatedAt: gitTime(v.CreatedAt), MergedAt: gitTime(v.MergedAt), ObservedAt: gitTime(time.Now().UTC()), Evidence: "provider"})
+			if conn.Config.ProviderKind == "gitlab" {
+				row := mergeRequestSnapshot(st, *in, *binding, conn, v, time.Now().UTC())
+				mergeRequestRows = append(mergeRequestRows, row)
+			}
+			if observer, ok := s.providerFor(conn.Config).(delivery.CommitStatusObserver); ok && v.HeadSHA != "" {
+				summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), v.HeadSHA)
+				if err != nil {
+					return s.finish(ctx, op, token, "FAILED", "merge request status observation failed: "+err.Error(), nil)
+				}
+				statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, time.Now().UTC()))
+			}
 		}
 	}
 	observations := []domain.GitObservation{}
@@ -196,8 +207,15 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 		now := time.Now().UTC()
 		observations = append(observations, domain.GitObservation{Commits: comparison.Commits, Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, Branch: b.Name, HeadCommit: head, MainCommit: main, Ahead: comparison.Ahead, Behind: comparison.Behind, Status: comparison.Status, ObservedAt: now})
+		if observer, ok := provider.(delivery.CommitStatusObserver); ok {
+			summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), head)
+			if err != nil {
+				return s.finish(ctx, op, token, "FAILED", "branch status observation failed: "+err.Error(), nil)
+			}
+			statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, now))
+		}
 	}
-	e = s.updateWorkerScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"integrations"}, AppendCollections: []string{"integration_revisions", "memories", "git_observations"}}, func(st *domain.State) error {
+	e = s.updateWorkerScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"integrations", "merge_request_observations", "commit_status_observations"}, AppendCollections: []string{"integration_revisions", "memories", "git_observations"}}, func(st *domain.State) error {
 		current := operationByID(st, op.ID)
 		if current == nil || current.LeaseOwner != token {
 			return invalid("operation lease lost")
@@ -256,6 +274,34 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			}
 		}
 		st.GitObservations = append(st.GitObservations, observations...)
+		for _, row := range mergeRequestRows {
+			found := -1
+			for n := range st.MergeRequestObservations {
+				old := st.MergeRequestObservations[n]
+				if old.IntegrationID == row.IntegrationID && old.RegisteredRepositoryID == row.RegisteredRepositoryID && old.ProviderBaseURL == row.ProviderBaseURL && old.IID == row.IID && (found < 0 || !old.ObservedAt.Before(st.MergeRequestObservations[found].ObservedAt)) {
+					found = n
+				}
+			}
+			if found < 0 || st.MergeRequestObservations[found].ContentHash != row.ContentHash {
+				st.MergeRequestObservations = append(st.MergeRequestObservations, row)
+			} else if row.LastSeenAt.After(st.MergeRequestObservations[found].LastSeenAt) {
+				st.MergeRequestObservations[found].LastSeenAt = row.LastSeenAt
+			}
+		}
+		for _, row := range statusRows {
+			found := -1
+			for n := range st.CommitStatusObservations {
+				old := st.CommitStatusObservations[n]
+				if old.IntegrationID == row.IntegrationID && old.RegisteredRepositoryID == row.RegisteredRepositoryID && old.ProviderBaseURL == row.ProviderBaseURL && old.SHA == row.SHA && (found < 0 || !old.ObservedAt.Before(st.CommitStatusObservations[found].ObservedAt)) {
+					found = n
+				}
+			}
+			if found < 0 || st.CommitStatusObservations[found].ContentHash != row.ContentHash {
+				st.CommitStatusObservations = append(st.CommitStatusObservations, row)
+			} else if row.LastSeenAt.After(st.CommitStatusObservations[found].LastSeenAt) {
+				st.CommitStatusObservations[found].LastSeenAt = row.LastSeenAt
+			}
+		}
 		return nil
 	})
 	if e != nil {
@@ -266,6 +312,47 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		detail += fmt.Sprintf("; skipped %d deleted branch(es)", deletedBranches)
 	}
 	return s.finish(ctx, op, token, "SUCCEEDED", detail, map[string]string{"branches": strconv.Itoa(len(observations)), "pull_requests": strconv.Itoa(len(prs)), "deleted_branches": strconv.Itoa(deletedBranches)})
+}
+
+func snapshotHash(v any) string {
+	b, _ := json.Marshal(v)
+	h := sha256.Sum256(b)
+	return fmt.Sprintf("%x", h[:])
+}
+func mergeRequestSnapshot(st domain.State, in domain.Integration, b domain.RepositoryBinding, c *domain.GitHubConnection, v delivery.PullRequestObservation, now time.Time) domain.MergeRequestObservation {
+	mergeSHA := v.MergeSHA
+	if !strings.EqualFold(v.State, "merged") {
+		mergeSHA = ""
+	}
+	registryID := b.RepositoryID
+	for _, repo := range st.Repositories {
+		if repo.ID == b.RepositoryID && repo.RegisteredRepositoryID != "" {
+			registryID = repo.RegisteredRepositoryID
+			break
+		}
+	}
+	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, IID: v.Number, URL: v.URL, Title: v.Title, State: v.State, Draft: v.Draft, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: mergeSHA, Author: v.Author, MergedBy: v.MergedBy, ProviderCreatedAt: v.CreatedAt, ProviderUpdatedAt: v.UpdatedAt, ProviderMergedAt: v.MergedAt, ApprovalState: v.ApprovalState, ApprovalsCount: v.ApprovalsCount, Approvers: append([]string(nil), v.Approvers...), ObservedAt: now, LastSeenAt: now}
+	row.ContentHash = snapshotHash(struct {
+		IID                                           int
+		URL, Title, State                             string
+		Draft                                         bool
+		Source, Target, Head, Merge, Author, MergedBy string
+		Created, Updated, Merged                      time.Time
+		Approval                                      string
+		Count                                         int
+		Approvers                                     []string
+	}{row.IID, row.URL, row.Title, row.State, row.Draft, row.SourceBranch, row.TargetBranch, row.HeadSHA, row.MergeSHA, row.Author, row.MergedBy, row.ProviderCreatedAt, row.ProviderUpdatedAt, row.ProviderMergedAt, row.ApprovalState, row.ApprovalsCount, row.Approvers})
+	return row
+}
+func commitStatusSnapshot(st domain.State, in domain.Integration, b domain.RepositoryBinding, c *domain.GitHubConnection, v delivery.CommitStatusSummary, now time.Time) domain.CommitStatusObservation {
+	registryID := b.RepositoryID
+	for _, repo := range st.Repositories {
+		if repo.ID == b.RepositoryID && repo.RegisteredRepositoryID != "" {
+			registryID = repo.RegisteredRepositoryID
+			break
+		}
+	}
+	return domain.CommitStatusObservation{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, CommitStatusSummary: v, ContentHash: snapshotHash(v), ObservedAt: now, LastSeenAt: now}
 }
 
 func gitTime(t time.Time) string {

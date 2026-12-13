@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ var ErrUnsupported = errors.New("unsupported GitLab operation")
 var _ delivery.Provider = (*Provider)(nil)
 var _ delivery.ScopedGitObserver = (*Provider)(nil)
 var _ delivery.PullRequestObserver = (*Provider)(nil)
+var _ delivery.CommitStatusObserver = (*Provider)(nil)
 
 type Provider struct {
 	client   *http.Client
@@ -342,11 +344,255 @@ func (p *Provider) Compare(ctx context.Context, c delivery.Connection, repo, bas
 	}
 	return out, nil
 }
-func (p *Provider) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
-	return []delivery.PullRequestObservation{}, nil
+
+type mergeRequestAPI struct {
+	IID             int       `json:"iid"`
+	SourceProjectID int64     `json:"source_project_id"`
+	URL             string    `json:"web_url"`
+	Title           string    `json:"title"`
+	State           string    `json:"state"`
+	Draft           bool      `json:"draft"`
+	SourceBranch    string    `json:"source_branch"`
+	TargetBranch    string    `json:"target_branch"`
+	SHA             string    `json:"sha"`
+	MergeSHA        string    `json:"merge_commit_sha"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	MergedAt        time.Time `json:"merged_at"`
+	Author          struct {
+		Username string `json:"username"`
+	} `json:"author"`
+	MergedBy struct {
+		Username string `json:"username"`
+	} `json:"merged_by"`
 }
-func (p *Provider) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
-	return delivery.PullRequestObservation{}, ErrUnsupported
+
+func mrObservation(v mergeRequestAPI) delivery.PullRequestObservation {
+	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: v.MergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: v.MergedBy.Username}
+}
+
+func normalizeMRState(state string) string {
+	switch strings.ToLower(state) {
+	case "opened":
+		return "open"
+	case "merged":
+		return "merged"
+	case "closed", "locked":
+		return "closed"
+	default:
+		return "unknown"
+	}
+}
+
+func (p *Provider) DiscoverBranchPullRequests(ctx context.Context, c delivery.Connection, repo, branch string) ([]delivery.PullRequestObservation, error) {
+	attachedProjectID, parseErr := strconv.ParseInt(repo, 10, 64)
+	if parseErr != nil || attachedProjectID <= 0 {
+		var project struct {
+			ID int64 `json:"id"`
+		}
+		if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo), &project); err != nil {
+			return nil, err
+		}
+		attachedProjectID = project.ID
+	}
+	if attachedProjectID <= 0 {
+		return nil, errors.New("GitLab project identity unavailable")
+	}
+	rows, err := p.list(ctx, c, "/projects/"+projectPath(repo)+"/merge_requests?state=all&source_branch="+url.QueryEscape(branch))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]delivery.PullRequestObservation, 0, len(rows))
+	for _, row := range rows {
+		var v mergeRequestAPI
+		if json.Unmarshal(row, &v) == nil && v.SourceProjectID == attachedProjectID {
+			out = append(out, mrObservation(v))
+		}
+	}
+	return out, nil
+}
+
+func (p *Provider) ObservePullRequest(ctx context.Context, c delivery.Connection, repo string, iid int) (delivery.PullRequestObservation, error) {
+	if iid <= 0 {
+		return delivery.PullRequestObservation{}, errors.New("invalid merge request IID")
+	}
+	var v mergeRequestAPI
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/merge_requests/"+strconv.Itoa(iid), &v); err != nil {
+		return delivery.PullRequestObservation{}, err
+	}
+	out := mrObservation(v)
+	var approvals struct {
+		Approved          *bool `json:"approved"`
+		ApprovalsLeft     *int  `json:"approvals_left"`
+		ApprovalsRequired *int  `json:"approvals_required"`
+		ApprovedBy        []struct {
+			User struct {
+				Username string `json:"username"`
+			} `json:"user"`
+		} `json:"approved_by"`
+	}
+	err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/merge_requests/"+strconv.Itoa(iid)+"/approvals", &approvals)
+	if err != nil {
+		var api *APIError
+		if errors.As(err, &api) && (api.Status == 403 || api.Status == 404) {
+			out.ApprovalState = "unknown"
+			return out, nil
+		}
+		return delivery.PullRequestObservation{}, err
+	}
+	out.ApprovalsCount = len(approvals.ApprovedBy)
+	out.Approvers = make([]string, 0, 20)
+	for _, a := range approvals.ApprovedBy {
+		if a.User.Username != "" && len(out.Approvers) < 20 {
+			out.Approvers = append(out.Approvers, a.User.Username)
+		}
+	}
+	switch {
+	case approvals.Approved != nil:
+		if *approvals.Approved {
+			out.ApprovalState = "approved"
+		} else {
+			out.ApprovalState = "not_approved"
+		}
+	case approvals.ApprovalsLeft != nil:
+		if *approvals.ApprovalsLeft == 0 {
+			out.ApprovalState = "approved"
+		} else if *approvals.ApprovalsLeft > 0 {
+			out.ApprovalState = "not_approved"
+		}
+	default:
+		out.ApprovalState = "unknown"
+	}
+	return out, nil
+}
+
+func normalizeStatus(v string) string {
+	switch strings.ToLower(v) {
+	case "created", "pending", "preparing", "waiting_for_resource", "scheduled", "manual":
+		return "pending"
+	case "skipped":
+		return "skipped"
+	case "running", "pre_commit", "post_commit":
+		return "running"
+	case "success":
+		return "passed"
+	case "failed":
+		return "failed"
+	case "canceled", "cancelled":
+		return "canceled"
+	default:
+		return "unknown"
+	}
+}
+
+func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo, sha string) (delivery.CommitStatusSummary, error) {
+	if !fullSHA.MatchString(sha) {
+		return delivery.CommitStatusSummary{}, errors.New("invalid GitLab commit SHA")
+	}
+	var rawStatuses []struct {
+		ID        int64     `json:"id"`
+		Name      string    `json:"name"`
+		Status    string    `json:"status"`
+		URL       string    `json:"target_url"`
+		CreatedAt time.Time `json:"created_at"`
+		// GitLab's commit-status entity exposes the owning pipeline as a flat
+		// pipeline_id; jobs of a pipeline are summarised by the pipeline itself.
+		PipelineID int64 `json:"pipeline_id"`
+	}
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/repository/commits/"+url.PathEscape(sha)+"/statuses?per_page=50", &rawStatuses); err != nil {
+		return delivery.CommitStatusSummary{}, err
+	}
+	var rawPipelines []struct {
+		ID        int64     `json:"id"`
+		URL       string    `json:"web_url"`
+		Status    string    `json:"status"`
+		Ref       string    `json:"ref"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/pipelines?sha="+url.QueryEscape(sha)+"&order_by=updated_at&sort=desc&per_page=10", &rawPipelines); err != nil {
+		return delivery.CommitStatusSummary{}, err
+	}
+	out := delivery.CommitStatusSummary{SHA: sha, State: "unknown", Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}
+	if len(rawStatuses) > 50 {
+		rawStatuses = rawStatuses[:50]
+	}
+	if len(rawPipelines) > 10 {
+		rawPipelines = rawPipelines[:10]
+	}
+	for _, x := range rawPipelines {
+		out.Pipelines = append(out.Pipelines, delivery.PipelineSummary{ID: x.ID, URL: x.URL, Status: normalizeStatus(x.Status), Ref: x.Ref, UpdatedAt: x.UpdatedAt})
+	}
+	sort.Slice(out.Pipelines, func(i, j int) bool {
+		if out.Pipelines[i].ID != out.Pipelines[j].ID {
+			return out.Pipelines[i].ID > out.Pipelines[j].ID
+		}
+		return out.Pipelines[i].UpdatedAt.After(out.Pipelines[j].UpdatedAt)
+	})
+	latestStatuses := map[string]struct {
+		item    delivery.CommitStatusItem
+		id      int64
+		created time.Time
+	}{}
+	for _, x := range rawStatuses {
+		// Pipeline job statuses are represented by the pipeline itself. Keep only
+		// independent commit statuses, selecting the newest observation per name.
+		if x.PipelineID != 0 {
+			continue
+		}
+		old, ok := latestStatuses[x.Name]
+		if !ok || x.ID > old.id || (x.ID == old.id && x.CreatedAt.After(old.created)) {
+			latestStatuses[x.Name] = struct {
+				item    delivery.CommitStatusItem
+				id      int64
+				created time.Time
+			}{delivery.CommitStatusItem{Name: x.Name, Status: normalizeStatus(x.Status), URL: x.URL}, x.ID, x.CreatedAt}
+		}
+	}
+	statusNames := make([]string, 0, len(latestStatuses))
+	for name := range latestStatuses {
+		statusNames = append(statusNames, name)
+	}
+	sort.Strings(statusNames)
+	for _, name := range statusNames {
+		out.Statuses = append(out.Statuses, latestStatuses[name].item)
+	}
+	if len(out.Statuses) > 50 {
+		out.Statuses = out.Statuses[:50]
+	}
+	states := []string{}
+	if len(out.Pipelines) > 0 {
+		states = append(states, out.Pipelines[0].Status)
+	}
+	for _, x := range out.Statuses {
+		states = append(states, x.Status)
+	}
+	out.State = aggregateStatus(states)
+	return out, nil
+}
+
+func aggregateStatus(states []string) string {
+	contains := func(want string) bool {
+		for _, state := range states {
+			if state == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, state := range []string{"failed", "running", "pending", "unknown", "canceled", "passed"} {
+		if contains(state) {
+			return state
+		}
+	}
+	if len(states) > 0 && contains("skipped") {
+		for _, state := range states {
+			if state != "skipped" {
+				return "unknown"
+			}
+		}
+		return "skipped"
+	}
+	return "unknown"
 }
 func (*Provider) Dispatch(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.DispatchResult, error) {
 	return delivery.DispatchResult{}, ErrUnsupported

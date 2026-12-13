@@ -12,7 +12,7 @@ import (
 const uiCollectionLimit = 1000
 const uiHistoryLimit = 100
 
-var uiOmitted = []string{"runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "git_observations", "runtime_snapshots"}
+var uiOmitted = []string{"runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}
 
 func uiProjection(q domain.UIStateRequest) domain.UIProjection {
 	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; selected feature history shows at most 100. Background refresh history and raw runtime/audit payloads are omitted. Full history remains in operator snapshots/backups and scoped context queries."}
