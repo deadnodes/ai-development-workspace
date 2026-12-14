@@ -70,7 +70,7 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 	prune("commit_status_observations", cs, nil)
 	jenkinsGroups := map[string][]JenkinsBuildObservation{}
 	for _, r := range st.JenkinsBuildObservations {
-		key := strings.Join([]string{r.ProductID, r.ConnectionID, r.JobPath}, "\x00")
+		key := strings.Join([]string{r.ProductID, r.ConnectionID, r.JobID, r.JobPath}, "\x00")
 		jenkinsGroups[key] = append(jenkinsGroups[key], r)
 	}
 	out["jenkins_build_observations"] = map[string]bool{}

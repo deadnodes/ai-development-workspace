@@ -76,7 +76,7 @@ func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time, retention 
 func jenkinsRowIndex(st *domain.State, job domain.JenkinsJob, path string, number int) int {
 	for i := range st.JenkinsBuildObservations {
 		r := &st.JenkinsBuildObservations[i]
-		if r.ProductID == job.ProductID && r.ConnectionID == job.ConnectionID && r.JobPath == path && r.Number == number {
+		if r.ProductID == job.ProductID && r.JobID == job.ID && r.JobPath == path && r.Number == number {
 			return i
 		}
 	}

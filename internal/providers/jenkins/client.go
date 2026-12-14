@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,7 +32,12 @@ const maxResponse = 2 << 20
 
 var imagePattern = regexp.MustCompile(`[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[a-f0-9]{64})?`)
 
-type Provider struct{ client *http.Client }
+type Provider struct {
+	client *http.Client
+	mu     sync.Mutex
+	caPEM  map[string]string
+	caHTTP map[string]*http.Client
+}
 
 var _ delivery.Provider = (*Provider)(nil)
 
@@ -43,7 +49,7 @@ func NewWithClient(c *http.Client) *Provider {
 	cp := *c
 	cp.Timeout = 20 * time.Second
 	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Provider{&cp}
+	return &Provider{client: &cp, caPEM: map[string]string{}, caHTTP: map[string]*http.Client{}}
 }
 func ValidateJobPath(s string) ([]string, error) {
 	parts := strings.Split(s, "/")
@@ -81,6 +87,11 @@ func (p *Provider) httpClient(c delivery.Connection) (*http.Client, error) {
 	if e != nil || len(pem) > 1<<20 {
 		return nil, errors.New("Jenkins CA unavailable")
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cached := p.caHTTP[c.CARef]; cached != nil && p.caPEM[c.CARef] == string(pem) {
+		return cached, nil
+	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem) {
 		return nil, errors.New("invalid Jenkins CA PEM")
@@ -89,6 +100,8 @@ func (p *Provider) httpClient(c delivery.Connection) (*http.Client, error) {
 	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	out := *p.client
 	out.Transport = tr
+	p.caPEM[c.CARef] = string(pem)
+	p.caHTTP[c.CARef] = &out
 	return &out, nil
 }
 func buildURL(base string, parts []string, query string) (string, error) {

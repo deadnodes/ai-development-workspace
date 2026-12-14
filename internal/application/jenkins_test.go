@@ -159,3 +159,17 @@ func TestRetainedJenkinsBuildsSkipsWhatRetentionWouldPrune(t *testing.T) {
 		t.Fatal("retention 0 must keep everything")
 	}
 }
+
+func TestOverlappingWatchesKeepSeparateObservations(t *testing.T) {
+	st := domain.EmptyState()
+	parent := domain.JenkinsJob{Meta: domain.Meta{ID: "parent", ProductID: "p"}, ConnectionID: "c", JobPath: "app"}
+	child := domain.JenkinsJob{Meta: domain.Meta{ID: "child", ProductID: "p"}, ConnectionID: "c", JobPath: "app/main", RepositoryID: "repo"}
+	st.JenkinsJobs = []domain.JenkinsJob{parent, child}
+	b := []jenkinsprovider.Build{{Number: 1, JobPath: "app/main", ContentHash: "a"}}
+	now := time.Now().UTC()
+	applyJenkinsPoll(&st, parent, b, "", now)
+	applyJenkinsPoll(&st, child, b, "", now)
+	if len(st.JenkinsBuildObservations) != 2 || st.JenkinsBuildObservations[1].RepositoryID != "repo" {
+		t.Fatalf("overlapping watches merged: %+v", st.JenkinsBuildObservations)
+	}
+}
