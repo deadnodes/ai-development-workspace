@@ -1537,6 +1537,79 @@ Register a GitHub App installation reference for provider operations.
 
 **Authority:** Registers a secret reference only; does not validate credentials, grant another Product access, or run provider operations.
 
+### `create_jenkins_connection` — execute_action
+
+Register a read-only Jenkins connection.
+
+**When:** Use a mounted user:API-token file and optional custom CA PEM.
+
+**Inputs:**
+
+- `action` (string, required): create_jenkins_connection
+- `data` (object, required): name, base_url, token_ref and optional ca_ref
+- `product_id` (string, optional): Optional initial Product grant
+
+**Output:** Instance Jenkins connection; only GET observations are supported.
+
+**Errors:**
+
+- `VALIDATION`: Requires safe HTTPS URL and file references.
+
+**Example:** `{"action":"create_jenkins_connection","data":{"name":"CI","base_url":"https://jenkins.example","token_ref":"file:/run/secrets/jenkins"}}`
+
+**Related:** `grant_connection`, `watch_jenkins_job`
+
+**Authority:** Read-only; never triggers, stops or edits Jenkins jobs.
+
+### `watch_jenkins_job` — execute_action
+
+Poll a product-scoped Jenkins job history.
+
+**When:** Use only after granting its Jenkins connection to the Product.
+
+**Inputs:**
+
+- `product_id` (string, optional): Product scope
+- `connection_id` (string, optional): Granted Jenkins connection
+- `job_path` (string, optional): Jenkins full name, e.g. folder/app
+- `repository_id` (string, optional): Product repository
+- `image_parameter` (string, optional): Build parameter containing image ref
+
+**Output:** Persisted watched job; builds appear in Jenkins pipeline source.
+
+**Errors:**
+
+- `VALIDATION`: Invalid path, ungranted connection, duplicate watch or cross-product repository.
+
+**Example:** `{"action":"watch_jenkins_job","product_id":"PRODUCT","data":{"connection_id":"CONNECTION","job_path":"folder/app"}}`
+
+**Related:** `list_pipelines`
+
+**Authority:** Read-only polling; no Jenkins writes.
+
+### `unwatch_jenkins_job` — execute_action
+
+Stop observing a watched Jenkins job and remove its stored build observations.
+
+**When:** Use for a job belonging to this Product.
+
+**Inputs:**
+
+- `product_id` (string, optional): Product scope
+- `job_id` (string, optional): Watched Jenkins job ID
+
+**Output:** Job and its build history removed from the active store.
+
+**Errors:**
+
+- `NOT_FOUND`: Verify the watched job ID and Product.
+
+**Example:** `{"action":"unwatch_jenkins_job","product_id":"PRODUCT","data":{"job_id":"JOB"}}`
+
+**Related:** `watch_jenkins_job`
+
+**Authority:** Stops polling and removes local observations; does not change Jenkins.
+
 ### `create_gitlab_connection` — execute_action
 
 Register a read-only GitLab API v4 connection.
@@ -1843,14 +1916,16 @@ Read time-ordered builds and deployments with stages and status hints.
 **Inputs:**
 
 - `product_id` (string, required): Product scope
-- `profile_id` (string, optional): Build profile filter
+- `source` (string, optional): rcp (default) or jenkins
+- `job_path` (string, optional): Exact Jenkins job path
+- `profile_id` (string, optional): RCP build profile filter
 - `status` (string, optional): Pipeline status filter
-- `environment_id` (string, optional): Environment filter
+- `environment_id` (string, optional): RCP environment filter
 - `q` (string, optional): Text filter
 - `limit` (integer, optional): 1..100
 - `cursor` (string, optional): Continuation cursor
 
-**Output:** Paged pipeline/build/deployment items.
+**Output:** Paged RCP pipeline records or Jenkins build history and watched jobs.
 
 **Errors:**
 

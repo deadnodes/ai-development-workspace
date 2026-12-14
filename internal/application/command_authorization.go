@@ -35,6 +35,10 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 	// derived gates). Other commands retain the fully isolated callback contract.
 	var scope *domain.StateMutationScope
 	switch s.command.Action {
+	case "watch_jenkins_job":
+		scope = &domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs"}, AppendCollections: []string{"events"}}
+	case "unwatch_jenkins_job":
+		scope = &domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs", "jenkins_build_observations"}, AppendCollections: []string{"events"}}
 	case "claim_execution", "takeover_execution":
 		scope = &domain.StateMutationScope{MutableCollections: []string{"integrations", "integration_executions", "execution_events", "execution_groups"}, AppendCollections: []string{"events"}}
 	case "heartbeat_execution", "report_execution", "release_execution", "set_desired_state":

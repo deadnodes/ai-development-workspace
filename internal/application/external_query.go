@@ -371,6 +371,36 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if c == nil {
 			return nil, missing("connection", id)
 		}
+		if c.Config.ProviderKind == "jenkins" {
+			if name == "discover_repositories" {
+				return nil, invalid("repository discovery is unsupported for Jenkins")
+			}
+			if s.jenkinsProvider == nil {
+				return nil, invalid("Jenkins provider not configured")
+			}
+			err := s.jenkinsProvider.TestConnection(ctx, c.Config)
+			now := time.Now().UTC()
+			saveErr := s.store.Update(ctx, func(current *domain.State) error {
+				v := connection(current, id)
+				if v == nil {
+					return missing("connection", id)
+				}
+				v.Connected = err == nil
+				v.LastTestedAt = &now
+				v.LastError = ""
+				if err != nil {
+					v.LastError = err.Error()
+				}
+				return nil
+			})
+			if saveErr != nil {
+				return nil, saveErr
+			}
+			if err != nil {
+				return nil, invalid("connection test: %s", err)
+			}
+			return map[string]any{"ok": true, "connection_id": id}, nil
+		}
 		provider := s.providerFor(c.Config)
 		if provider == nil {
 			return nil, invalid("external provider not configured")

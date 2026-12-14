@@ -33,7 +33,7 @@ func (s *Service) PruneRuntimeObservations(ctx context.Context, now time.Time, r
 	if !ok {
 		return nil
 	}
-	kinds := []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}
+	kinds := []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "jenkins_build_observations", "runtime_snapshots"}
 	err := scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: kinds}, func(st *domain.State) error {
 		current := domain.PrunableObservations(st, cutoff, 5000)
 		remove := map[string]map[string]bool{}
@@ -67,6 +67,8 @@ func (s *Service) PruneRuntimeObservations(ctx context.Context, now time.Time, r
 				st.MergeRequestObservations = filterRows(st.MergeRequestObservations, remove[kind], func(r domain.MergeRequestObservation) string { return r.ID })
 			case "commit_status_observations":
 				st.CommitStatusObservations = filterRows(st.CommitStatusObservations, remove[kind], func(r domain.CommitStatusObservation) string { return r.ID })
+			case "jenkins_build_observations":
+				st.JenkinsBuildObservations = filterRows(st.JenkinsBuildObservations, remove[kind], func(r domain.JenkinsBuildObservation) string { return r.ID })
 			case "runtime_snapshots":
 				st.RuntimeSnapshots = filterRows(st.RuntimeSnapshots, remove[kind], func(r domain.RuntimeSnapshot) string { return r.ID })
 			}
@@ -90,7 +92,7 @@ func candidateCount(m map[string]map[string]bool) int {
 
 func boundObservationCandidates(m map[string]map[string]bool, limit int) {
 	remaining := limit
-	for _, kind := range []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"} {
+	for _, kind := range []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "jenkins_build_observations", "runtime_snapshots"} {
 		ids := make([]string, 0, len(m[kind]))
 		for id := range m[kind] {
 			ids = append(ids, id)

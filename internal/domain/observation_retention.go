@@ -68,6 +68,32 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 		cs = append(cs, observationRow{r.ID, strings.Join([]string{r.ProductID, r.IntegrationID, r.RepositoryID, r.RegisteredRepositoryID, r.ProviderBaseURL, r.SHA}, "\x00"), at, 0})
 	}
 	prune("commit_status_observations", cs, nil)
+	jenkinsGroups := map[string][]JenkinsBuildObservation{}
+	for _, r := range st.JenkinsBuildObservations {
+		key := strings.Join([]string{r.ProductID, r.ConnectionID, r.JobID, r.JobPath}, "\x00")
+		jenkinsGroups[key] = append(jenkinsGroups[key], r)
+	}
+	out["jenkins_build_observations"] = map[string]bool{}
+	for _, group := range jenkinsGroups {
+		sort.SliceStable(group, func(i, j int) bool {
+			if group[i].Number != group[j].Number {
+				return group[i].Number > group[j].Number
+			}
+			return group[i].ID > group[j].ID
+		})
+		if len(group) <= 3 {
+			continue
+		}
+		for _, r := range group[3:] {
+			at := r.StartedAt
+			if at.IsZero() {
+				at = r.ObservedAt
+			}
+			if at.Before(cutoff) && len(out["jenkins_build_observations"]) < limit {
+				out["jenkins_build_observations"][r.ID] = true
+			}
+		}
+	}
 	protected := runtimeSnapshotWitnesses(st)
 	snaps := make([]observationRow, 0, len(st.RuntimeSnapshots))
 	for _, r := range st.RuntimeSnapshots {

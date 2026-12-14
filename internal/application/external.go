@@ -11,6 +11,7 @@ import (
 
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
+	jenkinsprovider "releasecontrol/internal/providers/jenkins"
 	"releasecontrol/internal/workerconfig"
 	"releasecontrol/internal/workspace"
 )
@@ -185,6 +186,78 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		v := domain.ConnectionGrant{Meta: m, ConnectionID: input.ConnectionID}
 		st.ConnectionGrants = append(st.ConnectionGrants, v)
 		return v, m, nil
+	case "watch_jenkins_job":
+		var input struct {
+			ConnectionID   string `json:"connection_id"`
+			JobPath        string `json:"job_path"`
+			RepositoryID   string `json:"repository_id"`
+			ImageParameter string `json:"image_parameter"`
+		}
+		if e := decode(c.Data, &input); e != nil {
+			return nil, m, e
+		}
+		conn, e := scopedConnection(st, input.ConnectionID, c.ProductID)
+		if e != nil {
+			return nil, m, e
+		}
+		if conn.Config.ProviderKind != "jenkins" {
+			return nil, m, invalid("Jenkins connection required")
+		}
+		if _, e = jenkinsprovider.ValidateJobPath(input.JobPath); e != nil {
+			return nil, m, invalid("valid Jenkins job_path required")
+		}
+		if input.RepositoryID != "" {
+			found := false
+			for _, r := range st.Repositories {
+				if r.ID == input.RepositoryID && r.ProductID == c.ProductID {
+					found = true
+				}
+			}
+			if !found {
+				return nil, m, invalid("repository must belong to product")
+			}
+		}
+		for _, j := range st.JenkinsJobs {
+			if j.ProductID == c.ProductID && j.ConnectionID == input.ConnectionID && j.JobPath == input.JobPath {
+				return nil, m, invalid("Jenkins job already watched")
+			}
+		}
+		if len(st.JenkinsJobs) >= maxJenkinsJobs {
+			return nil, m, invalid("at most 50 Jenkins jobs can be watched per instance")
+		}
+		v := domain.JenkinsJob{Meta: m, ConnectionID: input.ConnectionID, JobPath: input.JobPath, RepositoryID: input.RepositoryID, ImageParameter: strings.TrimSpace(input.ImageParameter)}
+		st.JenkinsJobs = append(st.JenkinsJobs, v)
+		return v, m, nil
+	case "unwatch_jenkins_job":
+		var input struct {
+			JobID string `json:"job_id"`
+		}
+		if e := decode(c.Data, &input); e != nil {
+			return nil, m, e
+		}
+		found := false
+		jobs := st.JenkinsJobs[:0]
+		removed := map[string]bool{}
+		for _, j := range st.JenkinsJobs {
+			if j.ID == input.JobID && j.ProductID == c.ProductID {
+				found = true
+				removed[j.ID] = true
+			} else {
+				jobs = append(jobs, j)
+			}
+		}
+		if !found {
+			return nil, m, missing("Jenkins job", input.JobID)
+		}
+		st.JenkinsJobs = jobs
+		rows := st.JenkinsBuildObservations[:0]
+		for _, row := range st.JenkinsBuildObservations {
+			if !removed[row.JobID] {
+				rows = append(rows, row)
+			}
+		}
+		st.JenkinsBuildObservations = rows
+		return map[string]string{"removed_job_id": input.JobID}, m, nil
 	case "create_github_connection":
 		var input struct {
 			Name                  string `json:"name"`
@@ -244,6 +317,35 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 			return nil, m, invalid("ca_ref must reference a PEM file under RCP_SECRET_DIR")
 		}
 		v := domain.GitHubConnection{Meta: m, Name: input.Name, Config: delivery.Connection{ID: m.ID, ProviderKind: "gitlab", APIURL: strings.TrimRight(input.BaseURL, "/"), TokenRef: input.TokenRef, CARef: input.CARef}}
+		v.ProductID = ""
+		if c.ProductID != "" {
+			gm := m
+			gm.ID = id()
+			st.ConnectionGrants = append(st.ConnectionGrants, domain.ConnectionGrant{Meta: gm, ConnectionID: v.ID})
+		}
+		st.GitHubConnections = append(st.GitHubConnections, v)
+		return v, m, nil
+	case "create_jenkins_connection":
+		var input struct {
+			Name     string `json:"name"`
+			BaseURL  string `json:"base_url"`
+			TokenRef string `json:"token_ref"`
+			CARef    string `json:"ca_ref"`
+		}
+		if e := decode(c.Data, &input); e != nil {
+			return nil, m, e
+		}
+		if c.ProductID != "" && !productExists(st, c.ProductID) {
+			return nil, m, missing("product", c.ProductID)
+		}
+		u, e := url.Parse(input.BaseURL)
+		if strings.TrimSpace(input.Name) == "" || !strings.HasPrefix(input.TokenRef, "file:/") || !secretRef(input.TokenRef) || e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, m, invalid("name, HTTPS base_url and file: token_ref required")
+		}
+		if input.CARef != "" && (!strings.HasPrefix(input.CARef, "file:/") || !secretRef(input.CARef)) {
+			return nil, m, invalid("ca_ref must reference a PEM file under RCP_SECRET_DIR")
+		}
+		v := domain.GitHubConnection{Meta: m, Name: strings.TrimSpace(input.Name), Config: delivery.Connection{ID: m.ID, ProviderKind: "jenkins", APIURL: strings.TrimRight(input.BaseURL, "/"), TokenRef: input.TokenRef, CARef: input.CARef}}
 		v.ProductID = ""
 		if c.ProductID != "" {
 			gm := m

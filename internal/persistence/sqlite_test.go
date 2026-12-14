@@ -183,21 +183,23 @@ func TestSQLiteObservationCollectionsDeleteAndStayDeletedAfterReopen(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := domain.StateMutationScope{AppendCollections: []string{"git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}}
+	rows := domain.StateMutationScope{AppendCollections: []string{"git_observations", "merge_request_observations", "commit_status_observations", "jenkins_build_observations", "runtime_snapshots"}}
 	if err = store.UpdateScoped(ctx, rows, func(st *domain.State) error {
 		st.GitObservations = append(st.GitObservations, domain.GitObservation{Meta: domain.Meta{ID: "g", ProductID: "p"}, Status: "unknown"})
 		st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "m", ProductID: "p"}})
 		st.CommitStatusObservations = append(st.CommitStatusObservations, domain.CommitStatusObservation{Meta: domain.Meta{ID: "c", ProductID: "p"}})
+		st.JenkinsBuildObservations = append(st.JenkinsBuildObservations, domain.JenkinsBuildObservation{Meta: domain.Meta{ID: "j", ProductID: "p"}, JobID: "job", JobPath: "folder/app", Number: 1})
 		st.RuntimeSnapshots = append(st.RuntimeSnapshots, domain.RuntimeSnapshot{Meta: domain.Meta{ID: "s", ProductID: "p"}, ReferenceComparison: "UNKNOWN", Comparison: "UNKNOWN", Runtime: delivery.RuntimeSnapshot{Health: "UNKNOWN"}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	kinds := []string{"git_observations", "merge_request_observations", "commit_status_observations", "runtime_snapshots"}
+	kinds := []string{"git_observations", "merge_request_observations", "commit_status_observations", "jenkins_build_observations", "runtime_snapshots"}
 	if err = store.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: kinds}, func(st *domain.State) error {
 		st.GitObservations = nil
 		st.MergeRequestObservations = nil
 		st.CommitStatusObservations = nil
+		st.JenkinsBuildObservations = nil
 		st.RuntimeSnapshots = nil
 		return nil
 	}); err != nil {
@@ -213,7 +215,7 @@ func TestSQLiteObservationCollectionsDeleteAndStayDeletedAfterReopen(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.GitObservations)+len(st.MergeRequestObservations)+len(st.CommitStatusObservations)+len(st.RuntimeSnapshots) != 0 {
+	if len(st.GitObservations)+len(st.MergeRequestObservations)+len(st.CommitStatusObservations)+len(st.JenkinsBuildObservations)+len(st.RuntimeSnapshots) != 0 {
 		t.Fatalf("deleted history reappeared after reopen: %+v", st)
 	}
 }
@@ -329,5 +331,43 @@ func TestSQLiteKnowledgeUpsertsRemainSingleRecordAfterRestart(t *testing.T) {
 	}
 	if len(state.ProjectKnowledge) != 1 || len(state.ProjectKnowledge[0].Nodes) != 50 {
 		t.Fatalf("reopened knowledge records=%d nodes=%d", len(state.ProjectKnowledge), len(state.ProjectKnowledge[0].Nodes))
+	}
+}
+
+func TestSQLiteJenkinsCollectionsReopenAndPrune(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "jenkins.sqlite")
+	store, err := persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{AppendCollections: []string{"jenkins_jobs", "jenkins_build_observations"}}, func(st *domain.State) error {
+		st.JenkinsJobs = append(st.JenkinsJobs, domain.JenkinsJob{Meta: domain.Meta{ID: "job", ProductID: "p"}, ConnectionID: "conn", JobPath: "folder/app"})
+		st.JenkinsBuildObservations = append(st.JenkinsBuildObservations, domain.JenkinsBuildObservation{Meta: domain.Meta{ID: "build", ProductID: "p"}, JobID: "job", ConnectionID: "conn", JobPath: "folder/app", Number: 4})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read(ctx)
+	if err != nil || len(state.JenkinsJobs) != 1 || len(state.JenkinsBuildObservations) != 1 {
+		t.Fatalf("Jenkins state lost after reopen: jobs=%+v builds=%+v err=%v", state.JenkinsJobs, state.JenkinsBuildObservations, err)
+	}
+	if err = store.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"jenkins_build_observations"}}, func(st *domain.State) error { st.JenkinsBuildObservations = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state, err = store.Read(ctx)
+	if err != nil || len(state.JenkinsJobs) != 1 || len(state.JenkinsBuildObservations) != 0 {
+		t.Fatalf("pruned Jenkins rows reappeared: jobs=%+v builds=%+v err=%v", state.JenkinsJobs, state.JenkinsBuildObservations, err)
 	}
 }
