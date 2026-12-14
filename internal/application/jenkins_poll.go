@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"releasecontrol/internal/domain"
@@ -10,6 +11,7 @@ import (
 )
 
 // PollJenkinsOnce polls at most 50 watched jobs. A failed job is isolated from other jobs.
+// A poll that changes nothing (same builds, same error) writes nothing.
 func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
 	if s.jenkinsProvider == nil {
 		return nil
@@ -32,82 +34,106 @@ func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
 	for _, job := range jobs {
 		conn := connection(&st, job.ConnectionID)
 		var builds []jenkinsprovider.Build
-		var pollErr error
+		msg := ""
 		if conn == nil || conn.Config.ProviderKind != "jenkins" {
-			pollErr = ErrNotFound
+			msg = "Jenkins connection unavailable"
 		} else if _, e := scopedConnection(&st, job.ConnectionID, job.ProductID); e != nil {
-			pollErr = e
+			msg = "Jenkins connection is not granted to product"
 		} else {
 			ctxJob, cancel := context.WithTimeout(ctx, 25*time.Second)
+			var pollErr error
 			builds, pollErr = s.jenkinsProvider.ReadJob(ctxJob, conn.Config, job.JobPath, job.ImageParameter)
 			cancel()
-		}
-		if pollErr != nil {
-			msg := "Jenkins poll failed"
-			if conn == nil {
-				msg = "Jenkins connection unavailable"
-			} else if _, e := scopedConnection(&st, job.ConnectionID, job.ProductID); e != nil {
-				msg = "Jenkins connection is not granted to product"
-			}
-			if e := scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs"}}, func(cur *domain.State) error {
-				for i := range cur.JenkinsJobs {
-					if cur.JenkinsJobs[i].ID == job.ID && cur.JenkinsJobs[i].LastError != msg {
-						cur.JenkinsJobs[i].LastError = msg
-						cur.JenkinsJobs[i].LastPolledAt = now
-						break
-					}
+			if pollErr != nil {
+				msg = "Jenkins poll failed: " + pollErr.Error()
+				if r := []rune(msg); len(r) > 300 {
+					msg = string(r[:300])
 				}
-				return nil
-			}); e != nil {
-				return e
 			}
+		}
+		if !jenkinsJobChanged(&st, job, builds, msg) {
 			continue
 		}
 		if e := scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs", "jenkins_build_observations"}}, func(cur *domain.State) error {
-			ji := -1
-			for i := range cur.JenkinsJobs {
-				if cur.JenkinsJobs[i].ID == job.ID {
-					ji = i
-					break
-				}
-			}
-			if ji < 0 {
-				return nil
-			}
-			changed := cur.JenkinsJobs[ji].LastError != ""
-			cur.JenkinsJobs[ji].LastError = ""
-			for _, b := range builds {
-				found := -1
-				for i := range cur.JenkinsBuildObservations {
-					r := &cur.JenkinsBuildObservations[i]
-					if r.ProductID == job.ProductID && r.ConnectionID == job.ConnectionID && r.JobPath == b.JobPath && r.Number == b.Number {
-						found = i
-						break
-					}
-				}
-				if found >= 0 && cur.JenkinsBuildObservations[found].ContentHash == b.ContentHash {
-					if cur.JenkinsBuildObservations[found].LastSeenAt.Before(now) {
-						cur.JenkinsBuildObservations[found].LastSeenAt = now
-						changed = true
-					}
-					continue
-				}
-				row := domain.JenkinsBuildObservation{Meta: domain.Meta{ID: id(), ProductID: job.ProductID, CreatedAt: now}, ConnectionID: job.ConnectionID, JobID: job.ID, JobPath: job.JobPath, Number: b.Number, URL: b.URL, Status: b.Status, RawResult: b.RawResult, Building: b.Building, SHA: b.SHA, Branch: b.Branch, Author: b.Author, Image: b.Image, RepositoryID: job.RepositoryID, StartedAt: b.StartedAt, DurationSeconds: b.DurationSeconds, ContentHash: b.ContentHash, ObservedAt: now, LastSeenAt: now}
-				if found >= 0 {
-					row.ID = cur.JenkinsBuildObservations[found].ID
-					cur.JenkinsBuildObservations[found] = row
-				} else {
-					cur.JenkinsBuildObservations = append(cur.JenkinsBuildObservations, row)
-				}
-				changed = true
-			}
-			if changed {
-				cur.JenkinsJobs[ji].LastPolledAt = now
-			}
+			applyJenkinsPoll(cur, job, builds, msg, now)
 			return nil
 		}); e != nil {
 			return e
 		}
+		if fresh, e := s.store.Read(ctx); e == nil {
+			st = fresh
+		}
 	}
 	return nil
+}
+
+func jenkinsRowIndex(st *domain.State, job domain.JenkinsJob, path string, number int) int {
+	for i := range st.JenkinsBuildObservations {
+		r := &st.JenkinsBuildObservations[i]
+		if r.ProductID == job.ProductID && r.ConnectionID == job.ConnectionID && r.JobPath == path && r.Number == number {
+			return i
+		}
+	}
+	return -1
+}
+
+func buildPath(job domain.JenkinsJob, b jenkinsprovider.Build) string {
+	if strings.TrimSpace(b.JobPath) != "" {
+		return b.JobPath
+	}
+	return job.JobPath
+}
+
+func jenkinsJobChanged(st *domain.State, job domain.JenkinsJob, builds []jenkinsprovider.Build, msg string) bool {
+	for _, j := range st.JenkinsJobs {
+		if j.ID == job.ID {
+			if j.LastError != msg {
+				return true
+			}
+			break
+		}
+	}
+	if msg != "" {
+		return false
+	}
+	for _, b := range builds {
+		i := jenkinsRowIndex(st, job, buildPath(job, b), b.Number)
+		if i < 0 || st.JenkinsBuildObservations[i].ContentHash != b.ContentHash {
+			return true
+		}
+	}
+	return false
+}
+
+func applyJenkinsPoll(cur *domain.State, job domain.JenkinsJob, builds []jenkinsprovider.Build, msg string, now time.Time) {
+	ji := -1
+	for i := range cur.JenkinsJobs {
+		if cur.JenkinsJobs[i].ID == job.ID {
+			ji = i
+			break
+		}
+	}
+	if ji < 0 {
+		return
+	}
+	cur.JenkinsJobs[ji].LastError = msg
+	cur.JenkinsJobs[ji].LastPolledAt = now
+	if msg != "" {
+		return
+	}
+	for _, b := range builds {
+		path := buildPath(job, b)
+		found := jenkinsRowIndex(cur, job, path, b.Number)
+		if found >= 0 && cur.JenkinsBuildObservations[found].ContentHash == b.ContentHash {
+			continue
+		}
+		row := domain.JenkinsBuildObservation{Meta: domain.Meta{ID: id(), ProductID: job.ProductID, CreatedAt: now, UpdatedAt: now}, ConnectionID: job.ConnectionID, JobID: job.ID, JobPath: path, Number: b.Number, URL: b.URL, Status: b.Status, RawResult: b.RawResult, Building: b.Building, SHA: b.SHA, Branch: b.Branch, Author: b.Author, Image: b.Image, RepositoryID: job.RepositoryID, StartedAt: b.StartedAt, DurationSeconds: b.DurationSeconds, ContentHash: b.ContentHash, ObservedAt: now, LastSeenAt: now}
+		if found >= 0 {
+			row.ID = cur.JenkinsBuildObservations[found].ID
+			row.CreatedAt = cur.JenkinsBuildObservations[found].CreatedAt
+			cur.JenkinsBuildObservations[found] = row
+		} else {
+			cur.JenkinsBuildObservations = append(cur.JenkinsBuildObservations, row)
+		}
+	}
 }

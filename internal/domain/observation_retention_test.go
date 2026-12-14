@@ -114,3 +114,18 @@ func TestJenkinsRetentionKeepsLatestThreeBuildNumbers(t *testing.T) {
 		t.Fatalf("expected old builds 1, 2, and 3 pruned, got %v", got)
 	}
 }
+
+func TestJenkinsRetentionSmallJobsAndRecentBuilds(t *testing.T) {
+	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	st := EmptyState()
+	old := cutoff.Add(-72 * time.Hour)
+	st.JenkinsBuildObservations = append(st.JenkinsBuildObservations,
+		JenkinsBuildObservation{Meta: Meta{ID: "s1", ProductID: "p"}, ConnectionID: "c", JobPath: "small", Number: 1, StartedAt: old},
+		JenkinsBuildObservation{Meta: Meta{ID: "s2", ProductID: "p"}, ConnectionID: "c", JobPath: "small", Number: 2, StartedAt: old})
+	for i := 1; i <= 5; i++ {
+		st.JenkinsBuildObservations = append(st.JenkinsBuildObservations, JenkinsBuildObservation{Meta: Meta{ID: fmt.Sprintf("r%d", i), ProductID: "p"}, ConnectionID: "c", JobPath: "recent", Number: i, StartedAt: cutoff.Add(time.Hour), LastSeenAt: cutoff.Add(time.Hour)})
+	}
+	if got := PrunableObservations(&st, cutoff, 100)["jenkins_build_observations"]; len(got) != 0 {
+		t.Fatalf("expected nothing pruned, got %v", got)
+	}
+}

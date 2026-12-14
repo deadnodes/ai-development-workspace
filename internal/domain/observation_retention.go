@@ -31,9 +31,6 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 			if len(group) <= 3 {
 				continue
 			}
-			if len(group) <= 3 {
-				continue
-			}
 			for _, r := range group[3:] {
 				old[r.id] = true
 			}
@@ -84,10 +81,13 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 			}
 			return group[i].ID > group[j].ID
 		})
+		if len(group) <= 3 {
+			continue
+		}
 		for _, r := range group[3:] {
-			at := r.LastSeenAt
+			at := r.StartedAt
 			if at.IsZero() {
-				at = r.StartedAt
+				at = r.ObservedAt
 			}
 			if at.Before(cutoff) && len(out["jenkins_build_observations"]) < limit {
 				out["jenkins_build_observations"][r.ID] = true

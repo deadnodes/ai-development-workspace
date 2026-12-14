@@ -61,8 +61,8 @@ func TestPollJenkinsWritesChangedBuildAndReplays(t *testing.T) {
 	if err := s.PollJenkinsOnce(context.Background(), at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.state.JenkinsBuildObservations) != 1 || !m.state.JenkinsBuildObservations[0].LastSeenAt.Equal(at.Add(time.Minute)) {
-		t.Fatalf("replay failed to refresh one row: %+v", m.state.JenkinsBuildObservations)
+	if len(m.state.JenkinsBuildObservations) != 1 || !m.state.JenkinsBuildObservations[0].LastSeenAt.Equal(at) {
+		t.Fatalf("replay must not rewrite the row: %+v", m.state.JenkinsBuildObservations)
 	}
 	body = `{"_class":"hudson.model.FreeStyleProject","builds":[{"number":1,"url":"https://jenkins/job/1/","result":"FAILURE","timestamp":1700000000000,"duration":1000,"actions":[]}]}`
 	if err := s.PollJenkinsOnce(context.Background(), at.Add(2*time.Minute)); err != nil {
@@ -103,5 +103,22 @@ func TestPollJenkinsStoresPerJobErrorAndContinues(t *testing.T) {
 	}
 	if jobs["fail"].LastError == "" || jobs["good"].LastError != "" || len(m.state.JenkinsBuildObservations) != 1 || m.state.JenkinsBuildObservations[0].JobPath != "good" {
 		t.Fatalf("poll did not isolate job errors: jobs=%+v builds=%+v", jobs, m.state.JenkinsBuildObservations)
+	}
+}
+
+func TestApplyJenkinsPollKeepsMultibranchChildPaths(t *testing.T) {
+	st := domain.EmptyState()
+	job := domain.JenkinsJob{Meta: domain.Meta{ID: "job", ProductID: "p"}, ConnectionID: "c", JobPath: "app"}
+	st.JenkinsJobs = []domain.JenkinsJob{job}
+	builds := []jenkinsprovider.Build{{Number: 1, JobPath: "app/main", ContentHash: "a"}, {Number: 1, JobPath: "app/feature", ContentHash: "b"}}
+	now := time.Now().UTC()
+	applyJenkinsPoll(&st, job, builds, "", now)
+	if !jenkinsJobChanged(&st, job, builds, "") && len(st.JenkinsBuildObservations) == 2 {
+		applyJenkinsPoll(&st, job, builds, "", now.Add(time.Minute))
+	} else {
+		t.Fatalf("first poll: %+v", st.JenkinsBuildObservations)
+	}
+	if len(st.JenkinsBuildObservations) != 2 || st.JenkinsBuildObservations[0].JobPath != "app/main" || st.JenkinsBuildObservations[1].JobPath != "app/feature" {
+		t.Fatalf("child builds duplicated or merged: %+v", st.JenkinsBuildObservations)
 	}
 }
