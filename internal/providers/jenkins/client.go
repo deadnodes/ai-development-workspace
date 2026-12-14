@@ -336,8 +336,11 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 		path, name string
 		count      int
 	}{{path, parts[len(parts)-1], 20}}
+	if strings.HasSuffix(parent.Class, "OrganizationFolder") {
+		return nil, errors.New("Jenkins organization folders are not supported; watch each repository's multibranch project")
+	}
 	branchChildren := strings.HasSuffix(parent.Class, "WorkflowMultiBranchProject")
-	if branchChildren || strings.HasSuffix(parent.Class, "OrganizationFolder") || parent.Class == "com.cloudbees.hudson.plugins.folder.Folder" {
+	if branchChildren || parent.Class == "com.cloudbees.hudson.plugins.folder.Folder" {
 		targets = nil
 		for _, j := range parent.Jobs {
 			targets = append(targets, struct {

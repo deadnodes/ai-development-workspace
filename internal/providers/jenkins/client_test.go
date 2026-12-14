@@ -177,3 +177,13 @@ func TestMultibranchSingleChildGetsBranchAndDeepChildIsRejected(t *testing.T) {
 		t.Fatal("child beyond the path depth limit must fail instead of reading the Jenkins root")
 	}
 }
+
+func TestOrganizationFolderIsRejected(t *testing.T) {
+	p, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"_class":"jenkins.branch.OrganizationFolder","jobs":[{"name":"repo","_class":"WorkflowMultiBranchProject"}]}`))
+	})
+	if _, err := p.ReadJob(context.Background(), c, "org", ""); err == nil || !strings.Contains(err.Error(), "organization folders") {
+		t.Fatalf("want organization folder rejection, got %v", err)
+	}
+}

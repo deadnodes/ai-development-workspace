@@ -14,8 +14,10 @@ import (
 const maxJenkinsJobs = 50
 
 // PollJenkinsOnce polls at most 50 watched jobs. A failed job is isolated from other jobs.
-// A poll that changes nothing (same builds, same error) writes nothing.
-func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
+// A poll that changes nothing (same builds, same error) writes nothing. Builds that the
+// retention pass would prune (not among the latest three of a job and older than the
+// retention window) are not imported, so pruning is not undone by the next poll.
+func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time, retention time.Duration) error {
 	if s.jenkinsProvider == nil {
 		return nil
 	}
@@ -47,6 +49,7 @@ func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
 			var pollErr error
 			builds, pollErr = s.jenkinsProvider.ReadJob(ctxJob, conn.Config, job.JobPath, job.ImageParameter)
 			cancel()
+			builds = retainedJenkinsBuilds(builds, now, retention)
 			if pollErr != nil {
 				msg = "Jenkins poll failed: " + pollErr.Error()
 				if r := []rune(msg); len(r) > 300 {
@@ -139,4 +142,31 @@ func applyJenkinsPoll(cur *domain.State, job domain.JenkinsJob, builds []jenkins
 			cur.JenkinsBuildObservations = append(cur.JenkinsBuildObservations, row)
 		}
 	}
+}
+
+func retainedJenkinsBuilds(builds []jenkinsprovider.Build, now time.Time, retention time.Duration) []jenkinsprovider.Build {
+	if retention <= 0 {
+		return builds
+	}
+	cutoff := now.Add(-retention)
+	byPath := map[string][]jenkinsprovider.Build{}
+	for _, b := range builds {
+		byPath[b.JobPath] = append(byPath[b.JobPath], b)
+	}
+	out := make([]jenkinsprovider.Build, 0, len(builds))
+	for _, group := range byPath {
+		sort.SliceStable(group, func(i, j int) bool { return group[i].Number > group[j].Number })
+		for i, b := range group {
+			if i < 3 || !b.StartedAt.Before(cutoff) {
+				out = append(out, b)
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].JobPath != out[j].JobPath {
+			return out[i].JobPath < out[j].JobPath
+		}
+		return out[i].Number > out[j].Number
+	})
+	return out
 }

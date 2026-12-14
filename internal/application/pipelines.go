@@ -324,7 +324,7 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 			}
 			q := strings.ToLower(in.Query)
 			for _, b := range st.JenkinsBuildObservations {
-				if b.ProductID != in.ProductID || !jobs[b.JobID] || in.Status != "" && b.Status != in.Status || in.JobPath != "" && b.JobPath != in.JobPath {
+				if b.ProductID != in.ProductID || !jobs[b.JobID] || in.Status != "" && b.Status != in.Status || in.JobPath != "" && b.JobPath != in.JobPath && !strings.HasPrefix(b.JobPath, in.JobPath+"/") {
 					continue
 				}
 				if q != "" && !strings.Contains(strings.ToLower(b.JobPath), q) && !strings.Contains(strings.ToLower(b.Branch), q) && !strings.HasPrefix(strings.ToLower(b.SHA), q) && !strings.Contains(strings.ToLower(b.Author), q) && !strings.Contains(strings.ToLower(b.Image), q) {

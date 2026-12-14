@@ -368,7 +368,7 @@ func run() error {
 		ticker := time.NewTicker(jenkinsInterval)
 		defer ticker.Stop()
 		for {
-			if err := service.PollJenkinsOnce(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+			if err := service.PollJenkinsOnce(ctx, time.Now().UTC(), runtimeRetention); err != nil && ctx.Err() == nil {
 				slog.Warn("Jenkins polling failed", "error", err)
 			}
 			select {

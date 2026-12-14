@@ -53,20 +53,20 @@ func TestPollJenkinsWritesChangedBuildAndReplays(t *testing.T) {
 		t.Fatalf("Jenkins test connection: %v", err)
 	}
 	at := time.Now().UTC()
-	if err := s.PollJenkinsOnce(context.Background(), at); err != nil {
+	if err := s.PollJenkinsOnce(context.Background(), at, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.state.JenkinsBuildObservations) != 1 || m.state.JenkinsBuildObservations[0].Status != "success" {
 		t.Fatalf("poll did not persist build: %+v", m.state.JenkinsBuildObservations)
 	}
-	if err := s.PollJenkinsOnce(context.Background(), at.Add(time.Minute)); err != nil {
+	if err := s.PollJenkinsOnce(context.Background(), at.Add(time.Minute), 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.state.JenkinsBuildObservations) != 1 || !m.state.JenkinsBuildObservations[0].LastSeenAt.Equal(at) {
 		t.Fatalf("replay must not rewrite the row: %+v", m.state.JenkinsBuildObservations)
 	}
 	body = `{"_class":"hudson.model.FreeStyleProject","builds":[{"number":1,"url":"https://jenkins/job/1/","result":"FAILURE","timestamp":1700000000000,"duration":1000,"actions":[]}]}`
-	if err := s.PollJenkinsOnce(context.Background(), at.Add(2*time.Minute)); err != nil {
+	if err := s.PollJenkinsOnce(context.Background(), at.Add(2*time.Minute), 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.state.JenkinsBuildObservations) != 1 || m.state.JenkinsBuildObservations[0].Status != "failed" {
@@ -95,7 +95,7 @@ func TestPollJenkinsStoresPerJobErrorAndContinues(t *testing.T) {
 		exec(t, s, domain.Command{Action: "watch_jenkins_job", ID: path, ProductID: "p", Data: map[string]any{"connection_id": "jenkins", "job_path": path}})
 	}
 	s.ConfigureJenkinsProvider(jenkinsprovider.NewWithClient(srv.Client()))
-	if err := s.PollJenkinsOnce(context.Background(), time.Now().UTC()); err != nil {
+	if err := s.PollJenkinsOnce(context.Background(), time.Now().UTC(), 0); err != nil {
 		t.Fatal(err)
 	}
 	jobs := map[string]domain.JenkinsJob{}
@@ -131,4 +131,31 @@ func TestWatchJenkinsJobRejectsBeyondCapacity(t *testing.T) {
 		m.state.JenkinsJobs = append(m.state.JenkinsJobs, domain.JenkinsJob{Meta: domain.Meta{ID: "j" + strconv.Itoa(i), ProductID: "p"}, ConnectionID: "jenkins", JobPath: "job" + strconv.Itoa(i)})
 	}
 	reject(t, s, domain.Command{Action: "watch_jenkins_job", ID: "over", ProductID: "p", Data: map[string]any{"connection_id": "jenkins", "job_path": "one-more"}})
+}
+
+func TestRetainedJenkinsBuildsSkipsWhatRetentionWouldPrune(t *testing.T) {
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-72 * time.Hour)
+	var builds []jenkinsprovider.Build
+	for i := 1; i <= 6; i++ {
+		builds = append(builds, jenkinsprovider.Build{JobPath: "app", Number: i, StartedAt: old})
+	}
+	builds = append(builds, jenkinsprovider.Build{JobPath: "app", Number: 7, StartedAt: now.Add(-time.Hour)})
+	builds = append(builds, jenkinsprovider.Build{JobPath: "other", Number: 1, StartedAt: old})
+	got := map[string]bool{}
+	for _, b := range retainedJenkinsBuilds(builds, now, 48*time.Hour) {
+		got[b.JobPath+"#"+strconv.Itoa(b.Number)] = true
+	}
+	want := []string{"app#7", "app#6", "app#5", "other#1"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for _, k := range want {
+		if !got[k] {
+			t.Fatalf("missing %s in %v", k, got)
+		}
+	}
+	if len(retainedJenkinsBuilds(builds, now, 0)) != len(builds) {
+		t.Fatal("retention 0 must keep everything")
+	}
 }
