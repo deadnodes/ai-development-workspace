@@ -193,3 +193,7 @@ adds lightweight observer liveness outside State. It is applied at normal startu
 this change does not itself authorize an installation update. See
 [RUNTIME_OBSERVERS.md](RUNTIME_OBSERVERS.md#recording-freshness-and-retention) for
 change-only recording and `RCP_RUNTIME_OBSERVATION_RETENTION` (default `48h`).
+
+## Jenkins build history
+
+RCP can poll selected Jenkins jobs with a read-only API token and show their build history in Pipelines. See [JENKINS.md](JENKINS.md) for setup, image detection, retention, and the read-only boundary.

@@ -31,6 +31,7 @@ import (
 	"releasecontrol/internal/providers/forgejo"
 	"releasecontrol/internal/providers/github"
 	"releasecontrol/internal/providers/gitlab"
+	jenkinsprovider "releasecontrol/internal/providers/jenkins"
 	"releasecontrol/internal/providers/runtimeobserver"
 	"releasecontrol/internal/runtimereport"
 	"releasecontrol/internal/sqlitefile"
@@ -172,6 +173,7 @@ func run() error {
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
 	service.ConfigureGitLabProvider(gitlab.New())
+	service.ConfigureJenkinsProvider(jenkinsprovider.New())
 	if keyPath := os.Getenv("RCP_PROD_PUBLIC_KEY_FILE"); keyPath != "" {
 		pem, e := os.ReadFile(keyPath)
 		if e != nil {
@@ -349,6 +351,34 @@ func run() error {
 		}
 	}()
 	defer func() { stop(); <-gitDone }()
+	jenkinsInterval := 2 * time.Minute
+	if raw := os.Getenv("RCP_JENKINS_POLL_INTERVAL"); raw != "" {
+		var err error
+		jenkinsInterval, err = time.ParseDuration(raw)
+		if err != nil || jenkinsInterval < 0 || (jenkinsInterval > 0 && jenkinsInterval < 30*time.Second) {
+			return fmt.Errorf("RCP_JENKINS_POLL_INTERVAL must be 0 or a duration of at least 30s")
+		}
+	}
+	jenkinsDone := make(chan struct{})
+	go func() {
+		defer close(jenkinsDone)
+		if jenkinsInterval == 0 {
+			return
+		}
+		ticker := time.NewTicker(jenkinsInterval)
+		defer ticker.Stop()
+		for {
+			if err := service.PollJenkinsOnce(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+				slog.Warn("Jenkins polling failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() { stop(); <-jenkinsDone }()
 	workerEnabled := os.Getenv("RCP_WORKER_ENABLED")
 	if workerEnabled != "" && workerEnabled != "true" && workerEnabled != "false" {
 		return fmt.Errorf("RCP_WORKER_ENABLED must be true or false")

@@ -1,8 +1,13 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type ListPipelinesRequest struct {
+	Source        string `json:"source,omitempty"`
+	JobPath       string `json:"job_path,omitempty"`
 	ProductID     string `json:"product_id"`
 	ProfileID     string `json:"profile_id,omitempty"`
 	Status        string `json:"status,omitempty"`
@@ -36,8 +41,36 @@ type PipelineStage struct {
 }
 
 type PipelinePage struct {
-	Items        []Pipeline `json:"items"`
-	NextCursor   string     `json:"next_cursor,omitempty"`
-	Profiles     []string   `json:"profiles"`
-	Environments []string   `json:"environments"`
+	Items         []Pipeline                `json:"items"`
+	NextCursor    string                    `json:"next_cursor,omitempty"`
+	Profiles      []string                  `json:"profiles"`
+	Environments  []string                  `json:"environments"`
+	JenkinsBuilds []JenkinsBuildObservation `json:"-"`
+	JenkinsJobs   []JenkinsJob              `json:"-"`
+	JenkinsSource bool                      `json:"-"`
+}
+
+func (p PipelinePage) MarshalJSON() ([]byte, error) {
+	type page struct {
+		Items         []Pipeline                 `json:"items"`
+		NextCursor    string                     `json:"next_cursor,omitempty"`
+		Profiles      []string                   `json:"profiles"`
+		Environments  []string                   `json:"environments"`
+		JenkinsBuilds *[]JenkinsBuildObservation `json:"jenkins_builds,omitempty"`
+		JenkinsJobs   *[]JenkinsJob              `json:"jenkins_jobs,omitempty"`
+	}
+	out := page{Items: p.Items, NextCursor: p.NextCursor, Profiles: p.Profiles, Environments: p.Environments}
+	if p.JenkinsSource {
+		builds := p.JenkinsBuilds
+		jobs := p.JenkinsJobs
+		if builds == nil {
+			builds = []JenkinsBuildObservation{}
+		}
+		if jobs == nil {
+			jobs = []JenkinsJob{}
+		}
+		out.JenkinsBuilds = &builds
+		out.JenkinsJobs = &jobs
+	}
+	return json.Marshal(out)
 }

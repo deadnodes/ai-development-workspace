@@ -13,6 +13,7 @@ import (
 	"releasecontrol/internal/buildconfig"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
+	jenkinsprovider "releasecontrol/internal/providers/jenkins"
 	"releasecontrol/internal/workerconfig"
 	"releasecontrol/internal/workspace"
 	"slices"
@@ -49,15 +50,25 @@ type Service struct {
 	executionDefaults       *buildconfig.Config
 	provider                delivery.Provider
 	gitlabProvider          delivery.Provider
+	jenkinsProvider         *jenkinsprovider.Provider
 	workerID                string
 }
 
 // ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
 func (s *Service) ConfigureGitLabProvider(provider delivery.Provider) { s.gitlabProvider = provider }
+func (s *Service) ConfigureJenkinsProvider(provider *jenkinsprovider.Provider) {
+	s.jenkinsProvider = provider
+}
 
 func (s *Service) providerFor(c delivery.Connection) delivery.Provider {
 	if c.ProviderKind == "gitlab" && s.gitlabProvider != nil {
 		return s.gitlabProvider
+	}
+	if c.ProviderKind == "jenkins" {
+		if s.jenkinsProvider != nil {
+			return s.jenkinsProvider
+		}
+		return nil
 	}
 	return s.provider
 }
@@ -764,7 +775,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {

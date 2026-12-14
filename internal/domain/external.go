@@ -139,6 +139,38 @@ type CommitStatusObservation struct {
 	ObservedAt                   time.Time `json:"observed_at"`
 	LastSeenAt                   time.Time `json:"last_seen_at"`
 }
+
+type JenkinsJob struct {
+	Meta
+	ConnectionID   string    `json:"connection_id"`
+	JobPath        string    `json:"job_path"`
+	RepositoryID   string    `json:"repository_id,omitempty"`
+	ImageParameter string    `json:"image_parameter,omitempty"`
+	LastPolledAt   time.Time `json:"last_polled_at,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+}
+
+type JenkinsBuildObservation struct {
+	Meta
+	ConnectionID    string    `json:"connection_id"`
+	JobID           string    `json:"job_id"`
+	JobPath         string    `json:"job_path"`
+	Number          int       `json:"number"`
+	URL             string    `json:"url"`
+	Status          string    `json:"status"`
+	RawResult       string    `json:"raw_result,omitempty"`
+	Building        bool      `json:"building"`
+	SHA             string    `json:"sha,omitempty"`
+	Branch          string    `json:"branch,omitempty"`
+	Author          string    `json:"author,omitempty"`
+	Image           string    `json:"image,omitempty"`
+	RepositoryID    string    `json:"repository_id,omitempty"`
+	StartedAt       time.Time `json:"started_at"`
+	DurationSeconds int64     `json:"duration_seconds"`
+	ContentHash     string    `json:"content_hash"`
+	ObservedAt      time.Time `json:"observed_at"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
+}
 type DeliverySnapshot struct {
 	MainCandidate    *MainCandidateProof    `json:"main_candidate,omitempty"`
 	BuildBaseline    *ComponentBuild        `json:"build_baseline,omitempty"`

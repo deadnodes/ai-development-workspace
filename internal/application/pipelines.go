@@ -14,6 +14,13 @@ import (
 	"releasecontrol/internal/domain"
 )
 
+type jenkinsPipelineCursor struct {
+	Product, Query, Status, JobPath string
+	StartedAt                       time.Time
+	Number                          int
+	ID                              string
+}
+
 type pipelineCursor struct {
 	Product, Profile, Status, Environment, Query string
 	AfterTime                                    time.Time
@@ -277,6 +284,12 @@ func overallPipeline(build domain.Build, stages []domain.PipelineStage) string {
 func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequest) (domain.PipelinePage, error) {
 	out := domain.PipelinePage{Items: []domain.Pipeline{}, Profiles: []string{}, Environments: []string{}}
 	in.Query = strings.TrimSpace(in.Query)
+	if in.Source == "" {
+		in.Source = "rcp"
+	}
+	if in.Source != "rcp" && in.Source != "jenkins" {
+		return out, invalid("unknown pipeline source")
+	}
 	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 128 || in.Status != "" && !pipelineStatuses[in.Status] {
 		return out, invalid("invalid pipeline list scope or bounds")
 	}
@@ -285,6 +298,63 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 	}
 	if in.Limit == 0 {
 		in.Limit = 20
+	}
+	if in.Source == "jenkins" {
+		out.JenkinsSource = true
+		if in.ProfileID != "" || in.EnvironmentID != "" {
+			return out, invalid("profile and environment filters are unavailable for Jenkins")
+		}
+		var cursor jenkinsPipelineCursor
+		if in.Cursor != "" {
+			raw, e := base64.RawURLEncoding.DecodeString(in.Cursor)
+			if len(in.Cursor) > 2048 || e != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Product != in.ProductID || cursor.Query != in.Query || cursor.Status != in.Status || cursor.JobPath != in.JobPath {
+				return out, invalid("invalid Jenkins pipeline cursor")
+			}
+		}
+		err := s.view(ctx, func(st *domain.State) error {
+			if err := requireProductRead(ctx, st, in.ProductID); err != nil {
+				return err
+			}
+			jobs := map[string]bool{}
+			for _, j := range st.JenkinsJobs {
+				if j.ProductID == in.ProductID {
+					out.JenkinsJobs = append(out.JenkinsJobs, j)
+					jobs[j.ID] = true
+				}
+			}
+			q := strings.ToLower(in.Query)
+			for _, b := range st.JenkinsBuildObservations {
+				if b.ProductID != in.ProductID || !jobs[b.JobID] || in.Status != "" && b.Status != in.Status || in.JobPath != "" && b.JobPath != in.JobPath {
+					continue
+				}
+				if q != "" && !strings.Contains(strings.ToLower(b.JobPath), q) && !strings.Contains(strings.ToLower(b.Branch), q) && !strings.HasPrefix(strings.ToLower(b.SHA), q) && !strings.Contains(strings.ToLower(b.Author), q) && !strings.Contains(strings.ToLower(b.Image), q) {
+					continue
+				}
+				if in.Cursor != "" && (b.StartedAt.After(cursor.StartedAt) || b.StartedAt.Equal(cursor.StartedAt) && (b.Number > cursor.Number || b.Number == cursor.Number && b.ID >= cursor.ID)) {
+					continue
+				}
+				out.JenkinsBuilds = append(out.JenkinsBuilds, b)
+			}
+			sort.Slice(out.JenkinsBuilds, func(i, j int) bool {
+				a, b := out.JenkinsBuilds[i], out.JenkinsBuilds[j]
+				if !a.StartedAt.Equal(b.StartedAt) {
+					return a.StartedAt.After(b.StartedAt)
+				}
+				if a.Number != b.Number {
+					return a.Number > b.Number
+				}
+				return a.ID > b.ID
+			})
+			if len(out.JenkinsBuilds) > in.Limit {
+				out.JenkinsBuilds = out.JenkinsBuilds[:in.Limit]
+				last := out.JenkinsBuilds[len(out.JenkinsBuilds)-1]
+				raw, _ := json.Marshal(jenkinsPipelineCursor{in.ProductID, in.Query, in.Status, in.JobPath, last.StartedAt, last.Number, last.ID})
+				out.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
+			}
+			sort.Slice(out.JenkinsJobs, func(i, j int) bool { return out.JenkinsJobs[i].JobPath < out.JenkinsJobs[j].JobPath })
+			return nil
+		})
+		return out, err
 	}
 	canClose := authorize(ctx, "admin", "") == nil
 	canCancel := authorize(ctx, "write", in.ProductID) == nil
