@@ -184,15 +184,18 @@ type apiBuild struct {
 			UserName string `json:"userName"`
 		} `json:"causes"`
 	} `json:"actions"`
-	ChangeSets []struct {
-		Items []struct {
-			CommitID string `json:"commitId"`
-			Author   struct {
-				FullName string `json:"fullName"`
-			} `json:"author"`
-			AuthorEmail string `json:"authorEmail"`
-		} `json:"items"`
-	} `json:"changeSets"`
+	ChangeSets []changeSet `json:"changeSets"`
+	// ChangeSet is the singular field freestyle builds export.
+	ChangeSet *changeSet `json:"changeSet"`
+}
+type changeSet struct {
+	Items []struct {
+		CommitID string `json:"commitId"`
+		Author   struct {
+			FullName string `json:"fullName"`
+		} `json:"author"`
+		AuthorEmail string `json:"authorEmail"`
+	} `json:"items"`
 }
 type jobResponse struct {
 	Class string `json:"_class"`
@@ -256,23 +259,24 @@ func parse(b apiBuild, job, parameter string) Build {
 	if b.Result != nil {
 		v.RawResult = *b.Result
 	}
-	var first, matching string
+	var first, firstBranch, matching, matchingBranch string
+	changeSets := b.ChangeSets
+	if b.ChangeSet != nil {
+		changeSets = append(changeSets, *b.ChangeSet)
+	}
 	for _, a := range b.Actions {
 		if a.LastBuiltRevision != nil && a.LastBuiltRevision.SHA != "" {
 			rev := a.LastBuiltRevision.SHA
-			if first == "" {
-				first = rev
-			}
 			branch := ""
 			if len(a.LastBuiltRevision.Branch) > 0 {
 				branch = a.LastBuiltRevision.Branch[0].Name
 			}
 			branch = strings.TrimPrefix(strings.TrimPrefix(branch, "refs/remotes/origin/"), "origin/")
-			if branch != "" && v.Branch == "" {
-				v.Branch = branch
+			if first == "" {
+				first, firstBranch = rev, branch
 			}
-			if branch == job {
-				matching = rev
+			if branch == job && matching == "" {
+				matching, matchingBranch = rev, branch
 			}
 		}
 		for _, p := range a.Parameters {
@@ -289,7 +293,7 @@ func parse(b apiBuild, job, parameter string) Build {
 			}
 		}
 	}
-	for _, cs := range b.ChangeSets {
+	for _, cs := range changeSets {
 		if len(cs.Items) > 0 {
 			it := cs.Items[0]
 			if v.SHA == "" {
@@ -302,12 +306,13 @@ func parse(b apiBuild, job, parameter string) Build {
 			}
 		}
 	}
-	v.SHA = matching
+	// SHA and branch always come from the same BuildData entry.
+	v.SHA, v.Branch = matching, matchingBranch
 	if v.SHA == "" {
-		v.SHA = first
+		v.SHA, v.Branch = first, firstBranch
 	}
 	if v.SHA == "" {
-		for _, cs := range b.ChangeSets {
+		for _, cs := range changeSets {
 			if len(cs.Items) > 0 {
 				v.SHA = cs.Items[0].CommitID
 				break
@@ -342,7 +347,7 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 		return nil, e
 	}
 	var parent jobResponse
-	if e = p.get(ctx, c, parts, "_class,jobs[name,_class]{0,50},builds[number,url,result,building,timestamp,duration,displayName,description,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value],causes[userId,userName,shortDescription]],changeSets[items[commitId,author[fullName],authorEmail]]]{0,20}", &parent); e != nil {
+	if e = p.get(ctx, c, parts, "_class,jobs[name,_class]{0,50},builds[number,url,result,building,timestamp,duration,displayName,description,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value],causes[userId,userName,shortDescription]],changeSets[items[commitId,author[fullName],authorEmail]],changeSet[items[commitId,author[fullName],authorEmail]]]{0,20}", &parent); e != nil {
 		return nil, e
 	}
 	targets := []struct {
@@ -372,7 +377,7 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 			if err != nil {
 				return nil, fmt.Errorf("Jenkins child job path is invalid: %w", err)
 			}
-			tree := fmt.Sprintf("_class,builds[number,url,result,building,timestamp,duration,displayName,description,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value],causes[userId,userName,shortDescription]],changeSets[items[commitId,author[fullName],authorEmail]]]{0,%d}", t.count)
+			tree := fmt.Sprintf("_class,builds[number,url,result,building,timestamp,duration,displayName,description,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value],causes[userId,userName,shortDescription]],changeSets[items[commitId,author[fullName],authorEmail]],changeSet[items[commitId,author[fullName],authorEmail]]]{0,%d}", t.count)
 			if e = p.get(ctx, c, cp, tree, &jr); e != nil {
 				return nil, e
 			}

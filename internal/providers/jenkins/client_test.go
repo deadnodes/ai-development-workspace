@@ -2,6 +2,7 @@ package jenkins
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,5 +186,24 @@ func TestOrganizationFolderIsRejected(t *testing.T) {
 	})
 	if _, err := p.ReadJob(context.Background(), c, "org", ""); err == nil || !strings.Contains(err.Error(), "organization folders") {
 		t.Fatalf("want organization folder rejection, got %v", err)
+	}
+}
+
+func TestParsePairsBranchWithSHAAndReadsFreestyleChangeSet(t *testing.T) {
+	var b apiBuild
+	raw := `{"number":4,"url":"https://jenkins/job/4/","result":"SUCCESS","timestamp":1700000000000,"actions":[
+		{"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"aaaa","branch":[{"name":"origin/main"}]}},
+		{"_class":"hudson.plugins.git.util.BuildData","lastBuiltRevision":{"SHA1":"bbbb","branch":[{"name":"origin/feature"}]}}],
+		"changeSet":{"items":[{"commitId":"bbbb","author":{"fullName":"Dev Person"}}]}}`
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatal(err)
+	}
+	v := parse(b, "feature", "")
+	if v.SHA != "bbbb" || v.Branch != "feature" || v.Author != "Dev Person" {
+		t.Fatalf("got %+v", v)
+	}
+	v = parse(b, "freestyle", "")
+	if v.SHA != "aaaa" || v.Branch != "main" {
+		t.Fatalf("fallback must pair first SHA with its branch, got %+v", v)
 	}
 }
