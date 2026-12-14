@@ -10,6 +10,9 @@ import (
 	jenkinsprovider "releasecontrol/internal/providers/jenkins"
 )
 
+// maxJenkinsJobs bounds watched jobs per instance; watch_jenkins_job rejects more, so every watch is polled.
+const maxJenkinsJobs = 50
+
 // PollJenkinsOnce polls at most 50 watched jobs. A failed job is isolated from other jobs.
 // A poll that changes nothing (same builds, same error) writes nothing.
 func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
@@ -28,8 +31,8 @@ func (s *Service) PollJenkinsOnce(ctx context.Context, now time.Time) error {
 	}
 	jobs := append([]domain.JenkinsJob(nil), st.JenkinsJobs...)
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID < jobs[j].ID })
-	if len(jobs) > 50 {
-		jobs = jobs[:50]
+	if len(jobs) > maxJenkinsJobs {
+		jobs = jobs[:maxJenkinsJobs]
 	}
 	for _, job := range jobs {
 		conn := connection(&st, job.ConnectionID)

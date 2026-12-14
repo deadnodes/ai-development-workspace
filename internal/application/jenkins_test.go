@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -121,4 +122,13 @@ func TestApplyJenkinsPollKeepsMultibranchChildPaths(t *testing.T) {
 	if len(st.JenkinsBuildObservations) != 2 || st.JenkinsBuildObservations[0].JobPath != "app/main" || st.JenkinsBuildObservations[1].JobPath != "app/feature" {
 		t.Fatalf("child builds duplicated or merged: %+v", st.JenkinsBuildObservations)
 	}
+}
+
+func TestWatchJenkinsJobRejectsBeyondCapacity(t *testing.T) {
+	s, m := fixture(t)
+	exec(t, s, domain.Command{Action: "create_jenkins_connection", ID: "jenkins", ProductID: "p", Data: map[string]any{"name": "CI", "base_url": "https://jenkins.example", "token_ref": "file:/run/secrets/token"}})
+	for i := 0; i < maxJenkinsJobs; i++ {
+		m.state.JenkinsJobs = append(m.state.JenkinsJobs, domain.JenkinsJob{Meta: domain.Meta{ID: "j" + strconv.Itoa(i), ProductID: "p"}, ConnectionID: "jenkins", JobPath: "job" + strconv.Itoa(i)})
+	}
+	reject(t, s, domain.Command{Action: "watch_jenkins_job", ID: "over", ProductID: "p", Data: map[string]any{"connection_id": "jenkins", "job_path": "one-more"}})
 }

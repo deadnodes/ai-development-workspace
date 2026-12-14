@@ -222,6 +222,9 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 				return nil, m, invalid("Jenkins job already watched")
 			}
 		}
+		if len(st.JenkinsJobs) >= maxJenkinsJobs {
+			return nil, m, invalid("at most 50 Jenkins jobs can be watched per instance")
+		}
 		v := domain.JenkinsJob{Meta: m, ConnectionID: input.ConnectionID, JobPath: input.JobPath, RepositoryID: input.RepositoryID, ImageParameter: strings.TrimSpace(input.ImageParameter)}
 		st.JenkinsJobs = append(st.JenkinsJobs, v)
 		return v, m, nil

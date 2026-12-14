@@ -155,3 +155,25 @@ func TestReadJobEscapesEachPathSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMultibranchSingleChildGetsBranchAndDeepChildIsRejected(t *testing.T) {
+	p, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/job/multi/api/json", "/job/a/job/b/job/c/job/d/job/e/job/f/job/g/job/h/job/i/job/multi/api/json":
+			_, _ = w.Write([]byte(`{"_class":"org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject","jobs":[{"name":"main","_class":"WorkflowJob"}]}`))
+		case "/job/multi/job/main/api/json":
+			_, _ = w.Write([]byte(`{"_class":"WorkflowJob","builds":[{"number":1,"url":"https://jenkins/job/1/","result":"SUCCESS","timestamp":1700000000000,"duration":1000,"actions":[]}]}`))
+		default:
+			t.Errorf("unexpected Jenkins path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	builds, err := p.ReadJob(context.Background(), c, "multi", "")
+	if err != nil || len(builds) != 1 || builds[0].Branch != "main" || builds[0].JobPath != "multi/main" {
+		t.Fatalf("single child: %v %+v", err, builds)
+	}
+	if _, err := p.ReadJob(context.Background(), c, "a/b/c/d/e/f/g/h/i/multi", ""); err == nil {
+		t.Fatal("child beyond the path depth limit must fail instead of reading the Jenkins root")
+	}
+}

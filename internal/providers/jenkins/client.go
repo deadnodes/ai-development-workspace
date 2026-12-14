@@ -336,7 +336,8 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 		path, name string
 		count      int
 	}{{path, parts[len(parts)-1], 20}}
-	if strings.HasSuffix(parent.Class, "WorkflowMultiBranchProject") || strings.HasSuffix(parent.Class, "OrganizationFolder") || parent.Class == "com.cloudbees.hudson.plugins.folder.Folder" {
+	branchChildren := strings.HasSuffix(parent.Class, "WorkflowMultiBranchProject")
+	if branchChildren || strings.HasSuffix(parent.Class, "OrganizationFolder") || parent.Class == "com.cloudbees.hudson.plugins.folder.Folder" {
 		targets = nil
 		for _, j := range parent.Jobs {
 			targets = append(targets, struct {
@@ -351,7 +352,10 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 		if t.path == path {
 			jr = parent
 		} else {
-			cp, _ := ValidateJobPath(t.path)
+			cp, err := ValidateJobPath(t.path)
+			if err != nil {
+				return nil, fmt.Errorf("Jenkins child job path is invalid: %w", err)
+			}
 			tree := fmt.Sprintf("_class,builds[number,url,result,building,timestamp,duration,displayName,description,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value],causes[userId,userName,shortDescription]],changeSets[items[commitId,author[fullName],authorEmail]]]{0,%d}", t.count)
 			if e = p.get(ctx, c, cp, tree, &jr); e != nil {
 				return nil, e
@@ -361,7 +365,7 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 			v := parse(b, t.name, parameter)
 			v.URL = safeBuildURL(v.URL, c.APIURL)
 			v.JobPath = t.path
-			if v.Branch == "" && len(targets) > 1 {
+			if v.Branch == "" && branchChildren {
 				v.Branch = t.name
 			}
 			out = append(out, v)
