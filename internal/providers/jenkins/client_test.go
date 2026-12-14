@@ -221,3 +221,17 @@ func TestParseAuthorFollowsChosenRevision(t *testing.T) {
 		t.Fatalf("got %+v", v)
 	}
 }
+
+func TestParseAuthorIgnoresOtherCheckoutWithoutMatch(t *testing.T) {
+	var b apiBuild
+	raw := `{"number":6,"result":"SUCCESS","timestamp":1700000000000,"actions":[
+		{"lastBuiltRevision":{"SHA1":"app2","branch":[{"name":"origin/feature"}]}},
+		{"causes":[{"userId":"alice","userName":"Alice"}]}],
+		"changeSets":[{"items":[{"commitId":"app1","author":{"fullName":"App Dev"}}]},{"items":[{"commitId":"lib9","author":{"fullName":"Library Dev"}}]}]}`
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatal(err)
+	}
+	if v := parse(b, "feature", ""); v.SHA != "app2" || v.Author != "Alice" {
+		t.Fatalf("got %+v", v)
+	}
+}

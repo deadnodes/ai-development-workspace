@@ -293,19 +293,6 @@ func parse(b apiBuild, job, parameter string) Build {
 			}
 		}
 	}
-	for _, cs := range changeSets {
-		if len(cs.Items) > 0 {
-			it := cs.Items[0]
-			if v.SHA == "" {
-				v.SHA = it.CommitID
-			}
-			if it.Author.FullName != "" {
-				v.Author = it.Author.FullName
-			} else if v.Author == "" {
-				v.Author = it.AuthorEmail
-			}
-		}
-	}
 	// SHA and branch always come from the same BuildData entry.
 	v.SHA, v.Branch = matching, matchingBranch
 	if v.SHA == "" {
@@ -319,18 +306,28 @@ func parse(b apiBuild, job, parameter string) Build {
 			}
 		}
 	}
-	// Prefer the changelog author of the chosen revision when several SCMs were checked out.
-	if v.SHA != "" {
-		for _, cs := range changeSets {
-			for _, it := range cs.Items {
-				if it.CommitID == v.SHA {
-					if it.Author.FullName != "" {
-						v.Author = it.Author.FullName
-					} else if it.AuthorEmail != "" {
-						v.Author = it.AuthorEmail
-					}
+	// Author: the changelog entry of the chosen revision; with a single checkout, its newest
+	// changelog entry; otherwise the user cause found above.
+	author := func(fullName, email string) string {
+		if fullName != "" {
+			return fullName
+		}
+		return email
+	}
+	matched := false
+	for _, cs := range changeSets {
+		for _, it := range cs.Items {
+			if v.SHA != "" && it.CommitID == v.SHA {
+				if a := author(it.Author.FullName, it.AuthorEmail); a != "" {
+					v.Author, matched = a, true
 				}
 			}
+		}
+	}
+	if !matched && len(changeSets) == 1 && len(changeSets[0].Items) > 0 {
+		it := changeSets[0].Items[len(changeSets[0].Items)-1]
+		if a := author(it.Author.FullName, it.AuthorEmail); a != "" {
+			v.Author = a
 		}
 	}
 	if v.Image == "" {
