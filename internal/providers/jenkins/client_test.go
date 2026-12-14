@@ -207,3 +207,17 @@ func TestParsePairsBranchWithSHAAndReadsFreestyleChangeSet(t *testing.T) {
 		t.Fatalf("fallback must pair first SHA with its branch, got %+v", v)
 	}
 }
+
+func TestParseAuthorFollowsChosenRevision(t *testing.T) {
+	var b apiBuild
+	raw := `{"number":5,"result":"SUCCESS","timestamp":1700000000000,"actions":[
+		{"lastBuiltRevision":{"SHA1":"lib1","branch":[{"name":"origin/main"}]}},
+		{"lastBuiltRevision":{"SHA1":"app1","branch":[{"name":"origin/feature"}]}}],
+		"changeSets":[{"items":[{"commitId":"lib1","author":{"fullName":"Library Dev"}}]},{"items":[{"commitId":"app1","author":{"fullName":"App Dev"}}]}]}`
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatal(err)
+	}
+	if v := parse(b, "feature", ""); v.SHA != "app1" || v.Author != "App Dev" {
+		t.Fatalf("got %+v", v)
+	}
+}

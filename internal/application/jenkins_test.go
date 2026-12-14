@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ func TestWatchJenkinsJobValidationAndUnwatch(t *testing.T) {
 	}
 }
 func TestPollJenkinsWritesChangedBuildAndReplays(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("secret references are container file:/ paths")
+	}
 	root := t.TempDir()
 	t.Setenv("RCP_SECRET_DIR", root)
 	token := filepath.Join(root, "token")
@@ -75,6 +79,9 @@ func TestPollJenkinsWritesChangedBuildAndReplays(t *testing.T) {
 }
 
 func TestPollJenkinsStoresPerJobErrorAndContinues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("secret references are container file:/ paths")
+	}
 	root := t.TempDir()
 	t.Setenv("RCP_SECRET_DIR", root)
 	token := filepath.Join(root, "token")

@@ -319,6 +319,20 @@ func parse(b apiBuild, job, parameter string) Build {
 			}
 		}
 	}
+	// Prefer the changelog author of the chosen revision when several SCMs were checked out.
+	if v.SHA != "" {
+		for _, cs := range changeSets {
+			for _, it := range cs.Items {
+				if it.CommitID == v.SHA {
+					if it.Author.FullName != "" {
+						v.Author = it.Author.FullName
+					} else if it.AuthorEmail != "" {
+						v.Author = it.AuthorEmail
+					}
+				}
+			}
+		}
+	}
 	if v.Image == "" {
 		if m := imagePattern.FindString(b.Description); m != "" && hasTagOrDigest(m) {
 			v.Image = m
