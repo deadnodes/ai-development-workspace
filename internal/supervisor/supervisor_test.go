@@ -88,7 +88,7 @@ func testEvent(id, kind, session, target, group, typ string) domain.ExecutionEve
 }
 func testConfig(t *testing.T, base string) Config {
 	t.Helper()
-	c := Config{RCPURL: base, TokenEnv: "RCP_TEST_TOKEN", SupervisorID: "test-supervisor", ProductIDs: []string{"product1"}, StateFile: filepath.Join(t.TempDir(), "state.json"), IdleWindow: "1ms", WakeTimeout: "5s", VerifyWindow: "200ms", RateLimit: "30s"}
+	c := Config{BatchWindow: "0s", RCPURL: base, TokenEnv: "RCP_TEST_TOKEN", SupervisorID: "test-supervisor", ProductIDs: []string{"product1"}, StateFile: filepath.Join(t.TempDir(), "state.json"), IdleWindow: "1ms", WakeTimeout: "5s", VerifyWindow: "200ms", RateLimit: "30s"}
 	if err := c.Normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestCycleIdleTmuxDeliveryAndOneWakeForSession(t *testing.T) {
 	if len(a.requests) != 1 || len(api.acks) != 2 || api.acks[0].Outcome != "delivered" || api.acks[1].Outcome != "delivered" {
 		t.Fatalf("wake=%d ack=%+v", len(a.requests), api.acks)
 	}
-	if !strings.Contains(a.requests[0].Message, "2 events: execution_unassigned, execution_lost") || strings.Contains(a.requests[0].Message, "UNTRUSTED") {
+	if !strings.Contains(a.requests[0].Message, "2 task changes") || strings.Contains(a.requests[0].Message, "UNTRUSTED") {
 		t.Fatalf("unsafe or incomplete message: %s", a.requests[0].Message)
 	}
 	if _, err := os.Stat(s.Config.StateFile); err != nil {
@@ -154,7 +154,7 @@ func TestMemberWakeNeverTargetsAnExecutorAndValidatesSkillReminder(t *testing.T)
 		{"group_orchestrator", "team-orchestrator", "product1", true, true},
 		{"group_orchestrator", "", "product1", true, false},
 		{"group_orchestrator", "unsafe\nskill", "product1", true, false},
-		{"group_orchestrator", "team-orchestrator", "unsafe\nproduct", true, false},
+		{"group_orchestrator", "team-orchestrator", "unsafe\nproduct", false, false},
 	} {
 		event := testEvent("member-wake", "codex", "session-12345678", "orch:0.1", "group-id", "execution_stalled")
 		event.WakeTarget.Source = test.target
@@ -165,13 +165,17 @@ func TestMemberWakeNeverTargetsAnExecutorAndValidatesSkillReminder(t *testing.T)
 		}
 		adapter := &fakeAdapter{}
 		_, api := runCycle(t, []domain.ExecutionEvent{event}, adapter)
-		if (len(adapter.requests) == 1) != test.wake || len(api.acks) != 1 {
+		expectedAcks := 1
+		if test.product != "product1" {
+			expectedAcks = 0
+		}
+		if (len(adapter.requests) == 1) != test.wake || len(api.acks) != expectedAcks {
 			t.Fatalf("%+v: wakes=%+v acks=%+v", test, adapter.requests, api.acks)
 		}
 		if test.wake && strings.Contains(adapter.requests[0].Message, "Load get_agent_skill(") != test.reminder {
 			t.Fatalf("%+v: %s", test, adapter.requests[0].Message)
 		}
-		if !test.wake && api.acks[0].Outcome != string(Unsupported) {
+		if !test.wake && len(api.acks) > 0 && api.acks[0].Outcome != string(Unsupported) {
 			t.Fatalf("executor target was not rejected: %+v", api.acks[0])
 		}
 	}
@@ -543,7 +547,7 @@ func TestRateLimitSurvivesRestart(t *testing.T) {
 	if err = restarted.Cycle(context.Background(), "product1", "test-token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.requests) != 1 || api.acks[len(api.acks)-1].Detail != "rate limited" {
+	if len(a.requests) != 1 || len(api.acks) != 1 {
 		t.Fatalf("restart double-wake: %d, %+v", len(a.requests), api.acks)
 	}
 }

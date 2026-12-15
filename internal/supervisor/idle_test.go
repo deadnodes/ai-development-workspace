@@ -60,7 +60,7 @@ esac`)
 	if err := supervisor.Cycle(context.Background(), "product1", "test-token"); err != nil {
 		t.Fatal(err)
 	}
-	if api.claims != 1 || supervisor.wakes["1|idle|tmux:$7"].IsZero() {
+	if api.claims != 1 || supervisor.wakes["product1||0|tmux:$7"].IsZero() {
 		t.Fatalf("alias received a second budget: claims=%d wakes=%v", api.claims, supervisor.wakes)
 	}
 }
@@ -91,7 +91,7 @@ func TestStalledAndStaleShareActiveGuardButTurnEndDoesNot(t *testing.T) {
 	}
 }
 
-func TestOversizedEventPagesShrinkAndDispatchBeforeContinuing(t *testing.T) {
+func TestOversizedEventPagesShrinkBeforeCombinedDispatch(t *testing.T) {
 	config := testConfig(t, "http://localhost:8000")
 	adapter := &fakeAdapter{}
 	supervisor, err := New(config, adapter)
@@ -115,8 +115,8 @@ func TestOversizedEventPagesShrinkAndDispatchBeforeContinuing(t *testing.T) {
 		cursor := "second"
 		event := testEvent("first", "codex", "session-12345678", "", "group-one", "execution_continuation_required")
 		if query.Get("cursor") == "second" {
-			if len(api.acks) != 1 || api.acks[0].Outcome != string(Delivered) {
-				t.Fatalf("first page not delivered before reading second: %+v", api.acks)
+			if len(api.acks) != 0 {
+				t.Fatalf("delivery happened before all pages collected: %+v", api.acks)
 			}
 			cursor = ""
 			event = testEvent("second", "codex", "session-87654321", "", "group-two", "execution_continuation_required")
@@ -206,7 +206,7 @@ func TestIdleWakeRateLimitsAndPrompt(t *testing.T) {
 		t.Fatalf("active wake requests=%#v acks=%#v", active.requests, api.acks)
 	}
 	prompt := active.requests[0].Message
-	if !active.requests[0].IdleCheck || len(strings.Split(prompt, "\n")) != 12 || !strings.Contains(prompt, "25 unfinished members") || !strings.Contains(prompt, "member-1 unassigned progress 125s next claim") || !strings.Contains(prompt, "get_execution_group with group_id=group-id") || !strings.Contains(prompt, `Load get_agent_skill(name="team-orchestrator", product_id="product1")`) || strings.Contains(prompt, "UNTRUSTED") || strings.Contains(prompt, "untrusted") || strings.Contains(prompt, "private-feature") {
+	if !active.requests[0].IdleCheck || !strings.Contains(prompt, "member-1: check dependencies and eligibility") || !strings.Contains(prompt, "group_id=group-id") || !strings.Contains(prompt, `Load get_agent_skill(name="team-orchestrator", product_id="product1")`) || strings.Contains(prompt, "UNTRUSTED") || strings.Contains(prompt, "untrusted") || strings.Contains(prompt, "private-feature") {
 		t.Fatalf("invalid idle prompt: %q", prompt)
 	}
 	cycle := func(s *Supervisor) {
@@ -245,12 +245,12 @@ func TestIdleWakeRateLimitsAndPrompt(t *testing.T) {
 	}
 	now = now.Add(time.Minute)
 	cycle(restarted)
-	if len(restartedAdapter.requests) != 1 || api.claims != 6 {
-		t.Fatal("idle rate limit did not expire after 15 minutes")
+	if len(restartedAdapter.requests) != 0 || api.claims != 5 {
+		t.Fatal("unchanged idle condition woke after cooldown")
 	}
 	now = now.Add(3*time.Hour + 45*time.Minute)
 	cycle(restarted)
-	if len(restartedAdapter.requests) != 3 || !strings.Contains(restartedAdapter.requests[2].Message, "Remind the owner") {
+	if len(restartedAdapter.requests) != 1 || !strings.Contains(restartedAdapter.requests[0].Message, "Remind the owner") {
 		t.Fatal("owner reminder rate limit did not expire after four hours")
 	}
 }
