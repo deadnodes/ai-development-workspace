@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -20,8 +21,8 @@ func TestContextReadExcludesHistoryAndBoundsText(t *testing.T) {
 		defer store.Close()
 		_, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES
  ('p','products','','','{"id":"p","name":"Product"}',0),
- ('f','features','p','','{"id":"f","product_id":"p","title":"Feature","status":"active"}',0),
- ('i','integrations','p','f',json_object('id','i','product_id','p','feature_id','f','title','Integration','status','planned','assignee','human/A','objective',?1),0),
+ ('f','features','p','','{"id":"f","product_id":"p","title":"Feature","status":"active","jira_keys":["PROJ-1"]}',0),
+ ('i','integrations','p','f',json_object('id','i','product_id','p','feature_id','f','title','Integration','status','planned','assignee','human/A','jira_keys',json_array('PROJ-2'),'objective',?1),0),
  ('m','memories','p','f',json_object('id','m','product_id','p','feature_id','f','kind','handoff','body',?1,'completed',json_array(?1,'done'),'next',json_array('next-action')),0),
  ('k1','project_knowledge','p','','{"id":"k1","product_id":"p","overview":"old"}',1),
  ('k2','project_knowledge','p','','{"id":"k2","product_id":"p","overview":"latest"}',2),
@@ -36,8 +37,8 @@ func TestContextReadExcludesHistoryAndBoundsText(t *testing.T) {
 		store := retrievalPostgres(t)
 		_, err := store.pool.Exec(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES
 	 ('p','products','','','{"id":"p","name":"Product"}',0),
-	 ('f','features','p','','{"id":"f","product_id":"p","title":"Feature","status":"active"}',0),
-	 ('i','integrations','p','f',jsonb_build_object('id','i','product_id','p','feature_id','f','title','Integration','status','planned','assignee','human/A','objective',repeat('x',100000)),0),
+	 ('f','features','p','','{"id":"f","product_id":"p","title":"Feature","status":"active","jira_keys":["PROJ-1"]}',0),
+	 ('i','integrations','p','f',jsonb_build_object('id','i','product_id','p','feature_id','f','title','Integration','status','planned','assignee','human/A','jira_keys',jsonb_build_array('PROJ-2'),'objective',repeat('x',100000)),0),
 	 ('m','memories','p','f',jsonb_build_object('id','m','product_id','p','feature_id','f','kind','handoff','body',repeat('y',100000),'completed',jsonb_build_array(repeat('z',100000),'done'),'next',jsonb_build_array('next-action')),0),
 	 ('k1','project_knowledge','p','','{"id":"k1","product_id":"p","overview":"old"}',1),
 	 ('k2','project_knowledge','p','','{"id":"k2","product_id":"p","overview":"latest"}',2),
@@ -63,6 +64,9 @@ func assertContextRead(t *testing.T, ctx context.Context, store interface {
 	}
 	if st.Integrations[0].Assignee != "human/A" {
 		t.Fatalf("missing assignee: %q", st.Integrations[0].Assignee)
+	}
+	if !slices.Equal(st.Features[0].JiraKeys, []string{"PROJ-1"}) || !slices.Equal(st.Integrations[0].JiraKeys, []string{"PROJ-2"}) {
+		t.Fatalf("missing Jira keys: %v, %v", st.Features[0].JiraKeys, st.Integrations[0].JiraKeys)
 	}
 	if utf8.RuneCountInString(st.Integrations[0].Objective) > 600 || utf8.RuneCountInString(st.Memories[0].Body) > 800 {
 		t.Fatal("large text crossed projection")
