@@ -21,6 +21,9 @@ func scanStateCard(row interface{ Scan(...any) error }) (domain.StateCard, error
 	if len(c.Members) == 0 {
 		c.Members = nil
 	}
+	if len(c.JiraKeys) == 0 {
+		c.JiraKeys = nil
+	}
 	return c, e
 }
 func (s *Store) ReadStateMetadata(ctx context.Context, q domain.StateMetadataRequest) (domain.StateMetadata, error) {

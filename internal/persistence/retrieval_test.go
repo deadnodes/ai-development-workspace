@@ -195,6 +195,8 @@ func TestPostgresRetrievalLargeUniqueTextDoesNotRejectSource(t *testing.T) {
 		fmt.Fprintf(&body, "unique%07d ", i)
 	}
 	st := retrievalFixture()
+	// The excerpt below reads the very end of the text, where Jira keys would follow.
+	st.Features[0].JiraKeys = nil
 	st.Features[0].Context = body.String() + " beyondprefixmarker"
 	if e := s.Update(ctx, func(current *domain.State) error { *current = st; return nil }); e != nil {
 		t.Fatal("derived FTS rejected valid source", e)
