@@ -3,7 +3,7 @@
     "name": "rcp-handoff",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-handoff/SKILL.md",
-    "sha256": "ef1962c9a4acff9182dc7ace5b67b1499fe63e8fdbc4c4c8247a153a9eaba28b",
+    "sha256": "70592e88eb6bf88e77e335cac6d0b21d58d0ac51ee3d794669cb882bde7abbe4",
     "local_amendments": "Installation-neutral workflow guidance maintained in this repository."
   },
   {
@@ -31,7 +31,7 @@
     "name": "rcp-worker",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-worker/SKILL.md",
-    "sha256": "66d735127c771216992bbf4d830f04d786540980c5e917583ad2304216a1b2b8",
+    "sha256": "fd07e5a6db4007ed9f1b50b2a7cca0d42ed05a7441b6709aae7fec6dfbe00e40",
     "local_amendments": "RCP role interaction guidance maintained in this repository."
   },
   {
