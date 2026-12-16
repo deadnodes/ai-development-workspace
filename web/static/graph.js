@@ -24,7 +24,7 @@ function graphFetch(f,force=false){
   if(selectedFeature()?.id===f.id)render(true);
  });
 }
-function graphHeading(f){return `<div class="page-heading graph-heading"><div><span class="eyebrow">FEATURE DELIVERY MAP</span><h1>${esc(f.title)}</h1><p class="muted">From implementation branches to merged code and environment evidence.</p></div>${badge(f.status)}</div>`;}
+function graphHeading(f){return `<div class="page-heading graph-heading"><div><span class="eyebrow">FEATURE DELIVERY MAP</span><h1>${esc(f.title)}</h1>${list(f.jira_keys).map(k=>`<span class="tag">${esc(k)}</span>`).join(' ')}<p class="muted">From implementation branches to merged code and environment evidence.</p></div>${badge(f.status)}</div>`;}
 function featureGraphView(f){
  const choice=graphChoice(f.id),entry=featureGraphs.get(f.id);
  // Queue outside render so an asynchronous response cannot replace another feature's page.

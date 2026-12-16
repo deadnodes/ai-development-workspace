@@ -11,14 +11,18 @@ import (
 const sqliteStateCardColumns = `substr(id,1,129), substr(coalesce(product_id,''),1,129), substr(coalesce(feature_id,''),1,129), CASE WHEN kind='products' THEN substr(coalesce(document->>'name',''),1,257) ELSE '' END, CASE WHEN kind IN ('features','integrations') THEN substr(coalesce(document->>'title',''),1,257) ELSE '' END, (CASE WHEN kind='products' THEN octet_length(coalesce(document->>'name',''))>256 ELSE octet_length(coalesce(document->>'title',''))>256 END), CASE WHEN kind IN ('features','integrations') THEN substr(coalesce(document->>'status',''),1,65) ELSE '' END, CASE WHEN kind='integrations' THEN substr(coalesce(document->>'assignee',''),1,129) ELSE '' END,
 CASE WHEN kind='products' THEN coalesce(nullif(document->>'visibility',''),'shared') ELSE '' END,
 CASE WHEN kind='products' THEN substr(coalesce(document->>'owner',''),1,129) ELSE '' END,
-CASE WHEN kind='products' THEN (SELECT json_group_array(substr(value,1,129)) FROM (SELECT value FROM json_each(document,'$.members') WHERE type='text' ORDER BY key LIMIT 129)) ELSE '[]' END`
+CASE WHEN kind='products' THEN (SELECT json_group_array(substr(value,1,129)) FROM (SELECT value FROM json_each(document,'$.members') WHERE type='text' ORDER BY key LIMIT 129)) ELSE '[]' END,
+CASE WHEN kind IN ('features','integrations') THEN (SELECT json_group_array(substr(value,1,64)) FROM (SELECT value FROM json_each(document,'$.jira_keys') WHERE type='text' ORDER BY key LIMIT 50)) ELSE '[]' END`
 
 func scanSQLiteStateCard(row interface{ Scan(...any) error }) (domain.StateCard, error) {
 	var c domain.StateCard
-	var members []byte
-	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &members)
+	var members, jiraKeys []byte
+	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &members, &jiraKeys)
 	if e == nil && string(members) != "[]" {
 		e = json.Unmarshal(members, &c.Members)
+	}
+	if e == nil && string(jiraKeys) != "[]" {
+		e = json.Unmarshal(jiraKeys, &c.JiraKeys)
 	}
 	return c, e
 }

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -93,3 +94,60 @@ func TestStatusPullRequestsUseCatalog(t *testing.T) {
 	}
 	exec(t, s, domain.Command{Action: "update_integration", IntegrationID: "i", Data: map[string]any{"pull_requests": []domain.PullRequest{{RepositoryID: "repo", ID: "42", Status: "open"}}}})
 }
+
+func TestJiraKeysLabelEditsAndAtomicValidation(t *testing.T) {
+	s, m := fixture(t)
+	createdFeature := exec(t, s, domain.Command{Action: "create_feature", ProductID: "p", Data: map[string]any{"title": "Jira feature", "goal": "Goal", "jira_keys": []string{"proj-1"}}}).(domain.Feature)
+	integ := exec(t, s, domain.Command{Action: "create_integration", FeatureID: createdFeature.ID, Data: map[string]any{"title": "Jira integration", "objective": "Ship", "jira_keys": []string{"proj-2"}}}).(domain.Integration)
+	if createdFeature.JiraKeys[0] != "PROJ-1" || integ.JiraKeys[0] != "PROJ-2" {
+		t.Fatal("create did not normalize keys")
+	}
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: createdFeature.ID, Data: map[string]any{"jira_keys": []string{"proj-3"}}})
+	featureKeys := slicesClone(feature(&m.state, createdFeature.ID).JiraKeys)
+	reject(t, s, domain.Command{Action: "update_feature", FeatureID: createdFeature.ID, Data: map[string]any{"jira_keys": []string{"CHANGED-8", "https://jira/x"}}})
+	if !reflect.DeepEqual(feature(&m.state, createdFeature.ID).JiraKeys, featureKeys) {
+		t.Fatal("rejected feature update mutated stored key slice")
+	}
+	exec(t, s, domain.Command{Action: "update_integration", IntegrationID: integ.ID, Data: map[string]any{"jira_keys": []string{"proj-4"}}})
+	before := slicesClone(integration(&m.state, integ.ID).JiraKeys)
+	reject(t, s, domain.Command{Action: "update_integration", IntegrationID: integ.ID, Data: map[string]any{"jira_keys": []string{"CHANGED-7", "link:https://jira/x"}}})
+	if !reflect.DeepEqual(integration(&m.state, integ.ID).JiraKeys, before) {
+		t.Fatal("rejected update mutated stored key slice")
+	}
+
+	ready := integration(&m.state, integ.ID)
+	ready.Status = "ready"
+	parent := feature(&m.state, createdFeature.ID)
+	parent.Status, parent.CompletedAt = "completed", &parent.UpdatedAt
+	exec(t, s, domain.Command{Action: "update_integration", IntegrationID: integ.ID, Data: map[string]any{"jira_keys": []string{"PROJ-5"}}})
+	ready = integration(&m.state, integ.ID)
+	parent = feature(&m.state, createdFeature.ID)
+	if ready.Status != "ready" || parent.Status != "completed" || parent.CompletedAt == nil {
+		t.Fatal("ready label edit changed lifecycle")
+	}
+	ready.Status = "released"
+	exec(t, s, domain.Command{Action: "update_integration", IntegrationID: integ.ID, Data: map[string]any{"jira_keys": []string{"PROJ-6"}}})
+	reject(t, s, domain.Command{Action: "update_integration", IntegrationID: integ.ID, Data: map[string]any{"title": "forbidden"}})
+	ready = integration(&m.state, integ.ID)
+	if ready.Status != "released" {
+		t.Fatal("released mixed edit changed record")
+	}
+
+	integration(&m.state, integ.ID).Status = "planned" // Make completion readiness fail after the original completion.
+	parent = feature(&m.state, createdFeature.ID)
+	parent.Status, parent.CompletedAt = "completed", &parent.UpdatedAt
+	completedAt := *parent.CompletedAt
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: createdFeature.ID, Data: map[string]any{"jira_keys": []string{"PROJ-7"}}})
+	parent = feature(&m.state, createdFeature.ID)
+	if parent.Status != "completed" || parent.CompletedAt == nil || !parent.CompletedAt.Equal(completedAt) {
+		t.Fatal("completed feature label edit changed lifecycle")
+	}
+	parent.Status, parent.ArchivedFrom = "archived", "completed"
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: createdFeature.ID, Data: map[string]any{"jira_keys": []string{}}})
+	parent = feature(&m.state, createdFeature.ID)
+	if parent.Status != "archived" || parent.ArchivedFrom != "completed" {
+		t.Fatal("archived feature label edit changed lifecycle")
+	}
+}
+
+func slicesClone(in []string) []string { return append([]string(nil), in...) }

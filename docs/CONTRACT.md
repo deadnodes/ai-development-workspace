@@ -23,9 +23,9 @@ records recovery.
 
 Actions and data:
 - create_product: name, description
-- create_feature: product_id top-level; title, problem, goal, requirements[], constraints[], context, repositories[], owner, status
+- create_feature: product_id top-level; title, problem, goal, requirements[], constraints[], context, repositories[], jira_keys[] (Jira issue keys only), owner, status
 - update_feature: feature_id; same fields, sparse update
-- create_integration / update_integration: feature_id / integration_id; title, objective, rationale, dependencies[], acceptance_criteria[], repositories[], branches[] (objects repository_id,name), commits[] (objects repository_id,sha), owner, working_areas[], position, remaining[]. New integrations start as planned; use transition_integration for status and assign_integration for assignment.
+- create_integration / update_integration: feature_id / integration_id; title, objective, rationale, dependencies[], acceptance_criteria[], repositories[], branches[] (objects repository_id,name), commits[] (objects repository_id,sha), owner, working_areas[], position, remaining[], jira_keys[] (Jira issue keys only). New integrations start as planned; use transition_integration for status and assign_integration for assignment. A jira_keys-only update is a label edit allowed on released integrations and does not move ready work back to working; other edits retain normal immutability rules. A jira_keys-only Feature update preserves completed/archived lifecycle fields.
 - start_integration / complete_integration / transition_integration: integration_id; transition data.status
 - record_progress / record_decision / record_discovery / add_blocker / handoff: feature_id and optional integration_id; title, body, reason, completed[], current, remaining[], next[], warnings[], commit, deployment, session. Memory kind is progress/decision/discovery/blocker/handoff. progress updates integration completed/remaining. Handoff is historical structured memory. add_blocker defaults open.
 - resolve_blocker: id (memory ID); body resolution

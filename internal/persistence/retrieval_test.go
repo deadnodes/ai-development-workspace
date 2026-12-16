@@ -25,8 +25,8 @@ type retrievalTestStore interface {
 func retrievalFixture() domain.State {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}, {Meta: domain.Meta{ID: "q"}, Name: "Other"}}
-	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Быстрый поиск фичей", Context: strings.Repeat("Память界 ", 3000), Status: "planned"}, {Meta: domain.Meta{ID: "foreign", ProductID: "q"}, Title: "FOREIGN поиск", Status: "planned"}}
-	st.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p", FeatureID: "f"}, Title: "Indexed search", Objective: "Finding relevant context", Status: "planned", Dependencies: []string{"j", "foreign"}, Repositories: []string{"r"}}, {Meta: domain.Meta{ID: "j", ProductID: "p", FeatureID: "f"}, Title: "Dependency", Objective: "Cycle", Status: "planned", Dependencies: []string{"i"}}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Быстрый поиск фичей", JiraKeys: []string{"RCP-123"}, Context: strings.Repeat("Память界 ", 3000), Status: "planned"}, {Meta: domain.Meta{ID: "foreign", ProductID: "q"}, Title: "FOREIGN поиск", Status: "planned"}}
+	st.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p", FeatureID: "f"}, Title: "Indexed search", JiraKeys: []string{"RCP-456"}, Objective: "Finding relevant context", Status: "planned", Dependencies: []string{"j", "foreign"}, Repositories: []string{"r"}}, {Meta: domain.Meta{ID: "j", ProductID: "p", FeatureID: "f"}, Title: "Dependency", Objective: "Cycle", Status: "planned", Dependencies: []string{"i"}}}
 	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "m", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", Kind: "progress", Title: "Search receipt", Body: "Cyrillic кириллица lookup"}}
 	st.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "r", ProductID: "p"}, Name: "Source repository", Role: "APPLICATION", URL: "https://example.invalid/r", Provider: "git"}}
 	st.Events = []domain.Event{{ID: "audit", ProductID: "p", Data: domain.Command{Data: map[string]any{"body": strings.Repeat("AUDIT_ONLY_SECRET", 100000)}}}}
@@ -79,6 +79,14 @@ func TestContextRetrievalStores(t *testing.T) {
 			}
 			if e := store.Update(ctx, func(st *domain.State) error { *st = retrievalFixture(); return nil }); e != nil {
 				t.Fatal(e)
+			}
+			jiraResult, jiraErr := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "RCP-123", Limit: 20})
+			if jiraErr != nil || len(jiraResult.Items) != 1 || jiraResult.Items[0].ID != "f" {
+				t.Fatalf("Jira key search: %+v %v", jiraResult, jiraErr)
+			}
+			intResult, intErr := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "RCP-456", Limit: 20})
+			if intErr != nil || len(intResult.Items) != 1 || intResult.Items[0].ID != "i" {
+				t.Fatalf("integration Jira key search: %+v %v", intResult, intErr)
 			}
 			result, e := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "поиск", Limit: 1})
 			if e != nil {

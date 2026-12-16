@@ -16,6 +16,7 @@ type StateCard struct {
 	Truncated      bool     `json:"truncated"`
 	RecordedStatus string   `json:"recorded_status,omitempty"`
 	Assignee       string   `json:"assignee,omitempty"`
+	JiraKeys       []string `json:"jira_keys,omitempty"`
 	Visibility     string   `json:"visibility,omitempty"`
 	Owner          string   `json:"owner,omitempty"`
 	Members        []string `json:"members,omitempty"`

@@ -834,6 +834,10 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				return nil, missing("feature", c.FeatureID)
 			}
 			v = *old
+			v.JiraKeys = slices.Clone(old.JiraKeys)
+			v.Requirements = slices.Clone(old.Requirements)
+			v.Constraints = slices.Clone(old.Constraints)
+			v.Repositories = slices.Clone(old.Repositories)
 			m = old.Meta
 			m.Actor = c.Actor
 			m.UpdatedAt = time.Now().UTC()
@@ -857,9 +861,15 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				}
 			}
 		}
-		if e := decodeWritable(featureData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority"); e != nil {
+		if e := decodeWritable(featureData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority", "jira_keys"); e != nil {
 			return nil, e
 		}
+		jiraKeys, err := domain.NormalizeJiraKeys(v.JiraKeys)
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		v.JiraKeys = jiraKeys
+		jiraOnly := old != nil && len(featureData) == 1 && func() bool { _, ok := featureData["jira_keys"]; return ok }()
 		v.Meta = m
 		v.FeatureID = ""
 		if old == nil {
@@ -912,27 +922,29 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				return nil, err
 			}
 		}
-		if v.Status == "completed" {
+		if v.Status == "completed" && !jiraOnly {
 			if old.Status != "completed" {
 				v.CompletedAt = &m.UpdatedAt
 			}
 			if err := featureCompletionReady(st, v.ID); err != nil {
 				return nil, err
 			}
-		} else if old != nil && old.Status == "completed" {
+		} else if old != nil && old.Status == "completed" && !jiraOnly {
 			v.CompletedAt = nil
 		}
 		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.Goal) == "" {
 			return nil, invalid("title and goal required")
 		}
-		if e := repositories(st, v.Repositories, v.ProductID); e != nil {
-			return nil, e
+		if !jiraOnly {
+			if e := repositories(st, v.Repositories, v.ProductID); e != nil {
+				return nil, e
+			}
 		}
 		if old != nil {
 			*old = v
 			supersedeIdeaDecisions(st, old, c.Actor, m.UpdatedAt)
 			for _, child := range st.Integrations {
-				if child.FeatureID == v.ID {
+				if !jiraOnly && child.FeatureID == v.ID {
 					if err := validateIntegration(st, child); err != nil {
 						return nil, err
 					}
@@ -953,36 +965,53 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			if old == nil {
 				return nil, missing("integration", c.IntegrationID)
 			}
-			if old.Status == "released" {
+			jiraOnly := len(c.Data) == 1
+			_, hasJira := c.Data["jira_keys"]
+			jiraOnly = jiraOnly && hasJira
+			if old.Status == "released" && !jiraOnly {
 				return nil, invalid("released integration is immutable")
 			}
 			v = *old
+			v.JiraKeys = slices.Clone(old.JiraKeys)
 			m = old.Meta
 			m.Actor = c.Actor
 			m.UpdatedAt = time.Now().UTC()
 			v.Dependencies = slices.Clone(old.Dependencies)
 			v.Commits = slices.Clone(old.Commits)
 			v.AcceptanceCriteria = slices.Clone(old.AcceptanceCriteria)
+			v.Branches = slices.Clone(old.Branches)
 			v.Repositories = slices.Clone(old.Repositories)
+			v.PullRequests = slices.Clone(old.PullRequests)
+			v.Completed = slices.Clone(old.Completed)
+			v.Remaining = slices.Clone(old.Remaining)
+			v.WorkingAreas = slices.Clone(old.WorkingAreas)
 		} else {
 			if feature(st, c.FeatureID) == nil {
 				return nil, missing("feature", c.FeatureID)
 			}
 			v.Status = "planned"
 		}
-		if e := decodeWritable(c.Data, &v, "title", "objective", "rationale", "dependencies", "acceptance_criteria", "owner", "repositories", "branches", "commits", "pull_requests", "completed", "remaining", "working_areas", "position"); e != nil {
+		if e := decodeWritable(c.Data, &v, "title", "objective", "rationale", "dependencies", "acceptance_criteria", "owner", "repositories", "branches", "commits", "pull_requests", "completed", "remaining", "working_areas", "position", "jira_keys"); e != nil {
 			return nil, e
 		}
+		jiraKeys, err := domain.NormalizeJiraKeys(v.JiraKeys)
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		v.JiraKeys = jiraKeys
+		jiraOnly := old != nil && len(c.Data) == 1 && func() bool { _, ok := c.Data["jira_keys"]; return ok }()
 		v.Meta = m
-		if old != nil && (old.Status == "ready" || !slices.Equal(old.Dependencies, v.Dependencies) || !slices.Equal(old.Commits, v.Commits) || !slices.Equal(old.AcceptanceCriteria, v.AcceptanceCriteria) || !slices.Equal(old.Repositories, v.Repositories)) {
+		if old != nil && !jiraOnly && (old.Status == "ready" || !slices.Equal(old.Dependencies, v.Dependencies) || !slices.Equal(old.Commits, v.Commits) || !slices.Equal(old.AcceptanceCriteria, v.AcceptanceCriteria) || !slices.Equal(old.Repositories, v.Repositories)) {
 			if err := rejectForeignWork(ctx, old); err != nil {
 				return nil, err
 			}
 		}
-		if e := validateIntegration(st, v); e != nil {
-			return nil, e
+		if !jiraOnly {
+			if e := validateIntegration(st, v); e != nil {
+				return nil, e
+			}
 		}
-		if old != nil && v.Status == "ready" {
+		if old != nil && v.Status == "ready" && !jiraOnly {
 			if err := guardFeatureStart(ctx, st, &v); err != nil {
 				return nil, err
 			}

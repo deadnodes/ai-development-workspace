@@ -56,6 +56,7 @@ func CommandSchema() map[string]any {
 	data["context_refs"] = map[string]any{"type": "array", "items": str(), "maxItems": 50}
 	data["options"] = map[string]any{"type": "array", "maxItems": 20, "items": object(map[string]any{"id": str(), "label": str(), "consequence": str()}, "id", "label", "consequence")}
 	data["answers"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "items": object(map[string]any{"question_id": str(), "text": str(), "option_id": str(), "override": map[string]any{"type": "boolean"}, "validation": object(map[string]any{"verdict": enum("consistent", "contradicts", "unclear"), "note": str()}, "verdict", "note")}, "question_id", "text", "validation")}
+	data["jira_keys"] = map[string]any{"type": "array", "items": str(), "maxItems": 50, "description": "Jira issue keys used to match work; keys only, not links."}
 	for _, k := range strings.Fields("resolution_conflict_ids result_ids requirements constraints repositories dependencies acceptance_criteria working_areas remaining completed next warnings integration_ids gate_ids excluded_integration_ids interfaces contracts external_system_ids relationship_ids preconditions expected_outcomes finding_ids revision_ids") {
 		data[k] = map[string]any{"type": "array", "items": str()}
 	}
