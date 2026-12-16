@@ -175,7 +175,7 @@ func TestLocalUIStatePinsSelectedFeatureOutsideNavigationWindow(t *testing.T) {
 	defer store.Close()
 	if err := store.Update(ctx, func(st *domain.State) error {
 		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product"})
-		st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "older", ProductID: "p"}, Title: "Selected old feature", Goal: "Keep me", Status: "active"})
+		st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "older", ProductID: "p"}, Title: "Selected old feature", Goal: "Keep me", JiraKeys: []string{"RCP-22"}, Status: "active"})
 		for i := 0; i < uiCollectionLimit+1; i++ {
 			id := fmt.Sprintf("newer-%04d", i)
 			st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: id, ProductID: "p"}, Title: id, Status: "active"})
@@ -190,7 +190,7 @@ func TestLocalUIStatePinsSelectedFeatureOutsideNavigationWindow(t *testing.T) {
 	}
 	for _, feature := range out.Features {
 		if feature.ID == "older" {
-			if feature.Goal != "Keep me" {
+			if feature.Goal != "Keep me" || len(feature.JiraKeys) != 1 || feature.JiraKeys[0] != "RCP-22" {
 				t.Fatal("selected feature was reduced to a navigation header")
 			}
 			return

@@ -881,6 +881,8 @@ func TestRereviewEditedIdeaSupersedesInboxRequestWithoutBlockingBatch(t *testing
 		old := request()
 		work.run(work.agent, "update_feature", "p", "idea", "", "", map[string]any{"goal": "Changed scope"})
 		current := request()
+		// A matching label is not a scope change: the open request stays approvable.
+		work.run(work.agent, "update_feature", "p", "idea", "", "", map[string]any{"jira_keys": []string{"PROJ-1"}})
 		ordinary := work.run(work.owner, "ask_question", "p", "f", "", "", reviewQuestion(false)).(domain.Memory)
 		inbox := work.query(work.owner, "list_questions", "p")["items"].([]questionView)
 		if len(inbox) != 2 || slices.ContainsFunc(inbox, func(question questionView) bool { return question.ID == old.ID }) {

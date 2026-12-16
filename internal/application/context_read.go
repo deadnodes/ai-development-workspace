@@ -48,7 +48,7 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 		if i.FeatureID != featureID {
 			continue
 		}
-		integrations = append(integrations, map[string]any{"id": i.ID, "title": contextExcerpt(i.Title, 256), "status": i.Status, "assignee": i.Assignee, "objective": contextExcerpt(i.Objective, 600)})
+		integrations = append(integrations, map[string]any{"id": i.ID, "title": contextExcerpt(i.Title, 256), "status": i.Status, "assignee": i.Assignee, "objective": contextExcerpt(i.Objective, 600), "jira_keys": i.JiraKeys})
 	}
 	integrationsTruncated := len(integrations) > 100
 	if integrationsTruncated {
@@ -71,7 +71,7 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 	if memoriesTruncated {
 		memories = memories[len(memories)-20:]
 	}
-	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "goal": contextExcerpt(f.Goal, 1200)}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
+	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "goal": contextExcerpt(f.Goal, 1200), "jira_keys": f.JiraKeys}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
 	out["open_questions"], out["open_questions_truncated"] = questions, questionsTruncated
 	// UTF-8 can consume four bytes per character. Enforce a hard response budget
 	// after excerpts and report every omitted group explicitly.

@@ -24,9 +24,9 @@ func TestNavigationMetadataStores(t *testing.T) {
 	defer local.Close()
 	st := domain.EmptyState()
 	st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: strings.Repeat("界", 1000), Description: strings.Repeat("UNEXPORTED", 1<<18)})
-	st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Status: "planned", Context: strings.Repeat("OMITTED_CONTEXT", 1<<18)})
+	st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", JiraKeys: []string{"RCP-11"}, Status: "planned", Context: strings.Repeat("OMITTED_CONTEXT", 1<<18)})
 	for _, id := range []string{"i3", "i1", "i2"} {
-		st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: id, ProductID: "p", FeatureID: "f"}, Title: strings.Repeat("\\\"界", 1000), Status: "planned"})
+		st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: id, ProductID: "p", FeatureID: "f"}, Title: strings.Repeat("\\\"界", 1000), JiraKeys: []string{"RCP-12"}, Status: "planned"})
 	}
 	if e = local.Update(ctx, func(s *domain.State) error { *s = st; return nil }); e != nil {
 		t.Fatal(e)
@@ -36,7 +36,7 @@ func TestNavigationMetadataStores(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(got.Items) != 2 || got.Items[0].ID != "i2" || got.Items[1].ID != "i3" || len(got.Product.Name) > 1600 || !got.Product.Truncated {
+	if len(got.Items) != 2 || got.Items[0].ID != "i2" || got.Items[1].ID != "i3" || len(got.Product.Name) > 1600 || !got.Product.Truncated || got.Feature == nil || !reflect.DeepEqual(got.Feature.JiraKeys, []string{"RCP-11"}) || !reflect.DeepEqual(got.Items[0].JiraKeys, []string{"RCP-12"}) {
 		t.Fatalf("bad bounded local metadata: %+v", got)
 	}
 	b, _ := json.Marshal(got)

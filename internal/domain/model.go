@@ -33,6 +33,7 @@ type Feature struct {
 	Constraints  []string   `json:"constraints"`
 	Context      string     `json:"context"`
 	Repositories []string   `json:"repositories"`
+	JiraKeys     []string   `json:"jira_keys,omitempty"`
 	Owner        string     `json:"owner"`
 	Status       string     `json:"status"`
 	ArchivedFrom string     `json:"archived_from,omitempty"`
@@ -66,6 +67,7 @@ type Integration struct {
 	Owner              string        `json:"owner"`
 	Assignee           string        `json:"assignee,omitempty"`
 	Repositories       []string      `json:"repositories"`
+	JiraKeys           []string      `json:"jira_keys,omitempty"`
 	Branches           []Branch      `json:"branches"`
 	Commits            []Commit      `json:"commits"`
 	PullRequests       []PullRequest `json:"pull_requests"`

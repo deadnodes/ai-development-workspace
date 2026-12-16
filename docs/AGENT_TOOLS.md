@@ -6561,6 +6561,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `context` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Created Feature ID.
 
@@ -6594,6 +6595,7 @@ Update a Feature's editable descriptive fields and status.
 - `status` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Updated Feature record.
 
@@ -6627,6 +6629,7 @@ Create a scoped implementation Integration under a Feature.
 - `dependencies` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `working_areas` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Created Integration ID.
 
@@ -6645,7 +6648,7 @@ Create a scoped implementation Integration under a Feature.
 
 Update an Integration's editable fields and scope.
 
-**When:** Use after reading current Integration context; preserve provenance and lifecycle rules.
+**When:** Use after reading current Integration context; a jira_keys-only edit is a label edit that works on released integrations and preserves ready status. Any other field keeps normal immutability rules.
 
 **Inputs:**
 
@@ -6661,6 +6664,7 @@ Update an Integration's editable fields and scope.
 - `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `working_areas` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `remaining` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Updated Integration record.
 

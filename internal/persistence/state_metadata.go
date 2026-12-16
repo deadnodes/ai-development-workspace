@@ -12,13 +12,17 @@ import (
 const stateCardColumns = `left(id,129), left(coalesce(product_id,''),129), left(coalesce(feature_id,''),129), CASE WHEN kind='products' THEN left(coalesce(document->>'name',''),257) ELSE '' END, CASE WHEN kind IN ('features','integrations') THEN left(coalesce(document->>'title',''),257) ELSE '' END, (CASE WHEN kind='products' THEN octet_length(coalesce(document->>'name',''))>256 ELSE octet_length(coalesce(document->>'title',''))>256 END), CASE WHEN kind IN ('features','integrations') THEN left(coalesce(document->>'status',''),65) ELSE '' END, CASE WHEN kind='integrations' THEN left(coalesce(document->>'assignee',''),129) ELSE '' END,
 CASE WHEN kind='products' THEN coalesce(nullif(document->>'visibility',''),'shared') ELSE '' END,
 CASE WHEN kind='products' THEN left(coalesce(document->>'owner',''),129) ELSE '' END,
-CASE WHEN kind='products' THEN ARRAY(SELECT left(member,129) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'members')='array' THEN document->'members' ELSE '[]'::jsonb END) WITH ORDINALITY AS m(member,ordinal) ORDER BY ordinal LIMIT 129) ELSE ARRAY[]::text[] END`
+CASE WHEN kind='products' THEN ARRAY(SELECT left(member,129) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'members')='array' THEN document->'members' ELSE '[]'::jsonb END) WITH ORDINALITY AS m(member,ordinal) ORDER BY ordinal LIMIT 129) ELSE ARRAY[]::text[] END,
+CASE WHEN kind IN ('features','integrations') THEN ARRAY(SELECT left(key,64) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'jira_keys')='array' THEN document->'jira_keys' ELSE '[]'::jsonb END) WITH ORDINALITY AS k(key,ordinal) ORDER BY ordinal LIMIT 50) ELSE ARRAY[]::text[] END`
 
 func scanStateCard(row interface{ Scan(...any) error }) (domain.StateCard, error) {
 	var c domain.StateCard
-	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &c.Members)
+	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &c.Members, &c.JiraKeys)
 	if len(c.Members) == 0 {
 		c.Members = nil
+	}
+	if len(c.JiraKeys) == 0 {
+		c.JiraKeys = nil
 	}
 	return c, e
 }
