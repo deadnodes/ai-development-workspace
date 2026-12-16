@@ -874,7 +874,8 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		v.FeatureID = ""
 		if old == nil {
 			v.Revision = 1
-		} else {
+		} else if !jiraOnly {
+			// Approvals pin the revision; a matching label must not invalidate them.
 			v.Revision++
 		}
 		if !domain.ValidStatus("feature", v.Status) {
@@ -942,7 +943,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		if old != nil {
 			*old = v
-			supersedeIdeaDecisions(st, old, c.Actor, m.UpdatedAt)
+			if !jiraOnly {
+				supersedeIdeaDecisions(st, old, c.Actor, m.UpdatedAt)
+			}
 			for _, child := range st.Integrations {
 				if !jiraOnly && child.FeatureID == v.ID {
 					if err := validateIntegration(st, child); err != nil {
