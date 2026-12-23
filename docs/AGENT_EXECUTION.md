@@ -191,8 +191,12 @@ Supervisor polls `list_execution_events {cursor, limit, unresolved_only,
 due_only}` and receives stable cursor pagination. Due pages fit within 1 MiB
 and can contain fewer events than the requested limit. A single oversized
 event uses a compact delivery view; the historical event remains unchanged.
-The supervisor delivers each page before requesting the next and retries an
-oversized response at a smaller page size. Group idle events expose a preview
+The supervisor collects due pages before dispatching a coalesced target batch
+and retries an oversized response at a smaller page size. Local semantic delivery
+state suppresses unchanged model wakes across restarts; new task generations
+rearm. At most 20 changes are claimed per owner/target batch, with overflow
+left due. Uncertain terminal delivery is retained for explicit reconciliation,
+not blindly replayed. See [supervisor batching](SUPERVISOR.md#targeted-task-change-batches). Group idle events expose a preview
 of at most 10 members and `member_total`; use `get_execution_group` for full
 member details. Unresolved conditions are
 eligible for delivery at `next_attempt_at` even when a prior attempt was never
