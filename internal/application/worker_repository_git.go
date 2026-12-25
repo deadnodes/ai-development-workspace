@@ -119,6 +119,8 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		cancelBranch()
 		if compareErr != nil {
 			if compareCtx.Err() != nil {
+				// It may be the one that hangs: let the others go first next time.
+				stillFailing[branch] = time.Now()
 				remaining = len(pending) - i
 				break
 			}

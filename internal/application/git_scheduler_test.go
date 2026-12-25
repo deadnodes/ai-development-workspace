@@ -295,7 +295,8 @@ func TestRepositoryGitScanSkipsUnchangedAndResumesAfterTimeout(t *testing.T) {
 		t.Fatalf("status=%s detail=%q observations=%d", got.Status, got.Detail, len(m.state.GitObservations))
 	}
 	provider.block, calls = "", nil
-	if got := scan(context.Background(), "second"); got.Status != "SUCCEEDED" || strings.Join(calls, ",") != "head-2,head-3" || len(m.state.GitObservations) != 4 {
+	// The comparison that used up the time goes last.
+	if got := scan(context.Background(), "second"); got.Status != "SUCCEEDED" || strings.Join(calls, ",") != "head-3,head-2" || len(m.state.GitObservations) != 4 {
 		t.Fatalf("status=%s calls=%v observations=%d", got.Status, calls, len(m.state.GitObservations))
 	}
 	calls = nil
