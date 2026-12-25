@@ -75,6 +75,28 @@ func fixture(t *testing.T, handler http.HandlerFunc) (delivery.Connection, *Prov
 	t.Cleanup(server.Close)
 	return delivery.Connection{APIURL: server.URL, TokenRef: "file:" + filepath.Join(dir, "token")}, NewWithClient(server.Client())
 }
+
+func TestMRObservationMergeIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, state, merge, squash, sha, mergeUser, mergedBy, wantSHA, wantUser string }{
+		{"merge commit", "merged", "merge", "", "head", "", "", "merge", ""},
+		{"squash", "merged", "", "squash", "head", "", "", "squash", ""},
+		{"fast forward", "merged", "", "", "head", "", "", "head", ""},
+		{"open", "opened", "", "squash", "head", "", "", "", ""},
+		{"merge user", "merged", "merge", "", "head", "preferred", "fallback", "merge", "preferred"},
+		{"merged by fallback", "merged", "merge", "", "head", "", "fallback", "merge", "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v mergeRequestAPI
+			v.State, v.MergeSHA, v.SquashSHA, v.SHA = tc.state, tc.merge, tc.squash, tc.sha
+			v.MergeUser.Username, v.MergedBy.Username = tc.mergeUser, tc.mergedBy
+			got := mrObservation(v)
+			if got.MergeSHA != tc.wantSHA || got.MergedBy != tc.wantUser {
+				t.Fatalf("got merge SHA/user %q/%q", got.MergeSHA, got.MergedBy)
+			}
+		})
+	}
+}
+
 func TestDiscoveryBranchesCompareAndPagination(t *testing.T) {
 	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("PRIVATE-TOKEN") != "fixture-secret" {

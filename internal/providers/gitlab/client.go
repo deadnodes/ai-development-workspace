@@ -356,6 +356,7 @@ type mergeRequestAPI struct {
 	TargetBranch    string    `json:"target_branch"`
 	SHA             string    `json:"sha"`
 	MergeSHA        string    `json:"merge_commit_sha"`
+	SquashSHA       string    `json:"squash_commit_sha"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	MergedAt        time.Time `json:"merged_at"`
@@ -365,10 +366,30 @@ type mergeRequestAPI struct {
 	MergedBy struct {
 		Username string `json:"username"`
 	} `json:"merged_by"`
+	MergeUser struct {
+		Username string `json:"username"`
+	} `json:"merge_user"`
 }
 
 func mrObservation(v mergeRequestAPI) delivery.PullRequestObservation {
-	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: v.MergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: v.MergedBy.Username}
+	mergeSHA := v.MergeSHA
+	if strings.EqualFold(v.State, "merged") {
+		mergeSHA = firstNonEmpty(v.MergeSHA, v.SquashSHA, v.SHA)
+	}
+	mergedBy := v.MergeUser.Username
+	if mergedBy == "" {
+		mergedBy = v.MergedBy.Username
+	}
+	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: mergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: mergedBy}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func normalizeMRState(state string) string {
