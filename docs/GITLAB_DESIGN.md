@@ -88,7 +88,7 @@ Integration. It asks for merge requests by update time, saves each page together
 with its position, and continues from there after a restart. There is one row per
 merge request (`merge_request_observations` with an empty `integration_id`),
 updated in place and never pruned. It holds the state, author, branches, SHAs,
-times, up to 250 commits and the IDs from `RCP-Feature: <id>` lines. The
+times, up to 2000 commits (the newest 250 with their text) and the IDs from `RCP-Feature: <id>` lines. The
 description itself is not stored. Commits are read again only when the head
 changes. `repository_history_syncs` holds the position, the last success and the
 last error of each repository.

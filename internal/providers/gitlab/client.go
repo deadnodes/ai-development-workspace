@@ -520,9 +520,10 @@ func (p *Provider) ListUpdatedPullRequests(ctx context.Context, c delivery.Conne
 	return out, len(rows) >= 100, nil
 }
 
-// PullRequestCommits returns at most 250 commits, newest first.
+// PullRequestCommits returns at most 2000 commits, newest first. Only the first
+// 250 keep their text; the SHA of the others tells which merge request brought them.
 func (p *Provider) PullRequestCommits(ctx context.Context, c delivery.Connection, repo string, number int) ([]delivery.CommitInfo, error) {
-	const limit = 250
+	const limit, withText = 2000, 250
 	out := []delivery.CommitInfo{}
 	for page := 1; len(out) < limit; page++ {
 		var rows []gitCommit
@@ -530,7 +531,11 @@ func (p *Provider) PullRequestCommits(ctx context.Context, c delivery.Connection
 			return nil, err
 		}
 		for _, x := range rows {
-			out = append(out, delivery.CommitInfo{SHA: x.ID, Message: x.Message, Author: x.AuthorName, AuthoredAt: x.AuthoredDate, URL: x.URL})
+			commit := delivery.CommitInfo{SHA: x.ID}
+			if len(out) < withText {
+				commit = delivery.CommitInfo{SHA: x.ID, Message: x.Message, Author: x.AuthorName, AuthoredAt: x.AuthoredDate, URL: x.URL}
+			}
+			out = append(out, commit)
 		}
 		if len(rows) < 100 {
 			break

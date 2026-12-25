@@ -347,3 +347,19 @@ func TestListMergeRequestsFiltersAndPages(t *testing.T) {
 		}
 	}
 }
+
+// More merge requests than one pass reads may have been updated within the
+// overlap: reading them again must not use up the pass.
+func TestRepositoryHistoryPassesABusyOverlap(t *testing.T) {
+	s, m, f, source, _ := historyFixture(t)
+	syncHistory(t, s, historyNow)
+	for n := range 1200 {
+		f.items[source] = append(f.items[source], historyMR(n+1, historyNow.Add(time.Duration(n)*time.Second/8)))
+	}
+	for pass := range 4 {
+		syncHistory(t, s, historyNow.Add(time.Duration(pass+3)*time.Minute))
+	}
+	if got := len(historyRows(m)); got != 1200 {
+		t.Fatalf("stuck after %d merge requests", got)
+	}
+}

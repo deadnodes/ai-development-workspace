@@ -114,16 +114,21 @@ func (s *Service) historyTarget(ctx context.Context, repositoryID string) (histo
 func (s *Service) syncMergeRequests(ctx context.Context, provider delivery.PullRequestHistoryObserver, t historyTarget, now time.Time) error {
 	readCtx, cancel := context.WithTimeout(ctx, historyRepositoryTimeout)
 	defer cancel()
-	from := t.sync.Cursor
+	from, seen := t.sync.Cursor, time.Time{}
 	if t.sync.BackfillDone {
+		seen = from
 		from = from.Add(-historyOverlap)
 	}
 	// Pages are addressed by update time, because an update moves a merge request
 	// to the end of the list. A page number is needed only when more than one page
 	// has the same update time; such a run is always read to its end. Known limit:
 	// an update inside such a run while it is being read can hide one neighbour
-	// until that neighbour is updated.
-	for page, read := 1, 0; read < historyPagesPerPass || page > 1; read++ {
+	// until that neighbour is updated. Pages of the overlap are not counted:
+	// otherwise a pass could end before it reaches anything new.
+	for page, read, left := 1, 0, historyPagesPerPass; left > 0 || page > 1; read++ {
+		if from.After(seen) {
+			left--
+		}
 		items, more, err := provider.ListUpdatedPullRequests(readCtx, t.conn.Config, t.locator, from, page)
 		rows := []domain.MergeRequestObservation{}
 		next := t.sync

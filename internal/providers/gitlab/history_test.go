@@ -51,7 +51,7 @@ func TestMergeRequestCommitsAreBounded(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(rows)
 	})
 	commits, err := p.PullRequestCommits(context.Background(), c, "42", 7)
-	if err != nil || len(commits) != 250 || commits[249].SHA != "3-49" {
+	if err != nil || len(commits) != 2000 || commits[249].Message != "m" || commits[250].Message != "" || commits[1999].SHA != "20-99" {
 		t.Fatalf("commits=%d err=%v", len(commits), err)
 	}
 }
