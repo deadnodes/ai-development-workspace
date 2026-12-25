@@ -9,6 +9,8 @@ type ListMergeRequestsRequest struct {
 	Author       string `json:"author,omitempty"`
 	UpdatedFrom  string `json:"updated_from,omitempty"`
 	UpdatedTo    string `json:"updated_to,omitempty"`
+	Link         string `json:"link,omitempty"`
+	FeatureID    string `json:"feature_id,omitempty"`
 	Query        string `json:"q,omitempty"`
 	Limit        int    `json:"limit,omitempty"`
 	Cursor       string `json:"cursor,omitempty"`
@@ -34,6 +36,18 @@ type MergeRequestItem struct {
 	MergedAt     *time.Time `json:"merged_at,omitempty"`
 	CommitCount  int        `json:"commit_count"`
 	FeatureRefs  []string   `json:"feature_refs,omitempty"`
+	HistoryLinkResult
+}
+
+// HistoryLinkResult names the Feature and the rule that found it: manual,
+// feature_line, integration, jira_key, or merge_request for a commit. Without
+// feature_id the record is unlinked; candidates are the Features the rule could
+// not choose between.
+type HistoryLinkResult struct {
+	FeatureID     string   `json:"feature_id,omitempty"`
+	IntegrationID string   `json:"integration_id,omitempty"`
+	LinkRule      string   `json:"link_rule,omitempty"`
+	Candidates    []string `json:"candidates,omitempty"`
 }
 
 type ListCommitsRequest struct {
@@ -43,6 +57,8 @@ type ListCommitsRequest struct {
 	LandedFrom   string `json:"landed_from,omitempty"`
 	LandedTo     string `json:"landed_to,omitempty"`
 	MergeRequest string `json:"merge_request,omitempty"`
+	Link         string `json:"link,omitempty"`
+	FeatureID    string `json:"feature_id,omitempty"`
 	Query        string `json:"q,omitempty"`
 	Limit        int    `json:"limit,omitempty"`
 	Cursor       string `json:"cursor,omitempty"`
@@ -64,6 +80,16 @@ type CommitItem struct {
 	MergeRequestNumber int       `json:"merge_request_number,omitempty"`
 	MergeRequestURL    string    `json:"merge_request_url,omitempty"`
 	FeatureRefs        []string  `json:"feature_refs,omitempty"`
+	HistoryLinkResult
+}
+
+// FeatureHistory holds the newest merge requests and direct commits of a
+// Feature; the totals count all of them.
+type FeatureHistory struct {
+	MergeRequests      []MergeRequestItem `json:"merge_requests"`
+	MergeRequestsTotal int                `json:"merge_requests_total"`
+	Commits            []CommitItem       `json:"commits"`
+	CommitsTotal       int                `json:"commits_total"`
 }
 
 type CommitPage struct {

@@ -1,0 +1,253 @@
+package application
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"releasecontrol/internal/domain"
+)
+
+// historyLinker decides which Feature a merge request or commit belongs to. The
+// decision is made when it is read, so it follows later changes of Jira keys and
+// Integrations by itself; only manual links are stored. Provider text is matched
+// against IDs and keys of this Product and never interpreted.
+type historyLinker struct {
+	features map[string]bool
+	manual   map[string]string
+	existing map[string]map[string]string        // target -> feature ID -> integration ID
+	jira     map[string]map[string]string        // issue key -> feature ID -> integration ID
+	resolved map[string]domain.HistoryLinkResult // by merge request record ID
+}
+
+func mergeRequestTarget(repositoryID string, number int) string {
+	return repositoryID + "\x00!" + strconv.Itoa(number)
+}
+func commitTarget(repositoryID, sha string) string {
+	return repositoryID + "\x00" + strings.ToLower(sha)
+}
+func branchTarget(repositoryID, branch string) string { return repositoryID + "\x00/" + branch }
+
+func newHistoryLinker(st *domain.State, productID string) *historyLinker {
+	l := &historyLinker{features: map[string]bool{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
+	add := func(index map[string]map[string]string, key, featureID, integrationID string) {
+		if index[key] == nil {
+			index[key] = map[string]string{}
+		}
+		if old, ok := index[key][featureID]; ok && old != integrationID {
+			integrationID = "" // several Integrations of one Feature
+		}
+		index[key][featureID] = integrationID
+	}
+	for _, f := range st.Features {
+		if f.ProductID != productID {
+			continue
+		}
+		l.features[f.ID] = true
+		for _, key := range f.JiraKeys {
+			add(l.jira, key, f.ID, "")
+		}
+	}
+	base := map[string]string{}
+	for _, b := range st.RepositoryBindings {
+		base[b.RepositoryID] = configuredBase(b)
+	}
+	feature := map[string]string{}
+	for _, in := range st.Integrations {
+		if in.ProductID != productID || !l.features[in.FeatureID] {
+			continue
+		}
+		feature[in.ID] = in.FeatureID
+		for _, key := range in.JiraKeys {
+			add(l.jira, key, in.FeatureID, in.ID)
+		}
+		for _, pr := range in.PullRequests {
+			if number, err := strconv.Atoi(pr.ID); err == nil {
+				add(l.existing, mergeRequestTarget(pr.RepositoryID, number), in.FeatureID, in.ID)
+			}
+		}
+		for _, b := range in.Branches {
+			if b.Name != base[b.RepositoryID] {
+				add(l.existing, branchTarget(b.RepositoryID, b.Name), in.FeatureID, in.ID)
+			}
+		}
+		for _, c := range in.Commits {
+			add(l.existing, commitTarget(c.RepositoryID, c.SHA), in.FeatureID, in.ID)
+		}
+	}
+	for _, r := range st.IntegrationRevisions {
+		// A revision without commits of its own names the base head, which is not
+		// the work of that Integration.
+		if feature[r.IntegrationID] == "" || r.BaseCommit == r.HeadCommit {
+			continue
+		}
+		for _, sha := range append([]string{r.HeadCommit}, r.Commits...) {
+			add(l.existing, commitTarget(r.RepositoryID, sha), feature[r.IntegrationID], r.IntegrationID)
+		}
+	}
+	for _, link := range st.HistoryLinks {
+		if link.ProductID != productID {
+			continue
+		}
+		target := commitTarget(link.RepositoryID, link.Commit)
+		if link.MergeRequest > 0 {
+			target = mergeRequestTarget(link.RepositoryID, link.MergeRequest)
+		}
+		l.manual[target] = link.FeatureID
+	}
+	return l
+}
+
+// mergeRequest is asked again for every commit of the merge request.
+func (l *historyLinker) mergeRequest(mr *domain.MergeRequestObservation) domain.HistoryLinkResult {
+	if link, ok := l.resolved[mr.ID]; ok {
+		return link
+	}
+	targets := []string{mergeRequestTarget(mr.RepositoryID, mr.IID), branchTarget(mr.RepositoryID, mr.SourceBranch), commitTarget(mr.RepositoryID, mr.HeadSHA), commitTarget(mr.RepositoryID, mr.MergeSHA), commitTarget(mr.RepositoryID, mr.SquashSHA)}
+	texts := []string{mr.Title, mr.SourceBranch}
+	for _, c := range mr.Commits {
+		targets = append(targets, commitTarget(mr.RepositoryID, c.SHA))
+		texts = append(texts, c.Message)
+	}
+	l.resolved[mr.ID] = l.resolve(targets, mr.FeatureRefs, texts)
+	return l.resolved[mr.ID]
+}
+
+// commit gives a commit the link of the merge request that brought it, unless
+// somebody linked the commit itself.
+func (l *historyLinker) commit(repositoryID, sha, message string, refs []string, mr *domain.MergeRequestObservation) domain.HistoryLinkResult {
+	target := commitTarget(repositoryID, sha)
+	if _, manual := l.manual[target]; mr != nil && !manual {
+		link := l.mergeRequest(mr)
+		if link.FeatureID != "" {
+			link.LinkRule = "merge_request"
+		}
+		return link
+	}
+	return l.resolve([]string{target}, refs, []string{message})
+}
+
+// resolve applies the rules in order; targets[0] is the record itself. A rule
+// that finds several Features ends the search: the choice is left to a person.
+func (l *historyLinker) resolve(targets, refs, texts []string) domain.HistoryLinkResult {
+	if featureID, ok := l.manual[targets[0]]; ok {
+		return domain.HistoryLinkResult{FeatureID: featureID, LinkRule: "manual"}
+	}
+	named := map[string]string{}
+	for _, ref := range refs {
+		if l.features[ref] {
+			named[ref] = ""
+		}
+	}
+	existing := map[string]string{}
+	for _, target := range targets {
+		if !strings.HasSuffix(target, "\x00") {
+			mergeCandidates(existing, l.existing[target])
+		}
+	}
+	keys := map[string]string{}
+	for _, text := range texts {
+		for _, key := range l.jiraKeys(text) {
+			mergeCandidates(keys, l.jira[key])
+		}
+	}
+	for _, rule := range []struct {
+		name  string
+		found map[string]string
+	}{{"feature_line", named}, {"integration", existing}, {"jira_key", keys}} {
+		if len(rule.found) == 1 {
+			for featureID, integrationID := range rule.found {
+				return domain.HistoryLinkResult{FeatureID: featureID, IntegrationID: integrationID, LinkRule: rule.name}
+			}
+		}
+		if len(rule.found) > 1 {
+			return domain.HistoryLinkResult{LinkRule: rule.name, Candidates: slices.Sorted(maps.Keys(rule.found))}
+		}
+	}
+	return domain.HistoryLinkResult{}
+}
+
+func mergeCandidates(into, from map[string]string) {
+	for featureID, integrationID := range from {
+		if old, ok := into[featureID]; ok && old != integrationID {
+			integrationID = ""
+		}
+		into[featureID] = integrationID
+	}
+}
+
+var jiraKeyInText = regexp.MustCompile(`[A-Z0-9_]+-[0-9]+[A-Z0-9]*`)
+
+// jiraKeys finds known whole keys: ABC-12 is not in ABC-123 or XABC-12. An
+// underscore may be a part of the key or a separator (feature_ABC-12), so the
+// longest known key wins.
+func (l *historyLinker) jiraKeys(text string) []string {
+	var out []string
+	for _, word := range jiraKeyInText.FindAllString(strings.ToUpper(text), -1) {
+		for {
+			if l.jira[word] != nil {
+				out = append(out, word)
+				break
+			}
+			_, rest, found := strings.Cut(word, "_")
+			if !found {
+				break
+			}
+			word = rest
+		}
+	}
+	return out
+}
+
+// applyHistoryLink stores a manual decision. It always wins over the rules and
+// the synchronization never touches it.
+func applyHistoryLink(st *domain.State, c domain.Command, m domain.Meta) (any, domain.Meta, error) {
+	var in struct {
+		RepositoryID string `json:"repository_id"`
+		MergeRequest int    `json:"merge_request"`
+		Commit       string `json:"commit"`
+		Automatic    bool   `json:"automatic"`
+	}
+	if err := decode(c.Data, &in); err != nil {
+		return nil, m, err
+	}
+	in.Commit = strings.ToLower(in.Commit)
+	if in.MergeRequest < 0 || (in.MergeRequest > 0) == (in.Commit != "") {
+		return nil, m, invalid("give either merge_request or commit")
+	}
+	if c.Action == "link_repository_history" {
+		i := slices.IndexFunc(st.Features, func(f domain.Feature) bool { return f.ID == c.FeatureID })
+		if i < 0 || c.ProductID != "" && c.ProductID != st.Features[i].ProductID {
+			return nil, m, missing("feature", c.FeatureID)
+		}
+		if in.Automatic {
+			return nil, m, invalid("automatic is only for unlink_repository_history")
+		}
+		m.ProductID, m.FeatureID = st.Features[i].ProductID, c.FeatureID
+	} else {
+		m.ProductID, m.FeatureID = c.ProductID, ""
+	}
+	recorded := false
+	if in.MergeRequest > 0 {
+		recorded = slices.ContainsFunc(st.MergeRequestObservations, func(r domain.MergeRequestObservation) bool {
+			return r.ProductID == m.ProductID && r.IntegrationID == "" && r.RepositoryID == in.RepositoryID && r.IID == in.MergeRequest
+		})
+	} else {
+		recorded = slices.ContainsFunc(st.BaseCommits, func(r domain.BaseCommit) bool {
+			return r.ProductID == m.ProductID && r.RepositoryID == in.RepositoryID && r.SHA == in.Commit
+		})
+	}
+	if !recorded {
+		return nil, m, invalid("the merge request or base branch commit is not recorded in this Product")
+	}
+	st.HistoryLinks = slices.DeleteFunc(st.HistoryLinks, func(l domain.HistoryLink) bool {
+		return l.ProductID == m.ProductID && l.RepositoryID == in.RepositoryID && l.MergeRequest == in.MergeRequest && l.Commit == in.Commit
+	})
+	link := domain.HistoryLink{Meta: m, RepositoryID: in.RepositoryID, MergeRequest: in.MergeRequest, Commit: in.Commit}
+	if !in.Automatic {
+		st.HistoryLinks = append(st.HistoryLinks, link)
+	}
+	return link, m, nil
+}

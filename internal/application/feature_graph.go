@@ -23,6 +23,7 @@ type FeatureGraph struct {
 	Artifacts         []domain.DeliveryArtifact    `json:"artifacts"`
 	Deployments       []GraphDeployment            `json:"deployments"`
 	ReportedSnapshots []GraphReportedSnapshot      `json:"reported_snapshots"`
+	RepositoryHistory domain.FeatureHistory        `json:"repository_history"`
 }
 type GraphRepository struct {
 	Runtime      []GraphRuntime     `json:"runtime"`
@@ -134,7 +135,7 @@ func featureGraph(st domain.State, id string) (*FeatureGraph, error) {
 	if f == nil {
 		return nil, missing("feature", id)
 	}
-	g := &FeatureGraph{Environments: []domain.Environment{}, Feature: *f, Repositories: []GraphRepository{}, Integrations: []domain.Integration{}, Revisions: []domain.IntegrationRevision{}, Compositions: []domain.Composition{}, Builds: []domain.DeliveryBuildRun{}, Artifacts: []domain.DeliveryArtifact{}, Deployments: []GraphDeployment{}, ReportedSnapshots: []GraphReportedSnapshot{}}
+	g := &FeatureGraph{RepositoryHistory: featureHistory(&st, f.ProductID, f.ID, 50), Environments: []domain.Environment{}, Feature: *f, Repositories: []GraphRepository{}, Integrations: []domain.Integration{}, Revisions: []domain.IntegrationRevision{}, Compositions: []domain.Composition{}, Builds: []domain.DeliveryBuildRun{}, Artifacts: []domain.DeliveryArtifact{}, Deployments: []GraphDeployment{}, ReportedSnapshots: []GraphReportedSnapshot{}}
 	repos := map[string]*GraphRepository{}
 	allRepos := map[string]domain.Repository{}
 	ins := map[string]bool{}

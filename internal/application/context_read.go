@@ -73,6 +73,11 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 	}
 	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "goal": contextExcerpt(f.Goal, 1200), "jira_keys": f.JiraKeys}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
 	out["open_questions"], out["open_questions_truncated"] = questions, questionsTruncated
+	mergeRequests, commits, err := s.featureHistorySummary(ctx, f.ProductID, featureID)
+	if err != nil {
+		return nil, err
+	}
+	out["merge_requests"], out["direct_commits"] = mergeRequests, commits
 	// UTF-8 can consume four bytes per character. Enforce a hard response budget
 	// after excerpts and report every omitted group explicitly.
 	for {
@@ -105,6 +110,26 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 	}
 	return out, nil
 }
+
+// featureHistorySummary keeps ten newest rows of each kind; list_merge_requests
+// and list_commits with feature_id return the rest.
+func (s *Service) featureHistorySummary(ctx context.Context, productID, featureID string) (mergeRequests, commits map[string]any, err error) {
+	err = s.view(ctx, func(st *domain.State) error {
+		history := featureHistory(st, productID, featureID, 10)
+		mrs, direct := []map[string]any{}, []map[string]any{}
+		for _, r := range history.MergeRequests {
+			mrs = append(mrs, map[string]any{"repository": r.Repository, "number": r.Number, "url": contextExcerpt(r.URL, 512), "title": contextExcerpt(r.Title, 160), "state": r.State, "merged_at": r.MergedAt, "link_rule": r.LinkRule})
+		}
+		for _, r := range history.Commits {
+			direct = append(direct, map[string]any{"repository": r.Repository, "sha": r.SHA, "message": contextExcerpt(r.Message, 160), "landed_at": r.LandedAt, "link_rule": r.LinkRule})
+		}
+		mergeRequests = map[string]any{"total": history.MergeRequestsTotal, "items": mrs}
+		commits = map[string]any{"total": history.CommitsTotal, "items": direct}
+		return nil
+	})
+	return mergeRequests, commits, err
+}
+
 func contextExcerpt(s string, limit int) string {
 	r := []rune(s)
 	if len(r) > limit {

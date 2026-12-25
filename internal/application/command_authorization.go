@@ -35,6 +35,8 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 	// derived gates). Other commands retain the fully isolated callback contract.
 	var scope *domain.StateMutationScope
 	switch s.command.Action {
+	case "link_repository_history", "unlink_repository_history":
+		scope = &domain.StateMutationScope{MutableCollections: []string{"history_links"}, AppendCollections: []string{"events"}}
 	case "watch_jenkins_job":
 		scope = &domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs"}, AppendCollections: []string{"events"}}
 	case "unwatch_jenkins_job":

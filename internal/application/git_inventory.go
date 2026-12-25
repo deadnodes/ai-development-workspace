@@ -10,7 +10,9 @@ import (
 
 // unlinkedGitCommits derives an agent-facing queue from persisted repository
 // observations. It never guesses a Feature: a commit is linked only when an
-// Integration, revision, linked branch, or recorded PR provenance names it.
+// Integration, revision, linked branch, or recorded PR provenance names it, or a
+// rule of historyLinker finds its Feature. Commits of a recorded merge request are
+// left out: list_merge_requests shows them as one item.
 func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 	linked := map[string]bool{}
 	mark := func(repositoryID, sha string) {
@@ -62,6 +64,20 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 		}
 	}
 
+	for i := range st.MergeRequestObservations {
+		mr := &st.MergeRequestObservations[i]
+		if mr.ProductID != productID || mr.IntegrationID != "" {
+			continue
+		}
+		for _, sha := range []string{mr.HeadSHA, mr.MergeSHA, mr.SquashSHA} {
+			mark(mr.RepositoryID, sha)
+		}
+		for _, commit := range mr.Commits {
+			mark(mr.RepositoryID, commit.SHA)
+		}
+	}
+	linker := newHistoryLinker(&st, productID)
+
 	items := map[string]map[string]any{}
 	// Walk the full observation history. Compare results normally contain all
 	// commits between base and branch head, but retaining older observations
@@ -72,6 +88,9 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 		}
 		for _, commit := range observation.Commits {
 			if commit.SHA == "" || linked[observation.RepositoryID+"/"+commit.SHA] {
+				continue
+			}
+			if linker.commit(observation.RepositoryID, commit.SHA, commit.Message, featureRefs([]string{commit.Message}), nil).FeatureID != "" {
 				continue
 			}
 			key := observation.RepositoryID + "/" + commit.SHA

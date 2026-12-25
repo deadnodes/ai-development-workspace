@@ -86,10 +86,11 @@ func TestRepositoryHistoryPersistsAndMovesWithBackup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			scope := domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "repository_history_syncs"}, AppendCollections: []string{"base_commits"}}
+			scope := domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "repository_history_syncs", "history_links"}, AppendCollections: []string{"base_commits"}}
 			if err := store.UpdateScoped(ctx, scope, func(st *domain.State) error {
 				for _, product := range []string{"p", "other"} {
 					st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "mr-" + product, ProductID: product}, IID: 7, State: "open", Commits: []delivery.CommitInfo{{SHA: "c", Message: "m"}}, FeatureRefs: []string{"f"}})
+					st.HistoryLinks = append(st.HistoryLinks, domain.HistoryLink{Meta: domain.Meta{ID: "link-" + product, ProductID: product}, RepositoryID: "r", MergeRequest: 7})
 					st.BaseCommits = append(st.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "commit-" + product, ProductID: product}, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "s", CommittedAt: at}})
 					st.RepositoryHistorySyncs = append(st.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: "sync-" + product, ProductID: product}, Kind: "merge_requests", Cursor: at})
 				}
@@ -111,7 +112,7 @@ func TestRepositoryHistoryPersistsAndMovesWithBackup(t *testing.T) {
 			defer func() { store.Close() }()
 			check := func(name string, st domain.State, want int) {
 				t.Helper()
-				if len(st.MergeRequestObservations) != want || len(st.RepositoryHistorySyncs) != want || len(st.BaseCommits) != want {
+				if len(st.MergeRequestObservations) != want || len(st.RepositoryHistorySyncs) != want || len(st.BaseCommits) != want || len(st.HistoryLinks) != want || st.HistoryLinks[0].MergeRequest != 7 {
 					t.Fatalf("%s: merge requests=%d syncs=%d commits=%d", name, len(st.MergeRequestObservations), len(st.RepositoryHistorySyncs), len(st.BaseCommits))
 				}
 				if commit := st.BaseCommits[0]; commit.SHA != "s" || !commit.CommittedAt.Equal(at) {

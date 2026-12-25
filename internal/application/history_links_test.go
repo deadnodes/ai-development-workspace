@@ -1,0 +1,269 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"releasecontrol/internal/auth"
+	"releasecontrol/internal/delivery"
+	"releasecontrol/internal/domain"
+)
+
+func linkFixture(t *testing.T) (*Service, *memoryStore) {
+	t.Helper()
+	s, m, f := commitFixture(t)
+	f.push(1, historyNow.Add(-time.Hour))
+	m.state.Features = append(m.state.Features,
+		domain.Feature{Meta: domain.Meta{ID: "alpha", ProductID: "p"}, Title: "Alpha", Status: "active", JiraKeys: []string{"ABC-12", "MY_APP-7"}},
+		domain.Feature{Meta: domain.Meta{ID: "beta", ProductID: "p"}, Title: "Beta", Status: "active", JiraKeys: []string{"ABC-123", "SHARED-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "gamma", ProductID: "p"}, Title: "Gamma", Goal: "g", Problem: "p", Status: "active", JiraKeys: []string{"SHARED-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "foreign", ProductID: "other"}, Title: "Foreign", Status: "active", JiraKeys: []string{"OUT-1"}})
+	m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: "beta-work", ProductID: "p", FeatureID: "beta"}, JiraKeys: []string{"WORK-5"},
+		Branches:     []domain.Branch{{RepositoryID: "source", Name: "work"}, {RepositoryID: "source", Name: "main"}},
+		PullRequests: []domain.PullRequest{{RepositoryID: "source", ID: "40"}},
+		Commits:      []domain.Commit{{RepositoryID: "source", SHA: "known-commit"}}})
+	return s, m
+}
+
+// addMR stores a merged request as the synchronization would.
+func addMR(m *memoryStore, number int, change func(*domain.MergeRequestObservation)) {
+	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprintf("mr-%d", number), ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: number,
+		Title: "Change", SourceBranch: "topic", TargetBranch: "main", State: "merged", HeadSHA: fmt.Sprintf("head-%d", number), ProviderUpdatedAt: historyNow, ProviderMergedAt: historyNow}
+	change(&row)
+	m.state.MergeRequestObservations = append(m.state.MergeRequestObservations, row)
+}
+
+func linkOf(t *testing.T, s *Service, number int) string {
+	t.Helper()
+	page, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.Number == number {
+			return strings.Join([]string{item.FeatureID, item.IntegrationID, item.LinkRule, strings.Join(item.Candidates, ",")}, "|")
+		}
+	}
+	t.Fatalf("merge request %d is not listed", number)
+	return ""
+}
+
+func TestMergeRequestLinkRules(t *testing.T) {
+	type row = domain.MergeRequestObservation
+	for name, tc := range map[string]struct {
+		change func(*row)
+		want   string
+	}{
+		"no evidence":                {func(r *row) {}, "|||"},
+		"feature line":               {func(r *row) { r.FeatureRefs = []string{"alpha"} }, "alpha||feature_line|"},
+		"line wins over a key":       {func(r *row) { r.FeatureRefs, r.Title = []string{"alpha"}, "ABC-123 fix" }, "alpha||feature_line|"},
+		"two lines":                  {func(r *row) { r.FeatureRefs, r.Title = []string{"beta", "alpha"}, "ABC-12" }, "||feature_line|alpha,beta"},
+		"feature of another product": {func(r *row) { r.FeatureRefs = []string{"foreign"} }, "|||"},
+		"unknown feature, then key":  {func(r *row) { r.FeatureRefs, r.Title = []string{"nope"}, "ABC-12" }, "alpha||jira_key|"},
+		"branch of an integration":   {func(r *row) { r.SourceBranch = "work" }, "beta|beta-work|integration|"},
+		"base branch is no evidence": {func(r *row) { r.SourceBranch = "main" }, "|||"},
+		"recorded number":            {func(r *row) { r.IID = 40 }, "beta|beta-work|integration|"},
+		"recorded commit":            {func(r *row) { r.Commits = []delivery.CommitInfo{{SHA: "known-commit"}} }, "beta|beta-work|integration|"},
+		"integration before key":     {func(r *row) { r.SourceBranch, r.Title = "work", "ABC-12" }, "beta|beta-work|integration|"},
+		"other repository":           {func(r *row) { r.SourceBranch, r.RepositoryID = "work", "elsewhere" }, "|||"},
+		"whole key":                  {func(r *row) { r.Title = "ABC-123: longer" }, "beta||jira_key|"},
+		"key in the branch":          {func(r *row) { r.SourceBranch = "feature/abc-12-login" }, "alpha||jira_key|"},
+		"key after an underscore":    {func(r *row) { r.SourceBranch = "feature_ABC-12_login" }, "alpha||jira_key|"},
+		"key with an underscore":     {func(r *row) { r.SourceBranch = "fix_my_app-7" }, "alpha||jira_key|"},
+		"key in a commit":            {func(r *row) { r.Commits = []delivery.CommitInfo{{SHA: "x", Message: "[WORK-5] part"}} }, "beta|beta-work|jira_key|"},
+		"parts of other keys":        {func(r *row) { r.Title = "XABC-12 ABC-1234 ABC-12b ABC-012" }, "|||"},
+		"key of two features":        {func(r *row) { r.Title = "SHARED-1" }, "||jira_key|beta,gamma"},
+		"two keys":                   {func(r *row) { r.Title = "ABC-12 ABC-123" }, "||jira_key|alpha,beta"},
+		"key of another product":     {func(r *row) { r.Title = "OUT-1" }, "|||"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, m := linkFixture(t)
+			number := 5
+			addMR(m, number, func(r *row) { tc.change(r); number = r.IID })
+			if got := linkOf(t, s, number); got != tc.want {
+				t.Fatalf("got %s want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLinksFollowJiraKeyChanges(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 5, func(r *domain.MergeRequestObservation) { r.Title = "NEW-1 later" })
+	if got := linkOf(t, s, 5); got != "|||" {
+		t.Fatal(got)
+	}
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "gamma", Data: map[string]any{"jira_keys": []string{"NEW-1"}}})
+	if got := linkOf(t, s, 5); got != "gamma||jira_key|" {
+		t.Fatal(got)
+	}
+}
+
+func TestManualLinkWinsAndStays(t *testing.T) {
+	s, m := linkFixture(t)
+	f := s.provider.(*commitFake)
+	mr := historyMR(5, historyNow.Add(-time.Hour))
+	mr.Title = "ABC-12"
+	at := repositoryLocator(&m.state, *repositoryBinding(&m.state, "source"))
+	f.items[at] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow)
+	if got := linkOf(t, s, 5); got != "alpha||jira_key|" {
+		t.Fatal(got)
+	}
+	mrData := map[string]any{"repository_id": "source", "merge_request": 5}
+	exec(t, s, domain.Command{Action: "link_repository_history", FeatureID: "gamma", Data: mrData})
+	mr.Title, mr.UpdatedAt = "ABC-12 ABC-123", historyNow
+	f.items[at] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow.Add(time.Minute))
+	if got := linkOf(t, s, 5); got != "gamma||manual|" {
+		t.Fatal(got)
+	}
+	exec(t, s, domain.Command{Action: "unlink_repository_history", ProductID: "p", Data: mrData})
+	if got := linkOf(t, s, 5); got != "||manual|" || len(m.state.HistoryLinks) != 1 {
+		t.Fatal(got, m.state.HistoryLinks)
+	}
+	exec(t, s, domain.Command{Action: "unlink_repository_history", ProductID: "p", Data: map[string]any{"repository_id": "source", "merge_request": 5, "automatic": true}})
+	if got := linkOf(t, s, 5); got != "||jira_key|alpha,beta" || len(m.state.HistoryLinks) != 0 {
+		t.Fatal(got, m.state.HistoryLinks)
+	}
+	sha := f.branch[0].SHA
+	exec(t, s, domain.Command{Action: "link_repository_history", FeatureID: "beta", Data: map[string]any{"repository_id": "source", "commit": strings.ToUpper(sha)}})
+	page, err := s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "p", FeatureID: "beta"})
+	if err != nil || len(page.Items) != 1 || page.Items[0].SHA != sha || page.Items[0].LinkRule != "manual" {
+		t.Fatalf("%+v %v", page.Items, err)
+	}
+	for name, command := range map[string]domain.Command{
+		"foreign feature":  {Action: "link_repository_history", FeatureID: "foreign", Data: mrData},
+		"product mismatch": {Action: "link_repository_history", ProductID: "other", FeatureID: "beta", Data: mrData},
+		"foreign product":  {Action: "unlink_repository_history", ProductID: "other", Data: mrData},
+		"unknown request":  {Action: "link_repository_history", FeatureID: "beta", Data: map[string]any{"repository_id": "source", "merge_request": 99}},
+		"unknown commit":   {Action: "link_repository_history", FeatureID: "beta", Data: map[string]any{"repository_id": "source", "commit": "nope"}},
+		"both":             {Action: "link_repository_history", FeatureID: "beta", Data: map[string]any{"repository_id": "source", "merge_request": 5, "commit": sha}},
+		"neither":          {Action: "link_repository_history", FeatureID: "beta", Data: map[string]any{"repository_id": "source"}},
+	} {
+		if _, err := s.Execute(context.Background(), command); err == nil {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+}
+
+func TestFeatureShowsItsHistoryOnce(t *testing.T) {
+	s, m := linkFixture(t)
+	registered := historyRepositoryID(&m.state, "source")
+	for sha, message := range map[string]string{"in-mr": "part ABC-12", "direct": "ABC-12 direct", "stray": "no key"} {
+		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "c-" + sha, ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: registered, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: message, CommittedAt: historyNow}})
+	}
+	addMR(m, 5, func(r *domain.MergeRequestObservation) {
+		r.Title, r.Commits = "ABC-12 login", []delivery.CommitInfo{{SHA: "in-mr", Message: "part ABC-12"}}
+	})
+	addMR(m, 6, func(r *domain.MergeRequestObservation) {
+		r.Title, r.Commits = "Loose", []delivery.CommitInfo{{SHA: "loose", Message: "part"}}
+	})
+	history := featureHistory(&m.state, "p", "alpha", 50)
+	if history.MergeRequestsTotal != 1 || history.CommitsTotal != 1 || history.MergeRequests[0].Number != 5 || history.Commits[0].SHA != "direct" {
+		t.Fatalf("%+v", history)
+	}
+	// Linked by hand to the Feature of its merge request, it is still shown once.
+	m.state.HistoryLinks = []domain.HistoryLink{{Meta: domain.Meta{ID: "l", ProductID: "p", FeatureID: "alpha"}, RepositoryID: "source", Commit: "in-mr"}}
+	if again := featureHistory(&m.state, "p", "alpha", 50); again.CommitsTotal != 1 {
+		t.Fatalf("%+v", again)
+	}
+	m.state.HistoryLinks[0].FeatureID = "beta"
+	if other := featureHistory(&m.state, "p", "beta", 50); other.CommitsTotal != 1 || other.MergeRequestsTotal != 0 {
+		t.Fatalf("%+v", other)
+	}
+	m.state.HistoryLinks = nil
+	list := func(in domain.ListCommitsRequest) string {
+		in.ProductID = "p"
+		page, err := s.ListCommits(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, item := range page.Items {
+			out = append(out, item.SHA+":"+item.LinkRule)
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	if got := list(domain.ListCommitsRequest{FeatureID: "alpha"}); got != "direct:jira_key in-mr:merge_request" {
+		t.Fatal(got)
+	}
+	if got := list(domain.ListCommitsRequest{Link: "unlinked"}); got != "stray:" {
+		t.Fatal(got)
+	}
+	unlinked, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", Link: "unlinked"})
+	if err != nil || len(unlinked.Items) != 1 || unlinked.Items[0].Number != 6 {
+		t.Fatalf("%+v %v", unlinked.Items, err)
+	}
+	m.state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "o", ProductID: "p"}, RepositoryID: "source", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "loose"}, {SHA: "keyed", Message: "ABC-12"}, {SHA: "stray"}}}}
+	if items := unlinkedGitCommits(m.state, "p"); len(items) != 1 || items[0]["commit"] != "stray" {
+		t.Fatalf("%v", items)
+	}
+	for name, read := range map[string]func() (any, error){
+		"resume":  func() (any, error) { return s.Resume(context.Background(), "alpha") },
+		"summary": func() (any, error) { return s.ResumeSummary(context.Background(), "alpha") },
+		"graph":   func() (any, error) { return s.Query(context.Background(), "get_feature_graph", "alpha") },
+	} {
+		value, err := read()
+		raw, _ := json.Marshal(value)
+		if err != nil || !strings.Contains(string(raw), "ABC-12 login") || !strings.Contains(string(raw), "ABC-12 direct") {
+			t.Fatalf("%s: %v %.300s", name, err, raw)
+		}
+	}
+	if _, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", Link: "unlinked", FeatureID: "alpha"}); err == nil {
+		t.Fatal("accepted unlinked together with a Feature")
+	}
+}
+
+func TestSearchContextFindsMergeRequests(t *testing.T) {
+	_, m := linkFixture(t)
+	addMR(m, 5, func(r *domain.MergeRequestObservation) { r.Title = "ABC-12 login" })
+	store := &historySearchStore{memoryStore: m}
+	name := historyRepositoryNames(&m.state, "p")["source"]
+	for query, want := range map[string]int{"abc-12": 1, "Login": 1, name + "!5": 1, name + "!55": 0, "absent": 0} {
+		out, err := New(store).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: query})
+		if err != nil || len(out.MergeRequests) != want {
+			t.Fatalf("%s: %+v %v", query, out.MergeRequests, err)
+		}
+	}
+}
+
+type historySearchStore struct{ *memoryStore }
+
+func (historySearchStore) SearchContext(context.Context, domain.ContextSearchRequest) (domain.ContextSearchResult, error) {
+	return domain.ContextSearchResult{}, nil
+}
+func (historySearchStore) ContextExcerpt(context.Context, domain.ContextExcerptRequest) (domain.ContextExcerpt, error) {
+	return domain.ContextExcerpt{}, nil
+}
+func (historySearchStore) GraphNeighbors(context.Context, domain.GraphNeighborsRequest) (domain.GraphNeighborsResult, error) {
+	return domain.GraphNeighborsResult{}, nil
+}
+
+func TestHistoryLinkPermissions(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 5, func(*domain.MergeRequestObservation) {})
+	as := func(product string, permissions ...string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/x", Kind: "agent", Role: "member", Products: []string{product}, Permissions: permissions})
+	}
+	data := map[string]any{"repository_id": "source", "merge_request": 5}
+	for i, command := range []domain.Command{{Action: "link_repository_history", FeatureID: "alpha", Data: data}, {Action: "unlink_repository_history", ProductID: "p", Data: data}} {
+		for name, ctx := range map[string]context.Context{"reader": as("p", "read"), "other product": as("other", "read", "write")} {
+			if _, err := s.Execute(ctx, command); err == nil {
+				t.Fatalf("%s may %s", name, command.Action)
+			}
+		}
+		if _, err := s.Execute(as("p", "read", "write"), command); err != nil {
+			t.Fatalf("a member may not %s: %v", command.Action, err)
+		}
+		if got := linkOf(t, s, 5); got != []string{"alpha||manual|", "||manual|"}[i] {
+			t.Fatal(got)
+		}
+	}
+}

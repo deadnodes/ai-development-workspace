@@ -147,6 +147,15 @@ type BaseCommit struct {
 	delivery.CommitInfo
 	FeatureRefs []string `json:"feature_refs,omitempty"`
 }
+
+// HistoryLink is a manual decision about one merge request or base commit. An
+// empty FeatureID says that it belongs to no Feature.
+type HistoryLink struct {
+	Meta
+	RepositoryID string `json:"repository_id"`
+	MergeRequest int    `json:"merge_request,omitempty"`
+	Commit       string `json:"commit,omitempty"`
+}
 type ArgoCDSyncEvent struct {
 	Meta
 	EnvironmentID     string    `json:"environment_id"`
