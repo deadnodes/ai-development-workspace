@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"releasecontrol/internal/domain"
+	"sort"
 	"strings"
 	"time"
 )
@@ -194,8 +195,18 @@ func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Dur
 	if active >= 3 {
 		return plan
 	}
+	// Longest waiting repository first: list order would starve the tail once
+	// the head of a long list becomes due again.
+	bindings := append([]domain.RepositoryBinding(nil), st.RepositoryBindings...)
+	lastScan := func(b domain.RepositoryBinding) time.Time {
+		if last := index[b.ProductID+"/"+b.RepositoryID].last; last != nil {
+			return last.CreatedAt
+		}
+		return time.Time{}
+	}
+	sort.SliceStable(bindings, func(i, j int) bool { return lastScan(bindings[i]).Before(lastScan(bindings[j])) })
 	seen := map[string]bool{}
-	for _, binding := range st.RepositoryBindings {
+	for _, binding := range bindings {
 		if !repositoryGitInventoryRole(binding.Role) || binding.ProductID == "" || seen[binding.ProductID+"/"+binding.RepositoryID] {
 			continue
 		}
