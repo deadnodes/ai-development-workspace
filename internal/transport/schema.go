@@ -36,6 +36,8 @@ func CommandSchema() map[string]any {
 	data["files"] = map[string]any{"anyOf": []any{conflictFiles, map[string]any{"type": "object", "additionalProperties": str()}}}
 	data["orchestrator_skill"], data["worker_skill"] = str(), str()
 	data["digest"] = str()
+	data["merge_request"] = map[string]any{"type": "integer", "minimum": 1, "description": "Merge request number in the repository."}
+	data["automatic"] = map[string]any{"type": "boolean", "description": "Drop the manual decision and let the rules link the record again."}
 	data["reservation_operation_id"] = str()
 	data["activation_operation_id"] = str()
 	data["restoration_operation_id"] = str()
@@ -170,6 +172,8 @@ func CommandSchema() map[string]any {
 		{"create_jenkins_connection", "", "name base_url token_ref"},
 		{"watch_jenkins_job", "product_id", "connection_id job_path"},
 		{"unwatch_jenkins_job", "product_id", "job_id"},
+		{"link_repository_history", "feature_id", "repository_id"},
+		{"unlink_repository_history", "product_id", "repository_id"},
 		{"import_repository", "product_id", "connection_id full_name role default_branch"},
 		{"classify_repository", "id", "role"},
 		{"configure_publication", "product_id", "application_id format registry_url package_name"},

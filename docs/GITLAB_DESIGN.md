@@ -110,6 +110,27 @@ removed the last seen commit, the time window is read again; rows of commits tha
 are no longer on the branch stay. GitLab answers with an empty list for a missing
 commit, so its existence is checked first.
 
+### Which Feature it belongs to
+
+The link is worked out on reading, so it follows later changes of Jira keys and
+Integrations. The first rule that finds something decides, and is returned as
+`link_rule`:
+
+1. `manual`: set with `link_repository_history` or `unlink_repository_history`.
+   No Integration is needed. The synchronization never changes it.
+2. `feature_line`: a line `RCP-Feature: <id>` in the description or a commit
+   message, if this Product has such a Feature.
+3. `integration`: the merge request, its source branch or one of its commits is
+   recorded on an Integration. The base branch itself is no evidence.
+4. `jira_key`: a whole key in the title, source branch or a commit message is in
+   `jira_keys` of a Feature or Integration.
+
+If a rule finds several Features, the record stays unlinked and `candidates` names
+them. A base commit takes the link of the merge request that brought it
+(`merge_request`), unless it was linked by hand. `link=unlinked` lists what has no
+Feature. The Feature page, `resume` and `get_feature_graph` show a merge request
+once, without repeating its commits.
+
 Read the history with `list_merge_requests` and `list_commits`, or
 `GET /api/merge-requests` and `GET /api/commits`. The answer includes `sync`:
 check it before calling a list complete.

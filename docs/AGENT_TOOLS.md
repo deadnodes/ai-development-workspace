@@ -498,7 +498,7 @@ Search indexed authored Feature, Integration, Memory, and Repository text within
 - `limit` (integer, optional): 1..20, default 10
 - `include_code` (boolean, optional): Append up to five Product-wide code cards
 
-**Output:** Bounded matching source cards with snippets, recorded status, scores, truncation, has_more, and guidance. With include_code, also returns bounded commit-attributed code cards.
+**Output:** Bounded matching source cards with snippets, recorded status, scores, truncation, has_more, and guidance; up to five merge_requests whose title, source branch or group/project!12 match. With include_code, also returns bounded commit-attributed code cards.
 
 **Errors:**
 
@@ -3170,6 +3170,58 @@ Configure the Product's stalled-execution timeout.
 
 ## git
 
+### `link_repository_history` — execute_action
+
+Link one recorded merge request or base branch commit to a Feature.
+
+**When:** Use for a record that list_merge_requests or list_commits shows as unlinked or linked wrongly. No Integration is needed.
+
+**Inputs:**
+
+- `feature_id` (string, optional): Feature of the same Product
+- `repository_id` (string, optional): repository_id of the record
+- `merge_request` (integer, optional): Merge request number; give this or commit
+- `commit` (string, optional): Full SHA of a base branch commit; give this or merge_request
+
+**Output:** The stored link. It wins over the automatic rules and later synchronization keeps it.
+
+**Errors:**
+
+- `NOT_FOUND`: Feature is missing or belongs to another Product.
+- `VALIDATION`: Give exactly one of merge_request and commit, and only a record of this Product.
+
+**Example:** `{"action":"link_repository_history","feature_id":"FEATURE","data":{"repository_id":"REPOSITORY","merge_request":12}}`
+
+**Related:** `unlink_repository_history`, `list_merge_requests`, `list_commits`
+
+**Authority:** Tracking only; does not change the provider, prove review or authorize a release.
+
+### `unlink_repository_history` — execute_action
+
+State that a recorded merge request or base branch commit belongs to no Feature.
+
+**When:** Use when a rule linked it wrongly. With automatic=true drop the manual decision instead, so the rules apply again.
+
+**Inputs:**
+
+- `product_id` (string, optional): Product scope
+- `repository_id` (string, optional): repository_id of the record
+- `merge_request` (integer, optional): Merge request number; give this or commit
+- `commit` (string, optional): Full SHA of a base branch commit; give this or merge_request
+- `automatic` (boolean, optional): Return the record to the automatic rules
+
+**Output:** The stored decision without a Feature.
+
+**Errors:**
+
+- `VALIDATION`: Give exactly one of merge_request and commit, and only a record of this Product.
+
+**Example:** `{"action":"unlink_repository_history","product_id":"PRODUCT","data":{"repository_id":"REPOSITORY","merge_request":12}}`
+
+**Related:** `link_repository_history`, `list_merge_requests`, `list_commits`
+
+**Authority:** Tracking only; does not change the provider.
+
 ### `get_git_state` — mcp_tool
 
 Read recorded provider observations for an Integration's branch, pull request, and checks.
@@ -3204,7 +3256,7 @@ List discovered commits in attached repositories that are not linked to a Featur
 
 - `product_id` (string, required): Product ID
 
-**Output:** Product scoped unlinked commit observations.
+**Output:** Product scoped unlinked commit observations. Commits of a recorded merge request are not repeated here: use list_merge_requests with link=unlinked.
 
 **Errors:**
 
@@ -3449,7 +3501,7 @@ Queue create-only provider pinning of an existing Integration revision under a m
 
 List the commits that reached the base branches of the Product's repositories.
 
-**When:** Use to see what landed in a period; merge_request=without shows direct commits. landed_at is the merge time of the merge request, or the commit date without one. Check sync first.
+**When:** Use to see what landed in a period; merge_request=without shows direct commits. landed_at is the merge time of the merge request, or the commit date without one. link=unlinked shows work without a Feature. Check sync first.
 
 **Inputs:**
 
@@ -3460,10 +3512,12 @@ List the commits that reached the base branches of the Product's repositories.
 - `landed_to` (string, optional): Landed before this date or RFC 3339 time
 - `merge_request` (string, optional): with or without: only commits that came with, or without, a merge request
 - `q` (string, optional): Text in the message, or the start of a SHA
+- `link` (string, optional): linked or unlinked to a Feature
+- `feature_id` (string, optional): Only records of this Feature
 - `limit` (integer, optional): 1..100; default 25
 - `cursor` (string, optional): Continuation cursor for the same filters
 
-**Output:** Commits, latest landed first, each with repository, SHA, message, author, times and its merge request if it has one; next_cursor; and sync: how far every repository has been read and its last error.
+**Output:** Commits, latest landed first, each with repository, SHA, message, author, times and its merge request if it has one; feature_id with link_rule, or candidates when several Features match; next_cursor; and sync: how far every repository has been read and its last error.
 
 **Errors:**
 
@@ -3482,7 +3536,7 @@ List the commits that reached the base branches of the Product's repositories.
 
 List the merge requests of the Product's repositories, including those no Integration mentions.
 
-**When:** Use to see what was opened, merged or closed in a period. Check sync first: a repository that is still being read or has an error is incomplete.
+**When:** Use to see what was opened, merged or closed in a period. link=unlinked shows work without a Feature. Check sync first: a repository that is still being read or has an error is incomplete.
 
 **Inputs:**
 
@@ -3493,10 +3547,12 @@ List the merge requests of the Product's repositories, including those no Integr
 - `updated_from` (string, optional): Updated at or after this date or RFC 3339 time
 - `updated_to` (string, optional): Updated before this date or RFC 3339 time
 - `q` (string, optional): Text in title or source branch, or group/project!12
+- `link` (string, optional): linked or unlinked to a Feature
+- `feature_id` (string, optional): Only records of this Feature
 - `limit` (integer, optional): 1..100; default 25
 - `cursor` (string, optional): Continuation cursor for the same filters
 
-**Output:** Merge requests ordered by last update, each with repository, state, author, branches, SHAs, times, commit count and feature_refs; next_cursor; and sync: how far every repository has been read and its last error.
+**Output:** Merge requests ordered by last update, each with repository, state, author, branches, SHAs, times, commit count and feature_refs; feature_id with link_rule, or candidates when several Features match; next_cursor; and sync: how far every repository has been read and its last error.
 
 **Errors:**
 
@@ -3526,10 +3582,12 @@ List the commits that reached the base branches with the state of their synchron
 - `landed_to` (string, optional): Landed before this date or RFC 3339 time
 - `merge_request` (string, optional): with or without: only commits that came with, or without, a merge request
 - `q` (string, optional): Text in the message, or the start of a SHA
+- `link` (string, optional): linked or unlinked to a Feature
+- `feature_id` (string, optional): Only records of this Feature
 - `limit` (integer, optional): 1..100; default 25
 - `cursor` (string, optional): Continuation cursor for the same filters
 
-**Output:** Commits, latest landed first, each with repository, SHA, message, author, times and its merge request if it has one; next_cursor; and sync: how far every repository has been read and its last error.
+**Output:** Commits, latest landed first, each with repository, SHA, message, author, times and its merge request if it has one; feature_id with link_rule, or candidates when several Features match; next_cursor; and sync: how far every repository has been read and its last error.
 
 **Errors:**
 
@@ -3559,10 +3617,12 @@ List the merge requests of the Product's repositories with the state of their sy
 - `updated_from` (string, optional): Updated at or after this date or RFC 3339 time
 - `updated_to` (string, optional): Updated before this date or RFC 3339 time
 - `q` (string, optional): Text in title or source branch, or group/project!12
+- `link` (string, optional): linked or unlinked to a Feature
+- `feature_id` (string, optional): Only records of this Feature
 - `limit` (integer, optional): 1..100; default 25
 - `cursor` (string, optional): Continuation cursor for the same filters
 
-**Output:** Merge requests ordered by last update, each with repository, state, author, branches, SHAs, times, commit count and feature_refs; next_cursor; and sync: how far every repository has been read and its last error.
+**Output:** Merge requests ordered by last update, each with repository, state, author, branches, SHAs, times, commit count and feature_refs; feature_id with link_rule, or candidates when several Features match; next_cursor; and sync: how far every repository has been read and its last error.
 
 **Errors:**
 
@@ -6244,7 +6304,7 @@ Read the bounded summary and recent memory excerpts for a Feature.
 
 - `feature_id` (string, required): Feature to resume
 
-**Output:** Feature summary and recent memory excerpts, limited to 32 KiB.
+**Output:** Feature summary, recent memory excerpts, the ten newest merge_requests and direct_commits with totals, limited to 32 KiB.
 
 **Errors:**
 

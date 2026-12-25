@@ -18,6 +18,11 @@ type retrievalOnlyStore struct {
 func (*retrievalOnlyStore) Read(context.Context) (domain.State, error) {
 	panic("retrieval must not call full Read")
 }
+func (*retrievalOnlyStore) View(_ context.Context, fn func(*domain.State) error) error {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "p"}, {Meta: domain.Meta{ID: "q"}, Name: "q"}}
+	return fn(&st)
+}
 func (*retrievalOnlyStore) Update(context.Context, func(*domain.State) error) error {
 	panic("read-only retrieval must not write")
 }

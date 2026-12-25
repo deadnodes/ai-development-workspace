@@ -20,6 +20,11 @@ func (s *summaryContextStore) Read(context.Context) (domain.State, error) {
 	s.fullReads++
 	return s.st, nil
 }
+
+// View is the cached snapshot, not a full read.
+func (s *summaryContextStore) View(_ context.Context, fn func(*domain.State) error) error {
+	return fn(&s.st)
+}
 func (s *summaryContextStore) Update(context.Context, func(*domain.State) error) error { return nil }
 func (s *summaryContextStore) ReadContext(context.Context, string, string) (domain.State, error) {
 	return s.st, nil

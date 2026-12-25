@@ -206,6 +206,7 @@ func (s *Service) resumeFromState(ctx context.Context, st domain.State, featureI
 		return nil, e
 	}
 	response["project_context"] = projectContext
+	response["repository_history"] = featureHistory(&st, f.ProductID, featureID, 50)
 	addExternalContext(response, st, featureID)
 	response["open_questions"] = questions
 	addDeliveryContext(response, st, featureID, "")

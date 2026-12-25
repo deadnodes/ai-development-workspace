@@ -28,6 +28,9 @@ type ContextSearchResult struct {
 	CodeItems     []CodeCard    `json:"code_items,omitempty"`
 	CodeTruncated bool          `json:"code_truncated,omitempty"`
 	CodeWarning   string        `json:"code_warning,omitempty"`
+	// MergeRequests match by title, source branch or group/project!12.
+	MergeRequests          []MergeRequestItem `json:"merge_requests,omitempty"`
+	MergeRequestsTruncated bool               `json:"merge_requests_truncated,omitempty"`
 }
 type ContextExcerptRequest struct {
 	ProductID string `json:"product_id"`

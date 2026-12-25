@@ -77,6 +77,18 @@ func (s *Service) SearchContext(ctx context.Context, q domain.ContextSearchReque
 	if e = retrievalBudget(out); e != nil {
 		return domain.ContextSearchResult{}, e
 	}
+	history, e := s.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: q.ProductID, FeatureID: q.FeatureID, Query: q.Query, Limit: 5})
+	if e != nil {
+		return domain.ContextSearchResult{}, e
+	}
+	out.MergeRequestsTruncated = history.NextCursor != ""
+	for _, item := range history.Items {
+		out.MergeRequests = append(out.MergeRequests, item)
+		if retrievalBudget(out) != nil {
+			out.MergeRequests, out.MergeRequestsTruncated = out.MergeRequests[:len(out.MergeRequests)-1], true
+			break
+		}
+	}
 	if q.IncludeCode {
 		code, err := s.SearchCode(ctx, domain.CodeSearchRequest{ProductID: q.ProductID, Query: q.Query, Limit: 5})
 		if err != nil {

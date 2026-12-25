@@ -24,7 +24,7 @@ type mergeRequestCursor struct {
 func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequestsRequest) (domain.MergeRequestPage, error) {
 	out := domain.MergeRequestPage{Items: []domain.MergeRequestItem{}, Sync: []domain.RepositorySyncState{}}
 	in.Query = strings.TrimSpace(in.Query)
-	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 256 || len(in.Cursor) > 4096 || !slices.Contains([]string{"", "open", "merged", "closed"}, in.State) {
+	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 256 || len(in.Cursor) > 4096 || !slices.Contains([]string{"", "open", "merged", "closed"}, in.State) || !validLinkFilter(in.Link, in.FeatureID) {
 		return out, invalid("invalid merge request list scope or bounds")
 	}
 	if err := authorize(ctx, "read", in.ProductID); err != nil {
@@ -52,8 +52,10 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 		}
 		names := historyRepositoryNames(st, in.ProductID)
 		out.Sync = historySyncStates(st, in.ProductID, in.RepositoryID, mergeRequestHistory, names)
+		linker := newHistoryLinker(st, in.ProductID)
 		q := strings.ToLower(in.Query)
-		for _, r := range st.MergeRequestObservations {
+		for i := range st.MergeRequestObservations {
+			r := &st.MergeRequestObservations[i]
 			if r.ProductID != in.ProductID || r.IntegrationID != "" ||
 				in.RepositoryID != "" && r.RepositoryID != in.RepositoryID ||
 				in.State != "" && r.State != in.State ||
@@ -69,7 +71,11 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 			if in.Cursor != "" && !mergeRequestBefore(r.ProviderUpdatedAt, r.ID, after.UpdatedAt, after.ID) {
 				continue
 			}
-			out.Items = append(out.Items, domain.MergeRequestItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: name, Number: r.IID, URL: r.URL, Title: r.Title, State: r.State, Draft: r.Draft, Author: r.Author, MergedBy: r.MergedBy, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch, HeadSHA: r.HeadSHA, MergeSHA: r.MergeSHA, CreatedAt: r.ProviderCreatedAt, UpdatedAt: r.ProviderUpdatedAt, MergedAt: optionalTime(r.ProviderMergedAt), CommitCount: len(r.Commits), FeatureRefs: slices.Clone(r.FeatureRefs)})
+			link := linker.mergeRequest(r)
+			if !linkMatches(link, in.Link, in.FeatureID) {
+				continue
+			}
+			out.Items = append(out.Items, mergeRequestItem(r, name, link))
 		}
 		return nil
 	})
@@ -89,6 +95,29 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 	return out, nil
 }
 
+func mergeRequestItem(r *domain.MergeRequestObservation, name string, link domain.HistoryLinkResult) domain.MergeRequestItem {
+	return domain.MergeRequestItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: name, Number: r.IID, URL: r.URL, Title: r.Title, State: r.State, Draft: r.Draft, Author: r.Author, MergedBy: r.MergedBy, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch, HeadSHA: r.HeadSHA, MergeSHA: r.MergeSHA, CreatedAt: r.ProviderCreatedAt, UpdatedAt: r.ProviderUpdatedAt, MergedAt: optionalTime(r.ProviderMergedAt), CommitCount: len(r.Commits), FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
+}
+
+func commitItem(r *domain.BaseCommit, name string, mr *domain.MergeRequestObservation, link domain.HistoryLinkResult) domain.CommitItem {
+	item := domain.CommitItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: name, Branch: r.Branch, SHA: r.SHA, Message: r.Message, Author: r.Author, URL: r.URL, CommittedAt: r.CommittedAt, LandedAt: r.CommittedAt, FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
+	if mr != nil {
+		item.MergeRequestNumber, item.MergeRequestURL = mr.IID, mr.URL
+		if !mr.ProviderMergedAt.IsZero() {
+			item.LandedAt = mr.ProviderMergedAt
+		}
+	}
+	return item
+}
+
+func validLinkFilter(link, featureID string) bool {
+	return link == "" || link == "linked" || link == "unlinked" && featureID == ""
+}
+
+func linkMatches(link domain.HistoryLinkResult, filter, featureID string) bool {
+	return (featureID == "" || link.FeatureID == featureID) && (filter == "" || (filter == "linked") == (link.FeatureID != ""))
+}
+
 type commitCursor struct {
 	Filters  domain.ListCommitsRequest
 	LandedAt time.Time
@@ -100,7 +129,7 @@ type commitCursor struct {
 func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest) (domain.CommitPage, error) {
 	out := domain.CommitPage{Items: []domain.CommitItem{}, Sync: []domain.RepositorySyncState{}}
 	in.Query = strings.TrimSpace(in.Query)
-	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 256 || len(in.Cursor) > 4096 || !slices.Contains([]string{"", "with", "without"}, in.MergeRequest) {
+	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 256 || len(in.Cursor) > 4096 || !slices.Contains([]string{"", "with", "without"}, in.MergeRequest) || !validLinkFilter(in.Link, in.FeatureID) {
 		return out, invalid("invalid commit list scope or bounds")
 	}
 	if err := authorize(ctx, "read", in.ProductID); err != nil {
@@ -129,23 +158,23 @@ func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest)
 		names := historyRepositoryNames(st, in.ProductID)
 		out.Sync = historySyncStates(st, in.ProductID, in.RepositoryID, baseCommitHistory, names)
 		mergeRequests := mergeRequestsByCommit(st, in.ProductID)
+		linker := newHistoryLinker(st, in.ProductID)
 		q := strings.ToLower(in.Query)
-		for _, r := range st.BaseCommits {
+		for i := range st.BaseCommits {
+			r := &st.BaseCommits[i]
 			if r.ProductID != in.ProductID || in.RepositoryID != "" && r.RepositoryID != in.RepositoryID || in.Author != "" && !strings.EqualFold(r.Author, in.Author) {
 				continue
 			}
-			item := domain.CommitItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: names[r.RepositoryID], Branch: r.Branch, SHA: r.SHA, Message: r.Message, Author: r.Author, URL: r.URL, CommittedAt: r.CommittedAt, LandedAt: r.CommittedAt, FeatureRefs: slices.Clone(r.FeatureRefs)}
 			mr := mergeRequests[baseCommitKey(r.RegisteredRepositoryID, r.Branch, r.SHA)]
-			if mr != nil {
-				item.MergeRequestNumber, item.MergeRequestURL = mr.IID, mr.URL
-				if !mr.ProviderMergedAt.IsZero() {
-					item.LandedAt = mr.ProviderMergedAt
-				}
-			}
+			item := commitItem(r, names[r.RepositoryID], mr, domain.HistoryLinkResult{})
 			if in.MergeRequest == "with" && mr == nil || in.MergeRequest == "without" && mr != nil ||
 				!from.IsZero() && item.LandedAt.Before(from) || !to.IsZero() && !item.LandedAt.Before(to) ||
 				q != "" && !strings.Contains(strings.ToLower(r.Message), q) && !strings.HasPrefix(r.SHA, q) ||
 				in.Cursor != "" && !mergeRequestBefore(item.LandedAt, item.ID, after.LandedAt, after.ID) {
+				continue
+			}
+			item.HistoryLinkResult = linker.commit(r.RepositoryID, r.SHA, r.Message, r.FeatureRefs, mr)
+			if !linkMatches(item.HistoryLinkResult, in.Link, in.FeatureID) {
 				continue
 			}
 			out.Items = append(out.Items, item)

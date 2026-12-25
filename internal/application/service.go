@@ -777,6 +777,12 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
+	case "link_repository_history", "unlink_repository_history":
+		var err error
+		out, m, err = applyHistoryLink(st, c, m)
+		if err != nil {
+			return nil, err
+		}
 	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
