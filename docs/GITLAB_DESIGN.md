@@ -81,7 +81,7 @@ Scope of this document: design only; no live GitLab host was used.
 6. Simplicity: do not add a separate identity entity if the existing registry record ID can serve as the stable repository ID; add a current location plus append-only location history to it. Dedup MR snapshots by (repository ID, provider instance, MR IID, content hash): same hash is a no-op, a new hash appends. No inconsistency flags or extra counters.
 7. Delivery: PR 1 = steps 1–3 (connection, identity/location, branches/commits/compare). PR 2 = step 4 (MR snapshots and pipeline statuses) and step 5 docs.
 
-## Merge request history of a repository
+## History of a repository
 
 RCP records every merge request of every attached project, with or without an
 Integration. It asks for merge requests by update time, saves each page together
@@ -103,8 +103,16 @@ repository; a long history is read over several passes. After HTTP 429 the
 connection rests for the time in `Retry-After`. Approvals are not part of the
 list API, so history rows have approval state `unknown`.
 
-Read it with `list_merge_requests` or `GET /api/merge-requests`. The answer
-includes `sync`: check it before calling the list complete.
+Commits of the base branch are in `base_commits`, one row per repository and SHA,
+never pruned. After the first read they are found by SHA (`last seen..current`),
+not by date, so an old commit merged today is recorded. After a force push that
+removed the last seen commit, the time window is read again; rows of commits that
+are no longer on the branch stay. GitLab answers with an empty list for a missing
+commit, so its existence is checked first.
+
+Read the history with `list_merge_requests` and `list_commits`, or
+`GET /api/merge-requests` and `GET /api/commits`. The answer includes `sync`:
+check it before calling a list complete.
 
 ## Operator setup
 

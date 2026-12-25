@@ -115,6 +115,9 @@ var privateProductReadMatrix = map[string]privateRead{
 	"GetDeployment": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.GetDeployment(ctx, domain.DeploymentLookup{ProductID: product, DeploymentID: product + "-deployment"})
 	},
+	"ListCommits": func(ctx context.Context, service *Service, product string) (any, error) {
+		return service.ListCommits(ctx, domain.ListCommitsRequest{ProductID: product})
+	},
 	"ListMergeRequests": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: product})
 	},
@@ -342,6 +345,7 @@ func seedPrivateReadMatrix(t *testing.T, store privateFixtureStore, workspace st
 			state.WorkerAttempts = append(state.WorkerAttempts, domain.WorkerAttempt{Meta: featureMeta("-attempt"), JobID: product + "-job", Fence: 1, Status: "SUCCEEDED"})
 			state.GitObservations = append(state.GitObservations, domain.GitObservation{Meta: meta("-git"), RepositoryID: product + "-repository", Branch: "main", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: strings.Repeat("c", 40), Message: product + " unlinked"}}})
 			state.MergeRequestObservations = append(state.MergeRequestObservations, domain.MergeRequestObservation{Meta: meta("-merge-request"), RepositoryID: product + "-repository", IID: 1, Title: product + " merge request", State: "open"})
+			state.BaseCommits = append(state.BaseCommits, domain.BaseCommit{Meta: meta("-base-commit"), RepositoryID: product + "-repository", Branch: "main", CommitInfo: delivery.CommitInfo{SHA: strings.Repeat("d", 40), Message: product + " base commit"}})
 			state.RepositoryHistorySyncs = append(state.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: meta("-history"), RepositoryID: product + "-repository", Kind: "merge_requests"})
 			state.ProjectKnowledge = append(state.ProjectKnowledge, domain.ProjectKnowledge{Meta: meta("-knowledge"), Overview: product + " overview", Nodes: []domain.KnowledgeNode{{Meta: meta("-node"), Kind: "contract", Title: product + " fixturekeyword", Content: product + " knowledge", Status: "active"}}})
 		}

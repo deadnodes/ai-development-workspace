@@ -31,6 +31,7 @@ var ErrUnsupported = errors.New("unsupported GitLab operation")
 var _ delivery.Provider = (*Provider)(nil)
 var _ delivery.ScopedGitObserver = (*Provider)(nil)
 var _ delivery.PullRequestObserver = (*Provider)(nil)
+var _ delivery.CommitHistoryObserver = (*Provider)(nil)
 var _ delivery.PullRequestHistoryObserver = (*Provider)(nil)
 var _ delivery.CommitStatusObserver = (*Provider)(nil)
 
@@ -285,11 +286,12 @@ func (p *Provider) ObserveBranch(ctx context.Context, c delivery.Connection, rep
 }
 
 type gitCommit struct {
-	ID           string    `json:"id"`
-	Message      string    `json:"message"`
-	AuthoredDate time.Time `json:"authored_date"`
-	URL          string    `json:"web_url"`
-	AuthorName   string    `json:"author_name"`
+	ID            string    `json:"id"`
+	Message       string    `json:"message"`
+	AuthoredDate  time.Time `json:"authored_date"`
+	CommittedDate time.Time `json:"committed_date"`
+	URL           string    `json:"web_url"`
+	AuthorName    string    `json:"author_name"`
 }
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -396,7 +398,7 @@ func mrObservation(v mergeRequestAPI) delivery.PullRequestObservation {
 	if mergedBy == "" {
 		mergedBy = v.MergedBy.Username
 	}
-	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: mergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: mergedBy, Description: v.Description}
+	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: mergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: mergedBy, SquashSHA: v.SquashSHA, Description: v.Description}
 }
 
 func firstNonEmpty(values ...string) string {
@@ -542,6 +544,35 @@ func (p *Provider) PullRequestCommits(ctx context.Context, c delivery.Connection
 		}
 	}
 	return out[:min(len(out), limit)], nil
+}
+
+func (p *Provider) CommitExists(ctx context.Context, c delivery.Connection, repo, sha string) (bool, error) {
+	err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/repository/commits/"+url.PathEscape(sha)+"?stats=false", nil)
+	if errors.Is(err, delivery.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (p *Provider) ListCommits(ctx context.Context, c delivery.Connection, repo, from, to string, since time.Time, page int) ([]delivery.CommitInfo, bool, error) {
+	query := url.Values{"ref_name": {to}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+	if from != "" {
+		query.Set("ref_name", from+".."+to)
+	} else if !since.IsZero() {
+		query.Set("since", since.UTC().Format(time.RFC3339))
+	}
+	var rows []gitCommit
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/repository/commits?"+query.Encode(), &rows); err != nil {
+		return nil, false, err
+	}
+	out := make([]delivery.CommitInfo, 0, len(rows))
+	for _, x := range rows {
+		if !fullSHA.MatchString(x.ID) {
+			return nil, false, errors.New("invalid GitLab response")
+		}
+		out = append(out, delivery.CommitInfo{SHA: x.ID, Message: x.Message, Author: x.AuthorName, AuthoredAt: x.AuthoredDate, CommittedAt: x.CommittedDate, URL: x.URL})
+	}
+	return out, len(rows) >= 100, nil
 }
 
 func normalizeStatus(v string) string {

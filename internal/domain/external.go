@@ -110,6 +110,7 @@ type MergeRequestObservation struct {
 	LastSeenAt             time.Time `json:"last_seen_at"`
 	// Set only on repository history rows, which have no IntegrationID. There is
 	// one such row per merge request; it is updated in place and never pruned.
+	SquashSHA   string                `json:"squash_sha,omitempty"`
 	Commits     []delivery.CommitInfo `json:"commits,omitempty"`
 	FeatureRefs []string              `json:"feature_refs,omitempty"`
 }
@@ -123,10 +124,28 @@ type RepositoryHistorySync struct {
 	Since                  time.Time `json:"since"`
 	Cursor                 time.Time `json:"cursor"`
 	BackfillDone           bool      `json:"backfill_done"`
-	LastSuccessAt          time.Time `json:"last_success_at"`
-	LastError              string    `json:"last_error,omitempty"`
+	// Base commits are read by SHA: everything reachable from HeadSHA is recorded,
+	// TargetSHA of Branch is being read now, from page Page.
+	Branch        string    `json:"branch,omitempty"`
+	HeadSHA       string    `json:"head_sha,omitempty"`
+	TargetSHA     string    `json:"target_sha,omitempty"`
+	Page          int       `json:"page,omitempty"`
+	LastSuccessAt time.Time `json:"last_success_at"`
+	LastError     string    `json:"last_error,omitempty"`
 	// LastErrorAt is when the current error was first seen.
 	LastErrorAt time.Time `json:"last_error_at"`
+}
+
+// BaseCommit is a commit that reached the base branch, with or without a merge
+// request. There is one row per registered repository and SHA; it never changes
+// and is never pruned.
+type BaseCommit struct {
+	Meta
+	RepositoryID           string `json:"repository_id"`
+	RegisteredRepositoryID string `json:"registered_repository_id"`
+	Branch                 string `json:"branch"`
+	delivery.CommitInfo
+	FeatureRefs []string `json:"feature_refs,omitempty"`
 }
 type ArgoCDSyncEvent struct {
 	Meta
