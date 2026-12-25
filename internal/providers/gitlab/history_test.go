@@ -75,3 +75,38 @@ func TestRateLimitCarriesRetryAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestBaseCommitRequests(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/repository/commits/"+sha):
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(r.URL.Path, "/repository/commits/gone"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/repository/commits/broken"):
+			w.WriteHeader(http.StatusBadGateway)
+		case q.Get("ref_name") == "old..new" && q.Get("since") == "", q.Get("ref_name") == "new" && q.Get("since") == "2026-01-02T03:04:05Z":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": sha, "message": "m", "author_name": "dev", "committed_date": "2026-01-03T00:00:00Z"}})
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, from := range []string{"", "old"} {
+		commits, more, err := p.ListCommits(context.Background(), c, "42", from, "new", since, 1)
+		if err != nil || more || len(commits) != 1 || commits[0].SHA != sha || commits[0].CommittedAt.IsZero() {
+			t.Fatalf("%+v %v %v", commits, more, err)
+		}
+	}
+	if ok, err := p.CommitExists(context.Background(), c, "42", sha); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := p.CommitExists(context.Background(), c, "42", "gone"); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := p.CommitExists(context.Background(), c, "42", "broken"); err == nil {
+		t.Fatal("a provider error was taken for a missing commit")
+	}
+}

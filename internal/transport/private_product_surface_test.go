@@ -32,7 +32,7 @@ var privateMCPReads = map[string]string{
 	"get_product_configuration": "get_product_configuration", "get_artifact_retention": "get_artifact_retention", "get_local_git_state": "LocalGitState",
 	"get_worker_job": "get_worker_job", "get_worker_history": "WorkerHistoryJobs WorkerHistoryAttempts WorkerHistoryLinks",
 	"get_runtime_report": "GetRuntimeReport", "list_build_profiles": "ListBuildProfiles", "list_builds": "ListBuilds", "get_build": "GetBuild",
-	"list_deployments": "ListDeployments", "get_deployment": "GetDeployment", "list_pipelines": "ListPipelines", "list_merge_requests": "ListMergeRequests", "list_signatures": "ListSignatures",
+	"list_deployments": "ListDeployments", "get_deployment": "GetDeployment", "list_pipelines": "ListPipelines", "list_merge_requests": "ListMergeRequests", "list_commits": "ListCommits", "list_signatures": "ListSignatures",
 	"list_prod_promotions": "ListProdPromotions", "get_prod_promotion": "GetProdPromotion", "sync_pull_request_review": "SyncReviewPreview ReadReferences",
 }
 
@@ -52,7 +52,7 @@ var privateHTTPReads = map[string]string{
 	"GET /api/products/{id}/configuration": "get_product_configuration", "GET /api/products/{id}/retention": "get_artifact_retention", "GET /api/products/{id}/local-checkouts/{checkout}/git": "LocalGitState",
 	"GET /api/repositories/{id}/branches": "list_branches", "GET /api/worker-jobs/{id}": "get_worker_job", "GET /api/worker-history": "WorkerHistoryJobs WorkerHistoryAttempts WorkerHistoryLinks",
 	"GET /api/runtime-reports": "GetRuntimeReport", "GET /api/build-profiles": "ListBuildProfiles", "GET /api/builds": "ListBuilds", "GET /api/builds/{id}": "GetBuild",
-	"GET /api/deployments": "ListDeployments", "GET /api/deployments/{id}": "GetDeployment", "GET /api/pipelines": "ListPipelines", "GET /api/merge-requests": "ListMergeRequests", "GET /api/signatures": "ListSignatures",
+	"GET /api/deployments": "ListDeployments", "GET /api/deployments/{id}": "GetDeployment", "GET /api/pipelines": "ListPipelines", "GET /api/merge-requests": "ListMergeRequests", "GET /api/commits": "ListCommits", "GET /api/signatures": "ListSignatures",
 	"GET /api/prod-promotions": "ListProdPromotions", "GET /api/prod-promotions/{id}": "GetProdPromotion", "GET /api/public/prod-signatures/{digest}": "PublicProdSignatures",
 }
 

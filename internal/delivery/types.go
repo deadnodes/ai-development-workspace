@@ -37,7 +37,9 @@ type CommitInfo struct {
 	Message    string    `json:"message"`
 	Author     string    `json:"author"`
 	AuthoredAt time.Time `json:"authored_at"`
-	URL        string    `json:"url"`
+	// CommittedAt is set only by CommitHistoryObserver.
+	CommittedAt time.Time `json:"committed_at,omitzero"`
+	URL         string    `json:"url"`
 }
 type CompareResult struct {
 	Commits []CommitInfo `json:"commits"`

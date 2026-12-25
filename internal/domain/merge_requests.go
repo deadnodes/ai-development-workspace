@@ -36,6 +36,42 @@ type MergeRequestItem struct {
 	FeatureRefs  []string   `json:"feature_refs,omitempty"`
 }
 
+type ListCommitsRequest struct {
+	ProductID    string `json:"product_id"`
+	RepositoryID string `json:"repository_id,omitempty"`
+	Author       string `json:"author,omitempty"`
+	LandedFrom   string `json:"landed_from,omitempty"`
+	LandedTo     string `json:"landed_to,omitempty"`
+	MergeRequest string `json:"merge_request,omitempty"`
+	Query        string `json:"q,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
+	Cursor       string `json:"cursor,omitempty"`
+}
+
+// CommitItem is a commit of the base branch. LandedAt is when its merge request
+// was merged; for a commit without one it is the commit date.
+type CommitItem struct {
+	ID                 string    `json:"id"`
+	RepositoryID       string    `json:"repository_id"`
+	Repository         string    `json:"repository"`
+	Branch             string    `json:"branch"`
+	SHA                string    `json:"sha"`
+	Message            string    `json:"message"`
+	Author             string    `json:"author"`
+	URL                string    `json:"url"`
+	CommittedAt        time.Time `json:"committed_at"`
+	LandedAt           time.Time `json:"landed_at"`
+	MergeRequestNumber int       `json:"merge_request_number,omitempty"`
+	MergeRequestURL    string    `json:"merge_request_url,omitempty"`
+	FeatureRefs        []string  `json:"feature_refs,omitempty"`
+}
+
+type CommitPage struct {
+	Items      []CommitItem          `json:"items"`
+	NextCursor string                `json:"next_cursor,omitempty"`
+	Sync       []RepositorySyncState `json:"sync"`
+}
+
 type RepositorySyncState struct {
 	RepositoryID  string     `json:"repository_id"`
 	Repository    string     `json:"repository"`

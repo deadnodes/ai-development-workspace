@@ -14,6 +14,7 @@ import (
 
 const (
 	mergeRequestHistory       = "merge_requests"
+	baseCommitHistory         = "base_commits"
 	historyPagesPerPass       = 5
 	historyRepositoryTimeout  = time.Minute
 	historyOverlap            = 5 * time.Minute
@@ -26,13 +27,15 @@ type historyTarget struct {
 	conn         domain.GitHubConnection
 	locator      string
 	registeredID string
+	kind         string
 	sync         domain.RepositoryHistorySync
 	known        map[int]domain.MergeRequestObservation
 }
 
-// SyncRepositoryHistoryOnce records every merge request of every attached
-// repository, with or without an Integration. It reads by update time and saves
-// each page together with its cursor, so a restart loses and repeats nothing.
+// SyncRepositoryHistoryOnce records every merge request and every commit of the
+// base branch of every attached repository, with or without an Integration. It
+// saves each page together with its position, so a restart loses and repeats
+// nothing. The two kinds are read apart: one can fail without the other.
 // A pass that finds no change writes nothing except an occasional LastSuccessAt.
 // A zero since means defaultSince for repositories that were never read; a set
 // since that is earlier than the stored one starts the backfill again from it.
@@ -56,34 +59,45 @@ func (s *Service) SyncRepositoryHistoryOnce(ctx context.Context, now, since, def
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		target, provider, err := s.historyTarget(ctx, repositoryID)
-		if err != nil {
-			return err
-		}
-		if provider == nil || now.Before(s.historyPausedUntil[target.conn.ID]) {
-			continue
-		}
-		switch {
-		case target.sync.Since.IsZero():
-			target.sync.Since = defaultSince
-			if !since.IsZero() {
-				target.sync.Since = since
+		for _, kind := range []string{mergeRequestHistory, baseCommitHistory} {
+			target, provider, err := s.historyTarget(ctx, repositoryID, kind)
+			if err != nil {
+				return err
 			}
-			target.sync.Cursor = target.sync.Since
-		case !since.IsZero() && since.Before(target.sync.Since):
-			target.sync.Since, target.sync.Cursor, target.sync.BackfillDone = since, since, false
-		}
-		if err := s.syncMergeRequests(ctx, provider, target, now); err != nil {
-			failed = errors.Join(failed, err)
+			if provider == nil || now.Before(s.historyPausedUntil[target.conn.ID]) {
+				continue
+			}
+			switch {
+			case target.sync.Since.IsZero():
+				target.sync.Since = defaultSince
+				if !since.IsZero() {
+					target.sync.Since = since
+				}
+				target.sync.Cursor = target.sync.Since
+			case !since.IsZero() && since.Before(target.sync.Since):
+				target.sync.Since, target.sync.Cursor, target.sync.BackfillDone = since, since, false
+				target.sync.HeadSHA, target.sync.TargetSHA, target.sync.Page = "", "", 0
+			}
+			if p, ok := provider.(delivery.PullRequestHistoryObserver); ok && kind == mergeRequestHistory {
+				failed = errors.Join(failed, s.syncMergeRequests(ctx, p, target, now))
+			}
+			if p, ok := provider.(commitHistoryProvider); ok && kind == baseCommitHistory {
+				failed = errors.Join(failed, s.syncBaseCommits(ctx, p, target, now))
+			}
 		}
 	}
 	return failed
 }
 
-// historyTarget returns a nil provider when the repository cannot be read this way.
-func (s *Service) historyTarget(ctx context.Context, repositoryID string) (historyTarget, delivery.PullRequestHistoryObserver, error) {
+type commitHistoryProvider interface {
+	delivery.CommitHistoryObserver
+	delivery.ScopedGitObserver
+}
+
+// historyTarget returns a nil provider when the repository cannot be read.
+func (s *Service) historyTarget(ctx context.Context, repositoryID, kind string) (historyTarget, delivery.Provider, error) {
 	var out historyTarget
-	var provider delivery.PullRequestHistoryObserver
+	var provider delivery.Provider
 	err := s.view(ctx, func(st *domain.State) error {
 		binding := repositoryBinding(st, repositoryID)
 		if binding == nil {
@@ -93,13 +107,13 @@ func (s *Service) historyTarget(ctx context.Context, repositoryID string) (histo
 		if err != nil {
 			return nil
 		}
-		provider, _ = s.providerFor(conn.Config).(delivery.PullRequestHistoryObserver)
-		if provider == nil {
-			return nil
-		}
-		out = historyTarget{binding: *binding, conn: *conn, locator: repositoryLocator(st, *binding), registeredID: historyRepositoryID(st, repositoryID), known: map[int]domain.MergeRequestObservation{}}
-		if i := historySyncIndex(st, binding.ProductID, out.registeredID); i >= 0 {
+		provider = s.providerFor(conn.Config)
+		out = historyTarget{binding: *binding, conn: *conn, kind: kind, locator: repositoryLocator(st, *binding), registeredID: historyRepositoryID(st, repositoryID), known: map[int]domain.MergeRequestObservation{}}
+		if i := historySyncIndex(st, binding.ProductID, out.registeredID, kind); i >= 0 {
 			out.sync = st.RepositoryHistorySyncs[i]
+		}
+		if kind != mergeRequestHistory {
+			return nil
 		}
 		for _, row := range st.MergeRequestObservations {
 			if isHistoryRow(row, binding.ProductID, out.registeredID) {
@@ -150,20 +164,17 @@ func (s *Service) syncMergeRequests(ctx context.Context, provider delivery.PullR
 			return ctx.Err()
 		}
 		if err != nil {
-			var limited *delivery.RateLimitError
-			if errors.As(err, &limited) {
-				s.historyPausedUntil[t.conn.ID] = now.Add(limited.RetryAfter)
-			}
+			s.pauseHistory(t, err, now)
 			if readCtx.Err() != nil && (read > 0 || len(rows) > 0) {
 				// Only this pass ran out of time; the next one continues.
 				err = nil
 			}
-			return s.saveHistory(ctx, t, next, rows, err, now)
+			return s.saveHistory(ctx, t, next, rows, nil, err, now)
 		}
 		if !more {
 			next.BackfillDone = true
 		}
-		if err := s.saveHistory(ctx, t, next, rows, nil, now); err != nil {
+		if err := s.saveHistory(ctx, t, next, rows, nil, nil, now); err != nil {
 			return err
 		}
 		t.sync = next
@@ -179,6 +190,95 @@ func (s *Service) syncMergeRequests(ctx context.Context, provider delivery.PullR
 	return nil
 }
 
+// syncBaseCommits reads by SHA, not by date: an old commit merged today has an
+// old date. Only the first read, and the one after a force push that removed the
+// last seen commit, is limited by Since.
+func (s *Service) syncBaseCommits(ctx context.Context, provider commitHistoryProvider, t historyTarget, now time.Time) error {
+	readCtx, cancel := context.WithTimeout(ctx, historyRepositoryTimeout)
+	defer cancel()
+	next := t.sync
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.pauseHistory(t, err, now)
+		return s.saveHistory(ctx, t, next, nil, nil, err, now)
+	}
+	branch := configuredBase(t.binding)
+	if next.TargetSHA == "" {
+		head, err := provider.ObserveBranch(readCtx, t.conn.Config, t.locator, branch)
+		if err != nil {
+			return fail(err)
+		}
+		if head.SHA == "" {
+			return fail(errors.New("base branch has no commit"))
+		}
+		if head.SHA == next.HeadSHA {
+			return s.saveHistory(ctx, t, next, nil, nil, nil, now)
+		}
+		next.TargetSHA, next.Page = head.SHA, 1
+	} else if exists, err := provider.CommitExists(readCtx, t.conn.Config, t.locator, next.TargetSHA); err != nil {
+		return fail(err)
+	} else if !exists {
+		// Removed while it was being read: the next pass takes the new head.
+		next.TargetSHA, next.Page = "", 0
+		return s.saveHistory(ctx, t, next, nil, nil, nil, now)
+	}
+	if next.HeadSHA != "" {
+		exists, err := provider.CommitExists(readCtx, t.conn.Config, t.locator, next.HeadSHA)
+		if err != nil {
+			return fail(err)
+		}
+		if !exists {
+			next.HeadSHA, next.Page, next.BackfillDone = "", 1, false
+		}
+	}
+	for read := range historyPagesPerPass {
+		items, more, err := provider.ListCommits(readCtx, t.conn.Config, t.locator, next.HeadSHA, next.TargetSHA, next.Since, next.Page)
+		if err != nil && read > 0 && readCtx.Err() != nil && ctx.Err() == nil {
+			// Only this pass ran out of time; earlier pages are saved.
+			return nil
+		}
+		if err != nil {
+			return fail(err)
+		}
+		rows := make([]domain.BaseCommit, 0, len(items))
+		for _, item := range items {
+			refs := featureRefs([]string{item.Message})
+			item.Message = historyMessage(item.Message)
+			rows = append(rows, domain.BaseCommit{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, RepositoryID: t.binding.RepositoryID, RegisteredRepositoryID: t.registeredID, Branch: branch, CommitInfo: item, FeatureRefs: refs})
+			if item.CommittedAt.After(next.Cursor) {
+				next.Cursor = item.CommittedAt
+			}
+		}
+		if more {
+			next.Page++
+		} else {
+			next.HeadSHA, next.TargetSHA, next.Page, next.BackfillDone = next.TargetSHA, "", 0, true
+		}
+		if err := s.saveHistory(ctx, t, next, nil, rows, nil, now); err != nil || !more {
+			return err
+		}
+		t.sync = next
+	}
+	return nil
+}
+
+func (s *Service) pauseHistory(t historyTarget, err error, now time.Time) {
+	var limited *delivery.RateLimitError
+	if errors.As(err, &limited) {
+		s.historyPausedUntil[t.conn.ID] = now.Add(limited.RetryAfter)
+	}
+}
+
+// historyMessage keeps the end of a long message too: trailer lines are there.
+func historyMessage(text string) string {
+	if message := []rune(text); len(message) > historyCommitMessageRunes {
+		return string(message[:historyCommitMessageRunes-500]) + "\n…\n" + string(message[len(message)-500:])
+	}
+	return text
+}
+
 // historyRow reads the commits only when the head moved.
 func (s *Service) historyRow(ctx context.Context, provider delivery.PullRequestHistoryObserver, t historyTarget, v delivery.PullRequestObservation, now time.Time) (domain.MergeRequestObservation, bool, error) {
 	old, known := t.known[v.Number]
@@ -189,6 +289,7 @@ func (s *Service) historyRow(ctx context.Context, provider delivery.PullRequestH
 		v.ApprovalState = "unknown"
 	}
 	row := mergeRequestRow(domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, "", t.registeredID, t.binding, &t.conn, v, now)
+	row.SquashSHA = v.SquashSHA
 	texts := []string{v.Description}
 	if known && old.HeadSHA == v.HeadSHA {
 		row.Commits = old.Commits
@@ -201,23 +302,20 @@ func (s *Service) historyRow(ctx context.Context, provider delivery.PullRequestH
 			return row, false, err
 		}
 		for _, commit := range commits {
-			// Keep the end too: that is where trailer lines are.
-			if message := []rune(commit.Message); len(message) > historyCommitMessageRunes {
-				commit.Message = string(message[:historyCommitMessageRunes-500]) + "\n…\n" + string(message[len(message)-500:])
-			}
+			commit.Message = historyMessage(commit.Message)
 			texts = append(texts, commit.Message)
 			row.Commits = append(row.Commits, commit)
 		}
 	}
 	row.FeatureRefs = featureRefs(texts)
-	row.ContentHash = snapshotHash([]any{row.ContentHash, row.Commits, row.FeatureRefs})
+	row.ContentHash = snapshotHash([]any{row.ContentHash, row.SquashSHA, row.Commits, row.FeatureRefs})
 	if known {
 		row.ID, row.CreatedAt = old.ID, old.CreatedAt
 	}
 	return row, !known || row.ContentHash != old.ContentHash, nil
 }
 
-func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.RepositoryHistorySync, rows []domain.MergeRequestObservation, readErr error, now time.Time) error {
+func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.RepositoryHistorySync, rows []domain.MergeRequestObservation, commits []domain.BaseCommit, readErr error, now time.Time) error {
 	if readErr == nil {
 		next.LastError, next.LastErrorAt = "", time.Time{}
 		if now.Sub(next.LastSuccessAt) >= historySuccessRefresh {
@@ -226,10 +324,18 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 	} else if text := historyError(readErr); text != next.LastError {
 		next.LastError, next.LastErrorAt = text, now
 	}
-	if len(rows) == 0 && next == t.sync && next.ID != "" {
+	if len(rows) == 0 && len(commits) == 0 && next == t.sync && next.ID != "" {
 		return nil
 	}
-	return s.updateWorkerScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "repository_history_syncs"}}, func(st *domain.State) error {
+	// Base commits can be many: do not make the store copy what is not changed.
+	scope := domain.StateMutationScope{MutableCollections: []string{"repository_history_syncs"}}
+	if len(rows) > 0 {
+		scope.MutableCollections = append(scope.MutableCollections, "merge_request_observations")
+	}
+	if len(commits) > 0 {
+		scope.AppendCollections = []string{"base_commits"}
+	}
+	return s.updateWorkerScoped(ctx, scope, func(st *domain.State) error {
 		// The repository may have been detached or moved while it was being read.
 		binding := repositoryBinding(st, t.binding.RepositoryID)
 		if binding == nil || binding.ConnectionID != t.conn.ID || historyRepositoryID(st, t.binding.RepositoryID) != t.registeredID {
@@ -237,6 +343,20 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 		}
 		if _, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err != nil {
 			return nil
+		}
+		if len(commits) > 0 {
+			known := map[string]bool{}
+			for _, row := range st.BaseCommits {
+				if row.ProductID == t.binding.ProductID && row.RegisteredRepositoryID == t.registeredID {
+					known[row.SHA] = true
+				}
+			}
+			for _, row := range commits {
+				if !known[row.SHA] {
+					known[row.SHA] = true
+					st.BaseCommits = append(st.BaseCommits, row)
+				}
+			}
 		}
 		at := map[int]int{}
 		for i, row := range st.MergeRequestObservations {
@@ -253,14 +373,14 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 			at[row.IID] = len(st.MergeRequestObservations)
 			st.MergeRequestObservations = append(st.MergeRequestObservations, row)
 		}
-		i := historySyncIndex(st, t.binding.ProductID, t.registeredID)
+		i := historySyncIndex(st, t.binding.ProductID, t.registeredID, t.kind)
 		if i < 0 {
 			i = len(st.RepositoryHistorySyncs)
 			st.RepositoryHistorySyncs = append(st.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now}})
 		}
 		next.Meta = st.RepositoryHistorySyncs[i].Meta
 		next.UpdatedAt = now
-		next.RepositoryID, next.RegisteredRepositoryID, next.Kind = t.binding.RepositoryID, t.registeredID, mergeRequestHistory
+		next.RepositoryID, next.RegisteredRepositoryID, next.Kind = t.binding.RepositoryID, t.registeredID, t.kind
 		st.RepositoryHistorySyncs[i] = next
 		return nil
 	})
@@ -270,9 +390,9 @@ func isHistoryRow(row domain.MergeRequestObservation, productID, registeredID st
 	return row.IntegrationID == "" && row.ProductID == productID && row.RegisteredRepositoryID == registeredID
 }
 
-func historySyncIndex(st *domain.State, productID, registeredID string) int {
+func historySyncIndex(st *domain.State, productID, registeredID, kind string) int {
 	return slices.IndexFunc(st.RepositoryHistorySyncs, func(v domain.RepositoryHistorySync) bool {
-		return v.ProductID == productID && v.RegisteredRepositoryID == registeredID && v.Kind == mergeRequestHistory
+		return v.ProductID == productID && v.RegisteredRepositoryID == registeredID && v.Kind == kind
 	})
 }
 

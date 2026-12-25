@@ -133,7 +133,7 @@ func TestRepositoryHistoryQuietPassWritesNothing(t *testing.T) {
 		t.Fatal("a pass without changes wrote state")
 	}
 	syncHistory(t, s, historyNow.Add(11*time.Minute))
-	if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source")); !m.state.RepositoryHistorySyncs[i].LastSuccessAt.Equal(historyNow.Add(11 * time.Minute)) {
+	if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory); !m.state.RepositoryHistorySyncs[i].LastSuccessAt.Equal(historyNow.Add(11 * time.Minute)) {
 		t.Fatal("last success is not refreshed")
 	}
 }
@@ -169,7 +169,7 @@ func TestRepositoryHistoryBackfillLosesNothing(t *testing.T) {
 				// A new service has no memory of the previous pass: a restart.
 				s = NewWithProvider(m, f)
 				syncHistory(t, s, historyNow.Add(time.Duration(passes)*time.Minute))
-				if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source")); m.state.RepositoryHistorySyncs[i].BackfillDone {
+				if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory); m.state.RepositoryHistorySyncs[i].BackfillDone {
 					break
 				}
 			}
@@ -196,7 +196,7 @@ func TestRepositoryHistoryFailuresStayIsolated(t *testing.T) {
 	f.commitsErr[2] = errors.New("commits unavailable")
 	syncHistory(t, s, historyNow)
 	state := func(repository string) domain.RepositoryHistorySync {
-		return m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, repository))]
+		return m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, repository), mergeRequestHistory)]
 	}
 	if got := state("source"); len(got.LastError) != 300 || !got.LastErrorAt.Equal(historyNow) || !got.LastSuccessAt.IsZero() {
 		t.Fatalf("%+v", got)
@@ -265,7 +265,7 @@ func TestRepositoryHistorySurvivesRetentionAndKeepsIntegrationsClean(t *testing.
 	for i := range 5 {
 		old.UpdatedAt, old.Title = old.UpdatedAt.Add(time.Hour), fmt.Sprintf("title %d", i)
 		f.items[source] = []delivery.PullRequestObservation{old}
-		m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"))].Cursor = old.UpdatedAt
+		m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory)].Cursor = old.UpdatedAt
 		syncHistory(t, s, historyNow.Add(time.Duration(i+1)*time.Minute))
 	}
 	if err := s.PruneRuntimeObservations(context.Background(), historyNow.AddDate(1, 0, 0), 48*time.Hour); err != nil {

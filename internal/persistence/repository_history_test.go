@@ -86,10 +86,11 @@ func TestRepositoryHistoryPersistsAndMovesWithBackup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			scope := domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "repository_history_syncs"}}
+			scope := domain.StateMutationScope{MutableCollections: []string{"merge_request_observations", "repository_history_syncs"}, AppendCollections: []string{"base_commits"}}
 			if err := store.UpdateScoped(ctx, scope, func(st *domain.State) error {
 				for _, product := range []string{"p", "other"} {
 					st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "mr-" + product, ProductID: product}, IID: 7, State: "open", Commits: []delivery.CommitInfo{{SHA: "c", Message: "m"}}, FeatureRefs: []string{"f"}})
+					st.BaseCommits = append(st.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "commit-" + product, ProductID: product}, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "s", CommittedAt: at}})
 					st.RepositoryHistorySyncs = append(st.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: "sync-" + product, ProductID: product}, Kind: "merge_requests", Cursor: at})
 				}
 				return nil
@@ -110,8 +111,11 @@ func TestRepositoryHistoryPersistsAndMovesWithBackup(t *testing.T) {
 			defer func() { store.Close() }()
 			check := func(name string, st domain.State, want int) {
 				t.Helper()
-				if len(st.MergeRequestObservations) != want || len(st.RepositoryHistorySyncs) != want {
-					t.Fatalf("%s: merge requests=%d syncs=%d", name, len(st.MergeRequestObservations), len(st.RepositoryHistorySyncs))
+				if len(st.MergeRequestObservations) != want || len(st.RepositoryHistorySyncs) != want || len(st.BaseCommits) != want {
+					t.Fatalf("%s: merge requests=%d syncs=%d commits=%d", name, len(st.MergeRequestObservations), len(st.RepositoryHistorySyncs), len(st.BaseCommits))
+				}
+				if commit := st.BaseCommits[0]; commit.SHA != "s" || !commit.CommittedAt.Equal(at) {
+					t.Fatalf("%s: %+v", name, commit)
 				}
 				if row := st.MergeRequestObservations[0]; row.State != "merged" || len(row.Commits) != 1 || len(row.FeatureRefs) != 1 || !st.RepositoryHistorySyncs[0].Cursor.Equal(at.Add(time.Hour)) {
 					t.Fatalf("%s: %+v %+v", name, row, st.RepositoryHistorySyncs[0])

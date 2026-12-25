@@ -21,6 +21,8 @@ type PullRequestObservation struct {
 	ApprovalState                                    string
 	ApprovalsCount                                   int
 	Approvers                                        []string
+	// SquashSHA is kept apart because a merge may add both commits to the base.
+	SquashSHA string
 	// Description is only matched against IDs and keys. It is never stored.
 	Description string
 }
@@ -31,6 +33,17 @@ type PullRequestHistoryObserver interface {
 	// after the given time, oldest update first, and whether the page was full.
 	ListUpdatedPullRequests(ctx context.Context, c Connection, repo string, updatedAfter time.Time, page int) ([]PullRequestObservation, bool, error)
 	PullRequestCommits(ctx context.Context, c Connection, repo string, number int) ([]CommitInfo, error)
+}
+
+// CommitHistoryObserver reads the commits reachable from one commit.
+type CommitHistoryObserver interface {
+	// CommitExists matters because ListCommits may answer with an empty list,
+	// not an error, when a commit is gone after a force push.
+	CommitExists(ctx context.Context, c Connection, repo, sha string) (bool, error)
+	// ListCommits returns one page of at most 100 commits reachable from to,
+	// newest first, and whether the page was full. With from it leaves out what is
+	// reachable from that commit; without it, what was committed before since.
+	ListCommits(ctx context.Context, c Connection, repo, from, to string, since time.Time, page int) ([]CommitInfo, bool, error)
 }
 
 // RateLimitError says when the provider accepts requests again.
