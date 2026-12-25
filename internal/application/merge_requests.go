@@ -135,7 +135,7 @@ func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest)
 				continue
 			}
 			item := domain.CommitItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: names[r.RepositoryID], Branch: r.Branch, SHA: r.SHA, Message: r.Message, Author: r.Author, URL: r.URL, CommittedAt: r.CommittedAt, LandedAt: r.CommittedAt, FeatureRefs: slices.Clone(r.FeatureRefs)}
-			mr := mergeRequests[r.RegisteredRepositoryID+"/"+r.SHA]
+			mr := mergeRequests[baseCommitKey(r.RegisteredRepositoryID, r.Branch, r.SHA)]
 			if mr != nil {
 				item.MergeRequestNumber, item.MergeRequestURL = mr.IID, mr.URL
 				if !mr.ProviderMergedAt.IsZero() {
@@ -168,8 +168,12 @@ func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest)
 	return out, nil
 }
 
-// mergeRequestsByCommit maps "registered repository/SHA" to the merged request
-// that brought the commit: its own commits, the squash and the merge commit.
+func baseCommitKey(registeredID, branch, sha string) string {
+	return registeredID + "\x00" + branch + "\x00" + sha
+}
+
+// mergeRequestsByCommit finds, by baseCommitKey, the merge request that brought a
+// commit to a branch: its own commits, the squash and the merge commit.
 func mergeRequestsByCommit(st *domain.State, productID string) map[string]*domain.MergeRequestObservation {
 	out := map[string]*domain.MergeRequestObservation{}
 	for i := range st.MergeRequestObservations {
@@ -182,7 +186,7 @@ func mergeRequestsByCommit(st *domain.State, productID string) map[string]*domai
 			shas = append(shas, commit.SHA)
 		}
 		for _, sha := range shas {
-			key := mr.RegisteredRepositoryID + "/" + sha
+			key := baseCommitKey(mr.RegisteredRepositoryID, mr.TargetBranch, sha)
 			// A commit may be in several merge requests: the first merged brought it.
 			if old := out[key]; sha != "" && (old == nil || mr.ProviderMergedAt.Before(old.ProviderMergedAt)) {
 				out[key] = mr

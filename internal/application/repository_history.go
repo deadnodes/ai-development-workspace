@@ -204,9 +204,9 @@ func (s *Service) syncBaseCommits(ctx context.Context, provider commitHistoryPro
 		s.pauseHistory(t, err, now)
 		return s.saveHistory(ctx, t, next, nil, nil, err, now)
 	}
-	branch := configuredBase(t.binding)
 	if next.TargetSHA == "" {
-		head, err := provider.ObserveBranch(readCtx, t.conn.Config, t.locator, branch)
+		next.Branch = configuredBase(t.binding)
+		head, err := provider.ObserveBranch(readCtx, t.conn.Config, t.locator, next.Branch)
 		if err != nil {
 			return fail(err)
 		}
@@ -246,7 +246,7 @@ func (s *Service) syncBaseCommits(ctx context.Context, provider commitHistoryPro
 		for _, item := range items {
 			refs := featureRefs([]string{item.Message})
 			item.Message = historyMessage(item.Message)
-			rows = append(rows, domain.BaseCommit{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, RepositoryID: t.binding.RepositoryID, RegisteredRepositoryID: t.registeredID, Branch: branch, CommitInfo: item, FeatureRefs: refs})
+			rows = append(rows, domain.BaseCommit{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, RepositoryID: t.binding.RepositoryID, RegisteredRepositoryID: t.registeredID, Branch: next.Branch, CommitInfo: item, FeatureRefs: refs})
 			if item.CommittedAt.After(next.Cursor) {
 				next.Cursor = item.CommittedAt
 			}

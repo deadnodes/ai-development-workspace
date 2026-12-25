@@ -125,7 +125,8 @@ type RepositoryHistorySync struct {
 	Cursor                 time.Time `json:"cursor"`
 	BackfillDone           bool      `json:"backfill_done"`
 	// Base commits are read by SHA: everything reachable from HeadSHA is recorded,
-	// TargetSHA is being read now, from page Page.
+	// TargetSHA of Branch is being read now, from page Page.
+	Branch        string    `json:"branch,omitempty"`
 	HeadSHA       string    `json:"head_sha,omitempty"`
 	TargetSHA     string    `json:"target_sha,omitempty"`
 	Page          int       `json:"page,omitempty"`

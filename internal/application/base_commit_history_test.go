@@ -116,6 +116,23 @@ func TestBaseCommitsBackfillSurvivesRestartAndPushes(t *testing.T) {
 	}
 }
 
+func TestBaseCommitsKeepTheirBranchWhenBaseChanges(t *testing.T) {
+	s, m, f := commitFixture(t)
+	f.push(700, historyNow.Add(-2*time.Hour))
+	syncHistory(t, s, historyNow)
+	repositoryBinding(&m.state, "source").BaseBranch = "trunk"
+	syncHistory(t, s, historyNow.Add(time.Minute))
+	f.push(1, historyNow)
+	syncHistory(t, s, historyNow.Add(2*time.Minute))
+	branches := map[string]int{}
+	for _, row := range m.state.BaseCommits {
+		branches[row.Branch]++
+	}
+	if branches["main"] != 700 || branches["trunk"] != 1 {
+		t.Fatalf("%v", branches)
+	}
+}
+
 func TestBaseCommitsForcePush(t *testing.T) {
 	for _, during := range []bool{false, true} {
 		t.Run(fmt.Sprintf("during backfill %v", during), func(t *testing.T) {
@@ -168,7 +185,10 @@ func TestListCommitsNamesTheMergeRequest(t *testing.T) {
 	}
 	merged := historyMR(7, historyNow.Add(-5*time.Hour))
 	merged.State, merged.MergeSHA, merged.SquashSHA, merged.MergedAt, merged.URL = "merged", "merge-7", "squash-7", historyNow.Add(-5*time.Hour), "https://gitlab.example/mr/7"
-	f.items[repositoryLocator(&m.state, *repositoryBinding(&m.state, "source"))] = []delivery.PullRequestObservation{merged, historyMR(8, historyNow.Add(-4*time.Hour))}
+	// The same commit reached another branch first.
+	earlier := historyMR(7, historyNow.Add(-30*time.Hour))
+	earlier.Number, earlier.State, earlier.Base, earlier.HeadSHA, earlier.MergedAt = 6, "merged", "develop", "commit-7", historyNow.Add(-30*time.Hour)
+	f.items[repositoryLocator(&m.state, *repositoryBinding(&m.state, "source"))] = []delivery.PullRequestObservation{earlier, merged, historyMR(8, historyNow.Add(-4*time.Hour))}
 	syncHistory(t, s, historyNow)
 	list := func(in domain.ListCommitsRequest) string {
 		t.Helper()
