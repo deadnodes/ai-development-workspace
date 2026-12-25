@@ -17,8 +17,9 @@ import (
 type historyLinker struct {
 	features map[string]bool
 	manual   map[string]string
-	existing map[string]map[string]string // target -> feature ID -> integration ID
-	jira     map[string]map[string]string // issue key -> feature ID -> integration ID
+	existing map[string]map[string]string        // target -> feature ID -> integration ID
+	jira     map[string]map[string]string        // issue key -> feature ID -> integration ID
+	resolved map[string]domain.HistoryLinkResult // by merge request record ID
 }
 
 func mergeRequestTarget(repositoryID string, number int) string {
@@ -30,7 +31,7 @@ func commitTarget(repositoryID, sha string) string {
 func branchTarget(repositoryID, branch string) string { return repositoryID + "\x00/" + branch }
 
 func newHistoryLinker(st *domain.State, productID string) *historyLinker {
-	l := &historyLinker{features: map[string]bool{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}}
+	l := &historyLinker{features: map[string]bool{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
 	add := func(index map[string]map[string]string, key, featureID, integrationID string) {
 		if index[key] == nil {
 			index[key] = map[string]string{}
@@ -99,14 +100,19 @@ func newHistoryLinker(st *domain.State, productID string) *historyLinker {
 	return l
 }
 
+// mergeRequest is asked again for every commit of the merge request.
 func (l *historyLinker) mergeRequest(mr *domain.MergeRequestObservation) domain.HistoryLinkResult {
+	if link, ok := l.resolved[mr.ID]; ok {
+		return link
+	}
 	targets := []string{mergeRequestTarget(mr.RepositoryID, mr.IID), branchTarget(mr.RepositoryID, mr.SourceBranch), commitTarget(mr.RepositoryID, mr.HeadSHA), commitTarget(mr.RepositoryID, mr.MergeSHA), commitTarget(mr.RepositoryID, mr.SquashSHA)}
 	texts := []string{mr.Title, mr.SourceBranch}
 	for _, c := range mr.Commits {
 		targets = append(targets, commitTarget(mr.RepositoryID, c.SHA))
 		texts = append(texts, c.Message)
 	}
-	return l.resolve(targets, mr.FeatureRefs, texts)
+	l.resolved[mr.ID] = l.resolve(targets, mr.FeatureRefs, texts)
+	return l.resolved[mr.ID]
 }
 
 // commit gives a commit the link of the merge request that brought it, unless
