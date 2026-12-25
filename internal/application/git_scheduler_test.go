@@ -308,18 +308,27 @@ type slowInventoryGitFake struct {
 	*inventoryGitFake
 	calls *[]string
 	block string
+	fail  map[string]bool
+	heads map[int]string
 }
 
 func (f *slowInventoryGitFake) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
 	branches := []delivery.BranchInfo{{Name: "main", SHA: shaBase}}
 	for i := 0; i < 4; i++ {
-		branches = append(branches, delivery.BranchInfo{Name: fmt.Sprintf("feature-%d", i), SHA: fmt.Sprintf("head-%d", i)})
+		head := fmt.Sprintf("head-%d", i)
+		if f.heads[i] != "" {
+			head = f.heads[i]
+		}
+		branches = append(branches, delivery.BranchInfo{Name: fmt.Sprintf("feature-%d", i), SHA: head})
 	}
 	return branches, nil
 }
 
 func (f *slowInventoryGitFake) Compare(ctx context.Context, c delivery.Connection, repo, base, head string) (delivery.CompareResult, error) {
 	*f.calls = append(*f.calls, head)
+	if f.fail[head] {
+		return delivery.CompareResult{}, errors.New("broken")
+	}
 	if head == f.block {
 		<-ctx.Done()
 		return delivery.CompareResult{}, ctx.Err()
@@ -349,5 +358,42 @@ func TestRepositoryGitScheduleReachesTheTail(t *testing.T) {
 	}
 	if len(scanned) != repositories {
 		t.Fatalf("scanned %d of %d repositories", len(scanned), repositories)
+	}
+}
+
+func TestRepositoryGitScanMovesFailedBranchesBack(t *testing.T) {
+	s, m, f := externalFixture(t)
+	calls := []string{}
+	fake := &slowInventoryGitFake{inventoryGitFake: &inventoryGitFake{f}, calls: &calls, fail: map[string]bool{"head-0": true, "head-1": true}}
+	s.provider = fake
+	scan := func(want string) string {
+		calls = nil
+		op := domain.ExternalOperation{Meta: domain.Meta{ID: "op", ProductID: "p", CreatedAt: time.Now().UTC()}, Kind: "REFRESH_REPOSITORY_GIT", RepositoryID: "source", Status: "RUNNING", LeaseOwner: "lease"}
+		m.state.Operations = []domain.ExternalOperation{op}
+		if err := s.observeRepositoryGit(context.Background(), op, "lease"); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(calls, ","); got != want {
+			t.Fatalf("calls=%s want=%s", got, want)
+		}
+		return m.state.Operations[0].Status
+	}
+	if status := scan("head-0,head-1,head-2,head-3"); status != "SUCCEEDED" {
+		t.Fatal(status)
+	}
+	// Nothing needed could be read, although two branches are unchanged.
+	if status := scan("head-0,head-1"); status != "FAILED" {
+		t.Fatal(status)
+	}
+	// A new head goes before branches that failed.
+	fake.heads = map[int]string{3: "head-3b"}
+	if status := scan("head-3b,head-0,head-1"); status != "SUCCEEDED" {
+		t.Fatal(status)
+	}
+	// Returning to the older head is a new latest observation.
+	fake.heads = nil
+	scan("head-3,head-0,head-1")
+	if got := latestBranchObservations(m.state.GitObservations, "p", "source")["feature-3"].HeadCommit; got != "head-3" {
+		t.Fatalf("latest head=%s", got)
 	}
 }

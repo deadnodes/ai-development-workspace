@@ -30,6 +30,7 @@ type Store interface {
 	Update(context.Context, func(*domain.State) error) error
 }
 type Service struct {
+	branchFailures           *branchFailureLog
 	standalone               bool
 	prodPublicKey            string
 	prodPromotionNotify      chan struct{}
@@ -86,7 +87,7 @@ func (s *Service) restorationWriteNow() time.Time {
 	return time.Now().UTC()
 }
 func New(store Store) *Service {
-	s := &Service{store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1)}
+	s := &Service{branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1)}
 	s.codeMemory = &memoryCodeIndexes{view: s.view, records: make(map[codeMemoryKey]codeMemoryRecord)}
 	return s
 }

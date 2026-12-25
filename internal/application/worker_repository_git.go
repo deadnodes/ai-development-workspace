@@ -7,6 +7,7 @@ import (
 	"releasecontrol/internal/domain"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,43 +61,40 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 			}
 		}
 	}
-	// A branch already compared at this head and base needs no provider call.
-	// The rest go new and moved heads first, then the longest unread, so a
-	// repository that needs several passes still reaches every branch.
-	compared := map[string]bool{}
-	knownHead := map[string]bool{}
-	lastRead := map[string]time.Time{}
-	for _, old := range st.GitObservations {
-		if old.ProductID != op.ProductID || old.RepositoryID != op.RepositoryID {
-			continue
-		}
-		knownHead[old.Branch+"\x00"+old.HeadCommit] = true
-		if old.MainCommit == base.SHA {
-			compared[old.Branch+"\x00"+old.HeadCommit] = true
-		}
-		if old.ObservedAt.After(lastRead[old.Branch]) {
-			lastRead[old.Branch] = old.ObservedAt
-		}
-	}
+	// A branch whose latest observation has this head and base needs no provider
+	// call. The rest go in the order: not failed recently, new or moved heads,
+	// longest unread, so several passes reach every branch.
+	latest := latestBranchObservations(st.GitObservations, op.ProductID, op.RepositoryID)
+	repositoryKey := op.ProductID + "/" + op.RepositoryID
+	failedAt := s.branchFailures.get(repositoryKey)
 	pending := make([]delivery.BranchInfo, 0, len(branches))
 	unchanged := 0
 	for _, branch := range branches {
 		if branch.Name == baseName || branch.SHA == "" {
 			continue
 		}
-		if compared[branch.Name+"\x00"+branch.SHA] {
+		if old, ok := latest[branch.Name]; ok && old.HeadCommit == branch.SHA && old.MainCommit == base.SHA {
 			unchanged++
 			continue
 		}
 		pending = append(pending, branch)
 	}
 	sort.SliceStable(pending, func(i, j int) bool {
-		iKnown, jKnown := knownHead[pending[i].Name+"\x00"+pending[i].SHA], knownHead[pending[j].Name+"\x00"+pending[j].SHA]
-		if iKnown != jKnown {
-			return !iKnown
+		a, b := pending[i], pending[j]
+		if aFailed, bFailed := failedAt[a], failedAt[b]; !aFailed.Equal(bFailed) {
+			return aFailed.Before(bFailed)
 		}
-		return lastRead[pending[i].Name].Before(lastRead[pending[j].Name])
+		if aMoved, bMoved := latest[a.Name].HeadCommit != a.SHA, latest[b.Name].HeadCommit != b.SHA; aMoved != bMoved {
+			return aMoved
+		}
+		return latest[a.Name].ObservedAt.Before(latest[b.Name].ObservedAt)
 	})
+	stillFailing := map[delivery.BranchInfo]time.Time{}
+	for _, branch := range pending {
+		if at, ok := failedAt[branch]; ok {
+			stillFailing[branch] = at
+		}
+	}
 	now := time.Now().UTC()
 	observations := make([]domain.GitObservation, 0, len(pending))
 	type branchFailure struct {
@@ -125,8 +123,10 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 				break
 			}
 			failures = append(failures, branchFailure{branch.Name, compareErr})
+			stillFailing[branch] = time.Now()
 			continue
 		}
+		delete(stillFailing, branch)
 		integrationID := linked[branch.Name]
 		featureID := ""
 		if integrationID != "" {
@@ -137,13 +137,14 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		meta := domain.Meta{ID: id(), ProductID: op.ProductID, FeatureID: featureID, Actor: "worker/git-inventory", CreatedAt: now, UpdatedAt: now}
 		observations = append(observations, domain.GitObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: op.RepositoryID, Branch: branch.Name, HeadCommit: branch.SHA, MainCommit: base.SHA, Ahead: comparison.Ahead, Behind: comparison.Behind, Status: comparison.Status, Commits: comparison.Commits, ObservedAt: now})
 	}
+	s.branchFailures.set(repositoryKey, stillFailing)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if remaining > 0 && len(observations) == 0 && len(failures) == 0 {
 		return s.finish(ctx, op, token, "FAILED", "repository scan timed out before the first branch comparison", map[string]string{"remaining_branches": fmt.Sprintf("%d", remaining)})
 	}
-	if len(failures) > 0 && len(observations) == 0 && unchanged == 0 {
+	if len(failures) > 0 && len(observations) == 0 {
 		return s.finish(ctx, op, token, "FAILED", fmt.Sprintf("compare %s failed: %v", failures[0].name, failures[0].err), map[string]string{"failed_branches": fmt.Sprintf("%d", len(failures))})
 	}
 	if err := s.updateWorkerScoped(ctx, domain.StateMutationScope{AppendCollections: []string{"git_observations"}}, func(current *domain.State) error {
@@ -151,17 +152,13 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		if lease == nil || lease.LeaseOwner != token {
 			return invalid("operation lease lost")
 		}
+		saved := latestBranchObservations(current.GitObservations, op.ProductID, op.RepositoryID)
 		for _, observation := range observations {
-			duplicate := false
-			for _, old := range current.GitObservations {
-				if old.ProductID == observation.ProductID && old.RepositoryID == observation.RepositoryID && old.Branch == observation.Branch && old.HeadCommit == observation.HeadCommit && old.MainCommit == observation.MainCommit {
-					duplicate = true
-					break
-				}
+			// Only the latest row counts: a branch may return to an older head.
+			if old, ok := saved[observation.Branch]; ok && old.HeadCommit == observation.HeadCommit && old.MainCommit == observation.MainCommit {
+				continue
 			}
-			if !duplicate {
-				current.GitObservations = append(current.GitObservations, observation)
-			}
+			current.GitObservations = append(current.GitObservations, observation)
 		}
 		return nil
 	}); err != nil {
@@ -201,4 +198,44 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		"remaining_branches": fmt.Sprintf("%d", remaining),
 		"failed_branches":    fmt.Sprintf("%d", len(failures)),
 	})
+}
+
+func latestBranchObservations(rows []domain.GitObservation, productID, repositoryID string) map[string]domain.GitObservation {
+	latest := map[string]domain.GitObservation{}
+	for _, row := range rows {
+		if row.ProductID != productID || row.RepositoryID != repositoryID {
+			continue
+		}
+		if old, ok := latest[row.Branch]; !ok || !row.ObservedAt.Before(old.ObservedAt) {
+			latest[row.Branch] = row
+		}
+	}
+	return latest
+}
+
+// branchFailureLog keeps when a branch comparison last failed, per repository.
+// It only orders the next scan, so memory is enough: after a restart failed
+// branches are tried in the usual order once.
+type branchFailureLog struct {
+	mu     sync.Mutex
+	failed map[string]map[delivery.BranchInfo]time.Time
+}
+
+func (l *branchFailureLog) get(repositoryKey string) map[delivery.BranchInfo]time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.failed[repositoryKey]
+}
+
+func (l *branchFailureLog) set(repositoryKey string, failed map[delivery.BranchInfo]time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(failed) == 0 {
+		delete(l.failed, repositoryKey)
+		return
+	}
+	if l.failed == nil {
+		l.failed = map[string]map[delivery.BranchInfo]time.Time{}
+	}
+	l.failed[repositoryKey] = failed
 }
