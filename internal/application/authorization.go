@@ -261,6 +261,7 @@ var memberWriteActions = []string{
 	"queue_intelligence_task", "cancel_intelligence_task",
 	"create_integration_branch", "protect_integration_revision", "claim_composition_conflict", "record_conflict_resolution", "verify_conflict_resolution",
 	"record_package_artifact", "create_hotfix", "create_test_scenario", "revise_test_scenario", "record_scenario_run",
+	"link_repository_history", "unlink_repository_history",
 	"refresh_integration_git", "refresh_repository_git", "refresh_environment_runtime", "record_runtime_observation",
 	"record_integration_revision", "plan_composition", "select_composition", "create_feature", "update_feature", "create_integration", "update_integration", "start_integration", "transition_integration", "complete_integration", "record_progress", "record_decision", "record_discovery", "add_blocker", "resolve_blocker", "handoff", "create_gate", "add_check", "record_check_result", "record_finding", "resolve_finding",
 }

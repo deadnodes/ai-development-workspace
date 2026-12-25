@@ -29,7 +29,10 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 		}
 		mr := mergeRequests[baseCommitKey(r.RegisteredRepositoryID, r.Branch, r.SHA)]
 		link := linker.commit(r.RepositoryID, r.SHA, r.Message, r.FeatureRefs, mr)
-		if link.FeatureID == featureID && link.LinkRule != "merge_request" {
+		// A commit linked by hand to another Feature than its merge request is
+		// shown there on its own.
+		underMergeRequest := mr != nil && linker.mergeRequest(mr).FeatureID == featureID
+		if link.FeatureID == featureID && !underMergeRequest {
 			out.Commits = append(out.Commits, commitItem(r, names[r.RepositoryID], mr, link))
 		}
 	}

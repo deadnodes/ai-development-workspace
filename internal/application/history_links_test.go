@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"releasecontrol/internal/auth"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 )
@@ -167,6 +168,16 @@ func TestFeatureShowsItsHistoryOnce(t *testing.T) {
 	if history.MergeRequestsTotal != 1 || history.CommitsTotal != 1 || history.MergeRequests[0].Number != 5 || history.Commits[0].SHA != "direct" {
 		t.Fatalf("%+v", history)
 	}
+	// Linked by hand to the Feature of its merge request, it is still shown once.
+	m.state.HistoryLinks = []domain.HistoryLink{{Meta: domain.Meta{ID: "l", ProductID: "p", FeatureID: "alpha"}, RepositoryID: "source", Commit: "in-mr"}}
+	if again := featureHistory(&m.state, "p", "alpha", 50); again.CommitsTotal != 1 {
+		t.Fatalf("%+v", again)
+	}
+	m.state.HistoryLinks[0].FeatureID = "beta"
+	if other := featureHistory(&m.state, "p", "beta", 50); other.CommitsTotal != 1 || other.MergeRequestsTotal != 0 {
+		t.Fatalf("%+v", other)
+	}
+	m.state.HistoryLinks = nil
 	list := func(in domain.ListCommitsRequest) string {
 		in.ProductID = "p"
 		page, err := s.ListCommits(context.Background(), in)
@@ -233,4 +244,26 @@ func (historySearchStore) ContextExcerpt(context.Context, domain.ContextExcerptR
 }
 func (historySearchStore) GraphNeighbors(context.Context, domain.GraphNeighborsRequest) (domain.GraphNeighborsResult, error) {
 	return domain.GraphNeighborsResult{}, nil
+}
+
+func TestHistoryLinkPermissions(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 5, func(*domain.MergeRequestObservation) {})
+	as := func(product string, permissions ...string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/x", Kind: "agent", Role: "member", Products: []string{product}, Permissions: permissions})
+	}
+	data := map[string]any{"repository_id": "source", "merge_request": 5}
+	for i, command := range []domain.Command{{Action: "link_repository_history", FeatureID: "alpha", Data: data}, {Action: "unlink_repository_history", ProductID: "p", Data: data}} {
+		for name, ctx := range map[string]context.Context{"reader": as("p", "read"), "other product": as("other", "read", "write")} {
+			if _, err := s.Execute(ctx, command); err == nil {
+				t.Fatalf("%s may %s", name, command.Action)
+			}
+		}
+		if _, err := s.Execute(as("p", "read", "write"), command); err != nil {
+			t.Fatalf("a member may not %s: %v", command.Action, err)
+		}
+		if got := linkOf(t, s, 5); got != []string{"alpha||manual|", "||manual|"}[i] {
+			t.Fatal(got)
+		}
+	}
 }
