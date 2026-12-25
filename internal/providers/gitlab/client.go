@@ -31,6 +31,7 @@ var ErrUnsupported = errors.New("unsupported GitLab operation")
 var _ delivery.Provider = (*Provider)(nil)
 var _ delivery.ScopedGitObserver = (*Provider)(nil)
 var _ delivery.PullRequestObserver = (*Provider)(nil)
+var _ delivery.PullRequestHistoryObserver = (*Provider)(nil)
 var _ delivery.CommitStatusObserver = (*Provider)(nil)
 
 type Provider struct {
@@ -169,6 +170,9 @@ func (p *Provider) request(ctx context.Context, c delivery.Connection, method, e
 	if e != nil || len(raw) > 4<<20 {
 		return errors.New("GitLab response exceeds bounds")
 	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		return &delivery.RateLimitError{RetryAfter: retryAfter(res.Header.Get("Retry-After"), time.Now()), Err: &APIError{res.StatusCode}}
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return &APIError{res.StatusCode}
 	}
@@ -179,6 +183,17 @@ func (p *Provider) request(ctx context.Context, c delivery.Connection, method, e
 		return errors.New("invalid GitLab response")
 	}
 	return nil
+}
+
+// retryAfter reads seconds or an HTTP date: one minute when absent, at most 15.
+func retryAfter(value string, now time.Time) time.Duration {
+	wait := time.Minute
+	if seconds, err := strconv.Atoi(value); err == nil {
+		wait = time.Duration(min(max(seconds, 1), 900)) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		wait = at.Sub(now)
+	}
+	return min(max(wait, time.Second), 15*time.Minute)
 }
 
 type APIError struct{ Status int }
@@ -350,6 +365,7 @@ type mergeRequestAPI struct {
 	SourceProjectID int64     `json:"source_project_id"`
 	URL             string    `json:"web_url"`
 	Title           string    `json:"title"`
+	Description     string    `json:"description"`
 	State           string    `json:"state"`
 	Draft           bool      `json:"draft"`
 	SourceBranch    string    `json:"source_branch"`
@@ -380,7 +396,7 @@ func mrObservation(v mergeRequestAPI) delivery.PullRequestObservation {
 	if mergedBy == "" {
 		mergedBy = v.MergedBy.Username
 	}
-	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: mergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: mergedBy}
+	return delivery.PullRequestObservation{Number: v.IID, URL: v.URL, Title: v.Title, State: normalizeMRState(v.State), Head: v.SourceBranch, Base: v.TargetBranch, HeadSHA: v.SHA, MergeSHA: mergeSHA, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, MergedAt: v.MergedAt, Draft: v.Draft, Author: v.Author.Username, MergedBy: mergedBy, Description: v.Description}
 }
 
 func firstNonEmpty(values ...string) string {
@@ -485,6 +501,42 @@ func (p *Provider) ObservePullRequest(ctx context.Context, c delivery.Connection
 		out.ApprovalState = "unknown"
 	}
 	return out, nil
+}
+
+// ListUpdatedPullRequests includes merge requests from forks: they target this project.
+func (p *Provider) ListUpdatedPullRequests(ctx context.Context, c delivery.Connection, repo string, updatedAfter time.Time, page int) ([]delivery.PullRequestObservation, bool, error) {
+	var rows []mergeRequestAPI
+	query := url.Values{"state": {"all"}, "scope": {"all"}, "order_by": {"updated_at"}, "sort": {"asc"}, "updated_after": {updatedAfter.UTC().Format(time.RFC3339Nano)}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/merge_requests?"+query.Encode(), &rows); err != nil {
+		return nil, false, err
+	}
+	out := make([]delivery.PullRequestObservation, 0, len(rows))
+	for _, row := range rows {
+		if row.IID <= 0 || row.UpdatedAt.IsZero() {
+			return nil, false, errors.New("invalid GitLab response")
+		}
+		out = append(out, mrObservation(row))
+	}
+	return out, len(rows) >= 100, nil
+}
+
+// PullRequestCommits returns at most 250 commits, newest first.
+func (p *Provider) PullRequestCommits(ctx context.Context, c delivery.Connection, repo string, number int) ([]delivery.CommitInfo, error) {
+	const limit = 250
+	out := []delivery.CommitInfo{}
+	for page := 1; len(out) < limit; page++ {
+		var rows []gitCommit
+		if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/merge_requests/"+strconv.Itoa(number)+"/commits?per_page=100&page="+strconv.Itoa(page), &rows); err != nil {
+			return nil, err
+		}
+		for _, x := range rows {
+			out = append(out, delivery.CommitInfo{SHA: x.ID, Message: x.Message, Author: x.AuthorName, AuthoredAt: x.AuthoredDate, URL: x.URL})
+		}
+		if len(rows) < 100 {
+			break
+		}
+	}
+	return out[:min(len(out), limit)], nil
 }
 
 func normalizeStatus(v string) string {

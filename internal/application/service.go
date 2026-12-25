@@ -30,6 +30,7 @@ type Store interface {
 	Update(context.Context, func(*domain.State) error) error
 }
 type Service struct {
+	historyPausedUntil       map[string]time.Time // by connection; only the history loop uses it
 	branchFailures           *branchFailureLog
 	standalone               bool
 	prodPublicKey            string
@@ -87,7 +88,7 @@ func (s *Service) restorationWriteNow() time.Time {
 	return time.Now().UTC()
 }
 func New(store Store) *Service {
-	s := &Service{branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1)}
+	s := &Service{historyPausedUntil: map[string]time.Time{}, branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1)}
 	s.codeMemory = &memoryCodeIndexes{view: s.view, records: make(map[codeMemoryKey]codeMemoryRecord)}
 	return s
 }

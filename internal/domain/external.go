@@ -108,6 +108,25 @@ type MergeRequestObservation struct {
 	ContentHash            string    `json:"content_hash"`
 	ObservedAt             time.Time `json:"observed_at"`
 	LastSeenAt             time.Time `json:"last_seen_at"`
+	// Set only on repository history rows, which have no IntegrationID. There is
+	// one such row per merge request; it is updated in place and never pruned.
+	Commits     []delivery.CommitInfo `json:"commits,omitempty"`
+	FeatureRefs []string              `json:"feature_refs,omitempty"`
+}
+
+// RepositoryHistorySync is how far the history of one repository has been read.
+type RepositoryHistorySync struct {
+	Meta
+	RepositoryID           string    `json:"repository_id"`
+	RegisteredRepositoryID string    `json:"registered_repository_id"`
+	Kind                   string    `json:"kind"`
+	Since                  time.Time `json:"since"`
+	Cursor                 time.Time `json:"cursor"`
+	BackfillDone           bool      `json:"backfill_done"`
+	LastSuccessAt          time.Time `json:"last_success_at"`
+	LastError              string    `json:"last_error,omitempty"`
+	// LastErrorAt is when the current error was first seen.
+	LastErrorAt time.Time `json:"last_error_at"`
 }
 type ArgoCDSyncEvent struct {
 	Meta
