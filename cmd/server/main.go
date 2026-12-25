@@ -379,6 +379,42 @@ func run() error {
 		}
 	}()
 	defer func() { stop(); <-jenkinsDone }()
+	historyInterval := 2 * time.Minute
+	if raw := os.Getenv("RCP_GIT_HISTORY_INTERVAL"); raw != "" {
+		var err error
+		historyInterval, err = time.ParseDuration(raw)
+		if err != nil || historyInterval < 0 || (historyInterval > 0 && historyInterval < 30*time.Second) {
+			return fmt.Errorf("RCP_GIT_HISTORY_INTERVAL must be 0 or a duration of at least 30s")
+		}
+	}
+	var historySince time.Time
+	if raw := os.Getenv("RCP_GIT_HISTORY_SINCE"); raw != "" {
+		var err error
+		if historySince, err = domain.ParseTimeOrDate(raw); err != nil {
+			return fmt.Errorf("RCP_GIT_HISTORY_SINCE must be a date (YYYY-MM-DD) or an RFC 3339 time")
+		}
+	}
+	historyDone := make(chan struct{})
+	go func() {
+		defer close(historyDone)
+		if historyInterval == 0 {
+			return
+		}
+		ticker := time.NewTicker(historyInterval)
+		defer ticker.Stop()
+		for {
+			now := time.Now().UTC()
+			if err := service.SyncRepositoryHistoryOnce(ctx, now, historySince, now.AddDate(0, 0, -90)); err != nil && ctx.Err() == nil {
+				slog.Warn("Repository history synchronization failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() { stop(); <-historyDone }()
 	workerEnabled := os.Getenv("RCP_WORKER_ENABLED")
 	if workerEnabled != "" && workerEnabled != "true" && workerEnabled != "false" {
 		return fmt.Errorf("RCP_WORKER_ENABLED must be true or false")

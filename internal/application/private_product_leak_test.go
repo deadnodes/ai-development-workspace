@@ -115,6 +115,9 @@ var privateProductReadMatrix = map[string]privateRead{
 	"GetDeployment": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.GetDeployment(ctx, domain.DeploymentLookup{ProductID: product, DeploymentID: product + "-deployment"})
 	},
+	"ListMergeRequests": func(ctx context.Context, service *Service, product string) (any, error) {
+		return service.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: product})
+	},
 	"ListPipelines": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListPipelines(ctx, domain.ListPipelinesRequest{ProductID: product})
 	},
@@ -338,6 +341,8 @@ func seedPrivateReadMatrix(t *testing.T, store privateFixtureStore, workspace st
 			state.WorkerJobs = append(state.WorkerJobs, domain.WorkerJob{Meta: featureMeta("-job"), OperationID: product + "-operation", IntegrationID: product + "-integration", Status: "SUCCEEDED", RequestKey: product + "-job", Inputs: domain.WorkerInputs{RepositoryID: product + "-repository", RevisionID: product + "-revision", SourceSHA: sha}})
 			state.WorkerAttempts = append(state.WorkerAttempts, domain.WorkerAttempt{Meta: featureMeta("-attempt"), JobID: product + "-job", Fence: 1, Status: "SUCCEEDED"})
 			state.GitObservations = append(state.GitObservations, domain.GitObservation{Meta: meta("-git"), RepositoryID: product + "-repository", Branch: "main", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: strings.Repeat("c", 40), Message: product + " unlinked"}}})
+			state.MergeRequestObservations = append(state.MergeRequestObservations, domain.MergeRequestObservation{Meta: meta("-merge-request"), RepositoryID: product + "-repository", IID: 1, Title: product + " merge request", State: "open"})
+			state.RepositoryHistorySyncs = append(state.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: meta("-history"), RepositoryID: product + "-repository", Kind: "merge_requests"})
 			state.ProjectKnowledge = append(state.ProjectKnowledge, domain.ProjectKnowledge{Meta: meta("-knowledge"), Overview: product + " overview", Nodes: []domain.KnowledgeNode{{Meta: meta("-node"), Kind: "contract", Title: product + " fixturekeyword", Content: product + " knowledge", Status: "active"}}})
 		}
 		state.Products = append(state.Products, domain.Product{Meta: domain.Meta{ID: "matrix-z-shared"}, Name: "Last shared"})

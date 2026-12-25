@@ -75,11 +75,36 @@ Scope of this document: design only; no live GitLab host was used.
 
 1. GitLab API v4, CE and EE, self-managed and gitlab.com. Approvals come from the MR approvals endpoint when it exists; if the tier does not expose it, approval state is `unknown`, never `approved`.
 2. Discovery may list visible projects; refresh runs only for projects attached to a Product.
-3. MR snapshots are kept without GC. Approver identities are kept as provider usernames.
+3. MR snapshots of an Integration follow the retention above; the repository history below is kept without GC. Approver identities are kept as provider usernames.
 4. Custom CA: a PEM file under `RCP_SECRET_DIR` referenced by the connection. No insecure-skip-verify.
 5. Pipeline/commit status reading is part of the adapter (step 4), keyed by exact SHA.
 6. Simplicity: do not add a separate identity entity if the existing registry record ID can serve as the stable repository ID; add a current location plus append-only location history to it. Dedup MR snapshots by (repository ID, provider instance, MR IID, content hash): same hash is a no-op, a new hash appends. No inconsistency flags or extra counters.
 7. Delivery: PR 1 = steps 1–3 (connection, identity/location, branches/commits/compare). PR 2 = step 4 (MR snapshots and pipeline statuses) and step 5 docs.
+
+## Merge request history of a repository
+
+RCP records every merge request of every attached project, with or without an
+Integration. It asks for merge requests by update time, saves each page together
+with its position, and continues from there after a restart. There is one row per
+merge request (`merge_request_observations` with an empty `integration_id`),
+updated in place and never pruned. It holds the state, author, branches, SHAs,
+times, up to 2000 commits (the newest 250 with their text) and the IDs from `RCP-Feature: <id>` lines. The
+description itself is not stored. Commits are read again only when the head
+changes. `repository_history_syncs` holds the position, the last success and the
+last error of each repository.
+
+- `RCP_GIT_HISTORY_INTERVAL`: default `2m`, minimum `30s`, `0` turns it off.
+- `RCP_GIT_HISTORY_SINCE`: a date or RFC 3339 time to read from. Default: 90 days
+  before the first read of the repository. An earlier value repeats the reading
+  from that time.
+
+One pass takes at most five pages (500 merge requests) and one minute per
+repository; a long history is read over several passes. After HTTP 429 the
+connection rests for the time in `Retry-After`. Approvals are not part of the
+list API, so history rows have approval state `unknown`.
+
+Read it with `list_merge_requests` or `GET /api/merge-requests`. The answer
+includes `sync`: check it before calling the list complete.
 
 ## Operator setup
 

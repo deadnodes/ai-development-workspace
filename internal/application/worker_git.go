@@ -320,18 +320,16 @@ func snapshotHash(v any) string {
 	return fmt.Sprintf("%x", h[:])
 }
 func mergeRequestSnapshot(st domain.State, in domain.Integration, b domain.RepositoryBinding, c *domain.GitHubConnection, v delivery.PullRequestObservation, now time.Time) domain.MergeRequestObservation {
+	meta := domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}
+	return mergeRequestRow(meta, in.ID, historyRepositoryID(&st, b.RepositoryID), b, c, v, now)
+}
+
+func mergeRequestRow(meta domain.Meta, integrationID, registryID string, b domain.RepositoryBinding, c *domain.GitHubConnection, v delivery.PullRequestObservation, now time.Time) domain.MergeRequestObservation {
 	mergeSHA := v.MergeSHA
 	if !strings.EqualFold(v.State, "merged") {
 		mergeSHA = ""
 	}
-	registryID := b.RepositoryID
-	for _, repo := range st.Repositories {
-		if repo.ID == b.RepositoryID && repo.RegisteredRepositoryID != "" {
-			registryID = repo.RegisteredRepositoryID
-			break
-		}
-	}
-	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, IID: v.Number, URL: v.URL, Title: v.Title, State: v.State, Draft: v.Draft, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: mergeSHA, Author: v.Author, MergedBy: v.MergedBy, ProviderCreatedAt: v.CreatedAt, ProviderUpdatedAt: v.UpdatedAt, ProviderMergedAt: v.MergedAt, ApprovalState: v.ApprovalState, ApprovalsCount: v.ApprovalsCount, Approvers: append([]string(nil), v.Approvers...), ObservedAt: now, LastSeenAt: now}
+	row := domain.MergeRequestObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, IID: v.Number, URL: v.URL, Title: v.Title, State: v.State, Draft: v.Draft, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: mergeSHA, Author: v.Author, MergedBy: v.MergedBy, ProviderCreatedAt: v.CreatedAt, ProviderUpdatedAt: v.UpdatedAt, ProviderMergedAt: v.MergedAt, ApprovalState: v.ApprovalState, ApprovalsCount: v.ApprovalsCount, Approvers: append([]string(nil), v.Approvers...), ObservedAt: now, LastSeenAt: now}
 	row.ContentHash = snapshotHash(struct {
 		IID                                           int
 		URL, Title, State                             string
@@ -345,13 +343,7 @@ func mergeRequestSnapshot(st domain.State, in domain.Integration, b domain.Repos
 	return row
 }
 func commitStatusSnapshot(st domain.State, in domain.Integration, b domain.RepositoryBinding, c *domain.GitHubConnection, v delivery.CommitStatusSummary, now time.Time) domain.CommitStatusObservation {
-	registryID := b.RepositoryID
-	for _, repo := range st.Repositories {
-		if repo.ID == b.RepositoryID && repo.RegisteredRepositoryID != "" {
-			registryID = repo.RegisteredRepositoryID
-			break
-		}
-	}
+	registryID := historyRepositoryID(&st, b.RepositoryID)
 	return domain.CommitStatusObservation{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, CommitStatusSummary: v, ContentHash: snapshotHash(v), ObservedAt: now, LastSeenAt: now}
 }
 
