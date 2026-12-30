@@ -19,6 +19,9 @@ type historyLinker struct {
 	products     map[string]string
 	repoIDs      map[string]string
 	repoProducts map[string]map[string]bool
+	attachments  map[string][]string
+	usual        map[string]string
+	bindings     map[string]*domain.RepositoryBinding
 	manual       map[string]string
 	existing     map[string]map[string]string        // target -> feature ID -> integration ID
 	jira         map[string]map[string]string        // issue key -> feature ID -> integration ID
@@ -34,7 +37,7 @@ func commitTarget(repositoryID, sha string) string {
 func branchTarget(repositoryID, branch string) string { return repositoryID + "\x00/" + branch }
 
 func newHistoryLinker(st *domain.State) *historyLinker {
-	l := &historyLinker{features: map[string]bool{}, products: map[string]string{}, repoIDs: map[string]string{}, repoProducts: map[string]map[string]bool{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
+	l := &historyLinker{features: map[string]bool{}, products: map[string]string{}, repoIDs: map[string]string{}, repoProducts: map[string]map[string]bool{}, attachments: map[string][]string{}, usual: map[string]string{}, bindings: map[string]*domain.RepositoryBinding{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
 	add := func(index map[string]map[string]string, key, featureID, integrationID string) {
 		if index[key] == nil {
 			index[key] = map[string]string{}
@@ -54,12 +57,35 @@ func newHistoryLinker(st *domain.State) *historyLinker {
 			add(l.jira, key, f.ID, "")
 		}
 	}
+	for _, repo := range st.Repositories {
+		registeredID := repo.ID
+		if repo.RegisteredRepositoryID != "" {
+			registeredID = repo.RegisteredRepositoryID
+		}
+		l.repoIDs[repo.ID] = registeredID
+		if repo.DetachedAt == nil {
+			l.attachments[registeredID] = append(l.attachments[registeredID], repo.ProductID)
+		}
+	}
+	registeredDefaults := make(map[string]string, len(st.RegisteredRepositories))
+	for _, registered := range st.RegisteredRepositories {
+		registeredDefaults[registered.ID] = registered.DefaultProductID
+	}
+	for registeredID, products := range l.attachments {
+		slices.Sort(products)
+		l.attachments[registeredID] = slices.Compact(products)
+		if usual := registeredDefaults[registeredID]; slices.Contains(products, usual) {
+			l.usual[registeredID] = usual
+		} else if len(products) == 1 {
+			l.usual[registeredID] = products[0]
+		}
+	}
 	base := map[string]string{}
-	registered := map[string]string{}
+	registered := l.repoIDs
 	for _, b := range currentRepositoryBindings(st) {
 		base[b.RepositoryID] = configuredBase(b)
-		registered[b.RepositoryID] = historyRepositoryID(st, b.RepositoryID)
-		l.repoIDs[b.RepositoryID] = registered[b.RepositoryID]
+		binding := b
+		l.bindings[b.RepositoryID] = &binding
 		if l.repoProducts[registered[b.RepositoryID]] == nil {
 			l.repoProducts[registered[b.RepositoryID]] = map[string]bool{}
 		}
@@ -111,6 +137,12 @@ func newHistoryLinker(st *domain.State) *historyLinker {
 	}
 	return l
 }
+
+func (l *historyLinker) attachedProducts(registeredID string) []string {
+	return l.attachments[registeredID]
+}
+
+func (l *historyLinker) usualProduct(registeredID string) string { return l.usual[registeredID] }
 
 // mergeRequest is asked again for every commit of the merge request.
 func (l *historyLinker) mergeRequest(mr *domain.MergeRequestObservation) domain.HistoryLinkResult {
@@ -261,7 +293,11 @@ func applyHistoryLink(st *domain.State, c domain.Command, m domain.Meta) (any, d
 	if repository == nil {
 		return nil, m, missing("repository", in.RepositoryID)
 	}
-	registeredID := historyRepositoryID(st, repository.ID)
+	if repository.DetachedAt != nil {
+		return nil, m, invalid("repository is detached")
+	}
+	repositoryIDs := historyRepositoryIDs(st)
+	registeredID := repositoryIDs[repository.ID]
 	if c.Action == "link_repository_history" {
 		i := slices.IndexFunc(st.Features, func(f domain.Feature) bool { return f.ID == c.FeatureID })
 		if i < 0 || c.ProductID != "" && c.ProductID != st.Features[i].ProductID {
@@ -294,7 +330,7 @@ func applyHistoryLink(st *domain.State, c domain.Command, m domain.Meta) (any, d
 		return nil, m, invalid("the merge request or base branch commit is not recorded in this Product")
 	}
 	st.HistoryLinks = slices.DeleteFunc(st.HistoryLinks, func(l domain.HistoryLink) bool {
-		return (l.RegisteredRepositoryID == registeredID || l.RegisteredRepositoryID == "" && historyRepositoryID(st, l.RepositoryID) == registeredID) && l.MergeRequest == in.MergeRequest && l.Commit == in.Commit
+		return (l.RegisteredRepositoryID == registeredID || l.RegisteredRepositoryID == "" && repositoryIDs[l.RepositoryID] == registeredID) && l.MergeRequest == in.MergeRequest && l.Commit == in.Commit
 	})
 	link := domain.HistoryLink{Meta: m, RegisteredRepositoryID: registeredID, MergeRequest: in.MergeRequest, Commit: in.Commit}
 	if !in.Automatic {

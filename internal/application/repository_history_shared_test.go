@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,55 @@ func attachSharedRepository(t *testing.T, s *Service, productID, repositoryID, b
 	exec(t, s, domain.Command{Action: "create_product", ID: productID, Data: map[string]any{"name": "Product " + productID}})
 	exec(t, s, domain.Command{Action: "grant_connection", ProductID: productID, Data: map[string]any{"connection_id": "conn"}})
 	exec(t, s, domain.Command{Action: "import_repository", ID: repositoryID, ProductID: productID, Data: map[string]any{"connection_id": "conn", "full_name": "owner/source", "role": "APPLICATION", "default_branch": "main", "base_branch": base}})
+}
+
+func TestListHistoryRejectsDetachedRepository(t *testing.T) {
+	s, m, _, _, _ := historyFixture(t)
+	addMR(m, 12, func(*domain.MergeRequestObservation) {})
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "base-detached"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "sha-detached"}})
+	detachedAt := historyNow
+	repositoryByID(&m.state, "source").DetachedAt = &detachedAt
+	if _, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", RepositoryID: "source"}); err == nil || !strings.Contains(err.Error(), "repository is not attached to Product") {
+		t.Fatalf("detached merge request repository error = %v", err)
+	}
+	if _, err := s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "p", RepositoryID: "source"}); err == nil || !strings.Contains(err.Error(), "repository is not attached to Product") {
+		t.Fatalf("detached commit repository error = %v", err)
+	}
+}
+
+func TestSaveHistoryDoesNotDuplicateBaseCommitsOnReplay(t *testing.T) {
+	s, m, _, _, _ := historyFixture(t)
+	target, _, err := s.historyTarget(context.Background(), historyRepositoryID(&m.state, "source"), "main", baseCommitHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := domain.BaseCommit{Meta: domain.Meta{ID: "base-replay"}, RegisteredRepositoryID: target.registeredID, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "sha-replay"}}
+	next := target.sync
+	next.Branch = "main"
+	if err := s.saveHistory(context.Background(), target, next, nil, []domain.BaseCommit{commit}, nil, historyNow); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, row := range m.state.BaseCommits {
+		if row.RegisteredRepositoryID == target.registeredID && row.Branch == "main" && row.SHA == "sha-replay" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("first page save stored %d copies", count)
+	}
+	if err := s.saveHistory(context.Background(), target, next, nil, []domain.BaseCommit{commit}, nil, historyNow); err != nil {
+		t.Fatal(err)
+	}
+	replayed := 0
+	for _, row := range m.state.BaseCommits {
+		if row.RegisteredRepositoryID == target.registeredID && row.Branch == "main" && row.SHA == "sha-replay" {
+			replayed++
+		}
+	}
+	if replayed != count {
+		t.Fatalf("replayed page changed row count from %d to %d: %+v", count, replayed, m.state.BaseCommits)
+	}
 }
 
 func TestSharedRepositoryHistoryIsReadOnceAndUsesUsualProduct(t *testing.T) {
@@ -81,6 +131,32 @@ func TestSharedRepositoryHistoryIsReadOnceAndUsesUsualProduct(t *testing.T) {
 	pageB, _ = s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "product-b", Limit: 20})
 	if len(pageA.Items) != 1 || len(pageB.Items) != 1 {
 		t.Fatalf("unlinked history without a usual Product should appear in both attachments: A=%+v B=%+v", pageA.Items, pageB.Items)
+	}
+}
+
+func TestListHistoryPageAcrossManyRepositoriesAndCommits(t *testing.T) {
+	s, m, _, _, _ := historyFixture(t)
+	for i := 0; i < 300; i++ {
+		productID := []string{"p", "product-b", "product-c"}[i%3]
+		repositoryID := fmt.Sprintf("repo-%03d", i)
+		if productID != "p" && !slices.ContainsFunc(m.state.Products, func(p domain.Product) bool { return p.ID == productID }) {
+			m.state.Products = append(m.state.Products, domain.Product{Meta: domain.Meta{ID: productID}, Name: "Product " + productID})
+		}
+		m.state.Repositories = append(m.state.Repositories, domain.Repository{Meta: domain.Meta{ID: repositoryID, ProductID: productID}, RegisteredRepositoryID: "registered-" + repositoryID, Name: repositoryID})
+		m.state.RegisteredRepositories = append(m.state.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: "registered-" + repositoryID}})
+		m.state.RepositoryBindings = append(m.state.RepositoryBindings, domain.RepositoryBinding{Meta: domain.Meta{ID: "binding-" + repositoryID, ProductID: productID}, RepositoryID: repositoryID, FullName: "group/" + repositoryID, BaseBranch: "main"})
+		if productID == "p" {
+			for n := 0; n < 200; n++ {
+				m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: fmt.Sprintf("commit-%03d-%03d", i, n)}, RegisteredRepositoryID: "registered-" + repositoryID, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: fmt.Sprintf("sha-%03d-%03d", i, n), Message: "commit"}})
+			}
+		}
+	}
+	page, err := s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "p", Limit: 25})
+	if err != nil || len(page.Items) != 25 || page.NextCursor == "" {
+		t.Fatalf("first history page: count=%d cursor=%q err=%v", len(page.Items), page.NextCursor, err)
+	}
+	if page.Items[0].ID != "commit-297-199" || page.Items[24].ID == page.Items[0].ID {
+		t.Fatalf("unexpected page ordering/content: first=%q last=%q", page.Items[0].ID, page.Items[24].ID)
 	}
 }
 

@@ -13,13 +13,20 @@ func repositoryAttached(st *domain.State, repositoryID string) bool {
 
 func currentRepositoryBindings(st *domain.State) []domain.RepositoryBinding {
 	bindings := make([]domain.RepositoryBinding, 0, len(st.Repositories))
-	for _, binding := range st.RepositoryBindings {
-		if !repositoryAttached(st, binding.RepositoryID) {
+	detached := map[string]bool{}
+	for _, repository := range st.Repositories {
+		if repository.DetachedAt != nil {
+			detached[repository.ID] = true
+		}
+	}
+	seen := map[string]bool{}
+	for i := len(st.RepositoryBindings) - 1; i >= 0; i-- {
+		binding := st.RepositoryBindings[i]
+		if seen[binding.RepositoryID] || detached[binding.RepositoryID] {
 			continue
 		}
-		if current := repositoryBinding(st, binding.RepositoryID); current != nil && current.ID == binding.ID {
-			bindings = append(bindings, binding)
-		}
+		seen[binding.RepositoryID] = true
+		bindings = append(bindings, binding)
 	}
 	sort.Slice(bindings, func(i, j int) bool {
 		if bindings[i].RepositoryID == bindings[j].RepositoryID {
@@ -28,4 +35,15 @@ func currentRepositoryBindings(st *domain.State) []domain.RepositoryBinding {
 		return bindings[i].RepositoryID < bindings[j].RepositoryID
 	})
 	return bindings
+}
+
+func historyRepositoryIDs(st *domain.State) map[string]string {
+	ids := make(map[string]string, len(st.Repositories))
+	for _, repository := range st.Repositories {
+		ids[repository.ID] = repository.ID
+		if repository.RegisteredRepositoryID != "" {
+			ids[repository.ID] = repository.RegisteredRepositoryID
+		}
+	}
+	return ids
 }

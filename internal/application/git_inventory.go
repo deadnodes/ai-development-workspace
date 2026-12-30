@@ -14,10 +14,13 @@ import (
 // rule of historyLinker finds its Feature. Commits of a recorded merge request are
 // left out: list_merge_requests shows them as one item.
 func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
+	linker := newHistoryLinker(&st)
 	linked := map[string]bool{}
 	mark := func(repositoryID, sha string) {
 		if repositoryID != "" && sha != "" {
-			repositoryID = historyRepositoryID(&st, repositoryID)
+			if registeredID := linker.repoIDs[repositoryID]; registeredID != "" {
+				repositoryID = registeredID
+			}
 			linked[repositoryID+"/"+sha] = true
 		}
 	}
@@ -77,21 +80,42 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 			mark(mr.RegisteredRepositoryID, commit.SHA)
 		}
 	}
-	linker := newHistoryLinker(&st)
+	repositories := make(map[string]*domain.Repository, len(st.Repositories))
+	names := make(map[string]string, len(st.Repositories))
+	knownRepositories := make(map[string]bool, len(st.Repositories))
+	for i := range st.Repositories {
+		repositories[st.Repositories[i].ID] = &st.Repositories[i]
+		names[st.Repositories[i].ID] = st.Repositories[i].Name
+		knownRepositories[st.Repositories[i].ID] = true
+	}
+	for _, binding := range st.RepositoryBindings {
+		if !knownRepositories[binding.RepositoryID] && names[binding.RepositoryID] == "" {
+			names[binding.RepositoryID] = binding.FullName
+		}
+	}
+	for repositoryID := range names {
+		if names[repositoryID] == "" {
+			names[repositoryID] = repositoryID
+		}
+	}
 
 	items := map[string]map[string]any{}
 	// Walk the full observation history. Compare results normally contain all
 	// commits between base and branch head, but retaining older observations
 	// also keeps commits visible after a branch is force-updated or deleted.
 	for _, observation := range st.GitObservations {
-		if observation.ProductID != productID || observation.IntegrationID != "" || !repositoryAttached(&st, observation.RepositoryID) {
+		repository := repositories[observation.RepositoryID]
+		if observation.ProductID != productID || observation.IntegrationID != "" || repository != nil && repository.DetachedAt != nil {
+			continue
+		}
+		registeredID := linker.repoIDs[observation.RepositoryID]
+		if registeredID == "" {
+			registeredID = observation.RepositoryID
+		}
+		if usual := linker.usualProduct(registeredID); usual != "" && usual != productID {
 			continue
 		}
 		for _, commit := range observation.Commits {
-			registeredID := historyRepositoryID(&st, observation.RepositoryID)
-			if usual := usualProduct(&st, registeredID); usual != "" && usual != productID {
-				continue
-			}
 			if commit.SHA == "" || linked[registeredID+"/"+commit.SHA] {
 				continue
 			}
@@ -106,7 +130,7 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 					"reason":           "UNLINKED_GIT_COMMIT",
 					"product_id":       productID,
 					"repository_id":    observation.RepositoryID,
-					"repository":       inventoryRepositoryName(st, observation.RepositoryID),
+					"repository":       names[observation.RepositoryID],
 					"commit":           commit.SHA,
 					"message":          commit.Message,
 					"author":           commit.Author,

@@ -9,11 +9,12 @@ import (
 
 func featureHistoryForContext(ctx context.Context, st *domain.State, productID, featureID string, limit int) domain.FeatureHistory {
 	history := featureHistory(st, productID, featureID, limit)
+	linker := newHistoryLinker(st)
 	for i := range history.MergeRequests {
-		history.MergeRequests[i].FeatureRefs = visibleFeatureRefs(ctx, st, productID, history.MergeRequests[i].FeatureRefs)
+		history.MergeRequests[i].FeatureRefs = visibleFeatureRefs(ctx, st, productID, history.MergeRequests[i].FeatureRefs, linker.products)
 	}
 	for i := range history.Commits {
-		history.Commits[i].FeatureRefs = visibleFeatureRefs(ctx, st, productID, history.Commits[i].FeatureRefs)
+		history.Commits[i].FeatureRefs = visibleFeatureRefs(ctx, st, productID, history.Commits[i].FeatureRefs, linker.products)
 	}
 	return history
 }
@@ -24,13 +25,20 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 	out := domain.FeatureHistory{MergeRequests: []domain.MergeRequestItem{}, Commits: []domain.CommitItem{}}
 	names := historyRepositoryNames(st, productID)
 	linker := newHistoryLinker(st)
+	attachmentByRegistered := map[string]*domain.Repository{}
+	for i := range st.Repositories {
+		repo := &st.Repositories[i]
+		if repo.ProductID == productID && repo.DetachedAt == nil && linker.repoIDs[repo.ID] != "" {
+			attachmentByRegistered[linker.repoIDs[repo.ID]] = repo
+		}
+	}
 	for i := range st.MergeRequestObservations {
 		r := &st.MergeRequestObservations[i]
 		if r.ProductID != "" || r.IntegrationID != "" {
 			continue
 		}
 		if link := linker.mergeRequest(r); link.FeatureID == featureID {
-			repoID, name := historyItemRepository(st, productID, r.RegisteredRepositoryID, names)
+			repoID, name := historyItemRepository(attachmentByRegistered, r.RegisteredRepositoryID, names)
 			out.MergeRequests = append(out.MergeRequests, mergeRequestItem(r, repoID, name, link))
 		}
 	}
@@ -48,7 +56,7 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 		underMergeRequest := mr != nil && linker.mergeRequest(mr).FeatureID == featureID
 		if link.FeatureID == featureID && !underMergeRequest && !seen[r.RegisteredRepositoryID+"/"+r.SHA] {
 			seen[r.RegisteredRepositoryID+"/"+r.SHA] = true
-			repoID, name := historyItemRepository(st, productID, r.RegisteredRepositoryID, names)
+			repoID, name := historyItemRepository(attachmentByRegistered, r.RegisteredRepositoryID, names)
 			out.Commits = append(out.Commits, commitItem(r, repoID, name, mr, link))
 		}
 	}
@@ -66,11 +74,9 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 	return out
 }
 
-func historyItemRepository(st *domain.State, productID, registeredID string, names map[string]string) (string, string) {
-	for _, repo := range st.Repositories {
-		if repo.ProductID == productID && historyRepositoryID(st, repo.ID) == registeredID {
-			return repo.ID, names[repo.ID]
-		}
+func historyItemRepository(attachments map[string]*domain.Repository, registeredID string, names map[string]string) (string, string) {
+	if repo := attachments[registeredID]; repo != nil {
+		return repo.ID, names[repo.ID]
 	}
 	return "", ""
 }

@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"errors"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -44,8 +43,9 @@ func (s *Service) SyncRepositoryHistoryOnce(ctx context.Context, now, since, def
 	targets := []struct{ registeredID, branch string }{}
 	if err := s.view(ctx, func(st *domain.State) error {
 		seen := map[string]bool{}
+		repositoryIDs := historyRepositoryIDs(st)
 		for _, b := range currentRepositoryBindings(st) {
-			registeredID := historyRepositoryID(st, b.RepositoryID)
+			registeredID := repositoryIDs[b.RepositoryID]
 			key := registeredID + "/" + configuredBase(b)
 			if !seen[key] {
 				seen[key] = true
@@ -112,8 +112,9 @@ func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind 
 	var provider delivery.Provider
 	err := s.view(ctx, func(st *domain.State) error {
 		bindings := []domain.RepositoryBinding{}
+		repositoryIDs := historyRepositoryIDs(st)
 		for _, candidate := range currentRepositoryBindings(st) {
-			if historyRepositoryID(st, candidate.RepositoryID) == registeredID && (kind != baseCommitHistory || configuredBase(candidate) == branch) {
+			if repositoryIDs[candidate.RepositoryID] == registeredID && (kind != baseCommitHistory || configuredBase(candidate) == branch) {
 				bindings = append(bindings, candidate)
 			}
 		}
@@ -374,8 +375,9 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 	return s.updateWorkerScoped(ctx, scope, func(st *domain.State) error {
 		// The repository may have been detached or moved while it was being read.
 		attached := false
+		repositoryIDs := historyRepositoryIDs(st)
 		for _, binding := range currentRepositoryBindings(st) {
-			if historyRepositoryID(st, binding.RepositoryID) == t.registeredID && binding.ConnectionID == t.conn.ID {
+			if repositoryIDs[binding.RepositoryID] == t.registeredID && binding.ConnectionID == t.conn.ID {
 				if _, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err == nil {
 					attached = true
 					break
@@ -448,13 +450,7 @@ func historyRepositoryID(st *domain.State, repositoryID string) string {
 }
 
 func attachedProducts(st *domain.State, registeredID string) []string {
-	set := map[string]bool{}
-	for _, repository := range st.Repositories {
-		if repository.DetachedAt == nil && historyRepositoryID(st, repository.ID) == registeredID {
-			set[repository.ProductID] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
+	return newHistoryLinker(st).attachedProducts(registeredID)
 }
 
 func registeredRepositoryByID(st *domain.State, repositoryID string) *domain.RegisteredRepository {
@@ -467,15 +463,7 @@ func registeredRepositoryByID(st *domain.State, repositoryID string) *domain.Reg
 }
 
 func usualProduct(st *domain.State, registeredID string) string {
-	registered := registeredRepositoryByID(st, registeredID)
-	attached := attachedProducts(st, registeredID)
-	if registered != nil && slices.Contains(attached, registered.DefaultProductID) {
-		return registered.DefaultProductID
-	}
-	if len(attached) == 1 {
-		return attached[0]
-	}
-	return ""
+	return newHistoryLinker(st).usualProduct(registeredID)
 }
 
 func historyError(err error) string {

@@ -96,6 +96,22 @@ func TestMergeRequestLinkRules(t *testing.T) {
 	}
 }
 
+func TestDetachedRepositoryHistoryLinksAreRefused(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 62, func(*domain.MergeRequestObservation) {})
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "base-link"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "sha-link"}})
+	detachedAt := historyNow
+	repositoryByID(&m.state, "source").DetachedAt = &detachedAt
+	for _, command := range []domain.Command{
+		{Action: "link_repository_history", Actor: "agent", ProductID: "p", FeatureID: "alpha", Data: map[string]any{"repository_id": "source", "merge_request": 62}},
+		{Action: "unlink_repository_history", Actor: "agent", ProductID: "p", Data: map[string]any{"repository_id": "source", "merge_request": 62}},
+	} {
+		if _, err := s.Execute(context.Background(), command); err == nil || !strings.Contains(err.Error(), "repository is detached") {
+			t.Fatalf("%s error = %v", command.Action, err)
+		}
+	}
+}
+
 func TestLinksFollowJiraKeyChanges(t *testing.T) {
 	s, m := linkFixture(t)
 	addMR(m, 5, func(r *domain.MergeRequestObservation) { r.Title = "NEW-1 later" })
@@ -161,8 +177,9 @@ func TestVisibleHistoryCandidatesDoNotMutateLinkerCache(t *testing.T) {
 	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "secret-feature", ProductID: "product-b"}, Status: "active"})
 	reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
 	link := domain.HistoryLinkResult{Candidates: []string{"alpha", "secret-feature"}}
-	first := visibleHistoryLink(reader, &m.state, "p", link)
-	second := visibleHistoryLink(reader, &m.state, "p", link)
+	products := newHistoryLinker(&m.state).products
+	first := visibleHistoryLink(reader, &m.state, "p", link, products)
+	second := visibleHistoryLink(reader, &m.state, "p", link, products)
 	if !slices.Equal(first.Candidates, []string{"alpha"}) || !slices.Equal(second.Candidates, first.Candidates) || !first.HiddenCandidates || !second.HiddenCandidates {
 		t.Fatalf("candidate visibility changed between reads: first=%+v second=%+v", first, second)
 	}
