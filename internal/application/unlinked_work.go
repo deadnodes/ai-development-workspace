@@ -17,9 +17,11 @@ import (
 var wholeIssueKey = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])([A-Z][A-Z0-9_]*-[0-9]+)`)
 
 type unlinkedWorkCursor struct {
-	Filters   domain.ListUnlinkedWorkRequest
-	Key       string
-	UpdatedAt time.Time
+	Filters     domain.ListUnlinkedWorkRequest
+	Key         string
+	UpdatedAt   time.Time
+	KnownPrefix bool
+	HasFeature  bool
 }
 
 func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWorkRequest) (domain.UnlinkedWorkPage, error) {
@@ -38,6 +40,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 	filters.Limit, filters.Cursor = 0, ""
 	after := ""
 	var afterTime time.Time
+	var cursorKnownPrefix, cursorHasFeature bool
 	if in.Cursor != "" {
 		raw, e := base64.RawURLEncoding.DecodeString(in.Cursor)
 		var c unlinkedWorkCursor
@@ -46,6 +49,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 		}
 		after = c.Key
 		afterTime = c.UpdatedAt
+		cursorKnownPrefix, cursorHasFeature = c.KnownPrefix, c.HasFeature
 	}
 	if in.Limit == 0 {
 		in.Limit = 25
@@ -112,6 +116,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 		}
 		names := historyRepositoryNames(st, in.ProductID)
 		groups := map[string]*domain.UnlinkedWorkGroup{}
+		groupRepositories := map[string]map[string]bool{}
 		for i := range st.MergeRequestObservations {
 			r := &st.MergeRequestObservations[i]
 			if r.ProductID != "" || r.IntegrationID != "" || !from.IsZero() && r.ProviderUpdatedAt.Before(from) || !to.IsZero() && !r.ProviderUpdatedAt.Before(to) {
@@ -164,7 +169,9 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 				if g == nil {
 					g = &domain.UnlinkedWorkGroup{Key: key, MergeRequests: []domain.UnlinkedMergeRequest{}}
 					groups[key] = g
+					groupRepositories[key] = map[string]bool{}
 				}
+				groupRepositories[key][r.RegisteredRepositoryID] = true
 				if key != "" {
 					prefix, _, _ := strings.Cut(key, "-")
 					g.KnownPrefix = known[prefix]
@@ -190,6 +197,25 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			for _, ref := range unique {
 				g.ExistingFeatures = append(g.ExistingFeatures, ref)
 			}
+			// A problem is reported only when no Feature of the group can be linked.
+			for _, ref := range g.ExistingFeatures {
+				problem := ""
+				if f := feature(st, ref.ID); f != nil && f.Status == "archived" {
+					problem = "feature_archived"
+				}
+				for repositoryID := range groupRepositories[key] {
+					if problem == "" && !linker.repoProducts[repositoryID][ref.ProductID] {
+						problem = "repository_not_attached"
+					}
+				}
+				if problem == "" {
+					g.LinkProblem = ""
+					break
+				}
+				if g.LinkProblem != "repository_not_attached" {
+					g.LinkProblem = problem
+				}
+			}
 			sort.Slice(g.ExistingFeatures, func(i, j int) bool { return g.ExistingFeatures[i].ID < g.ExistingFeatures[j].ID })
 			sort.Slice(g.MentionedIn, func(i, j int) bool { return g.MentionedIn[i].ID < g.MentionedIn[j].ID })
 		}
@@ -210,14 +236,15 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 		}
 		sort.Slice(ordered, func(i, j int) bool {
 			a, b := ordered[i], ordered[j]
-			if !a.MergeRequests[0].UpdatedAt.Equal(b.MergeRequests[0].UpdatedAt) {
-				return a.MergeRequests[0].UpdatedAt.After(b.MergeRequests[0].UpdatedAt)
-			}
-			return a.Key < b.Key
+			return unlinkedGroupLess(a, b, a.MergeRequests[0].UpdatedAt, b.MergeRequests[0].UpdatedAt)
 		})
 		for _, g := range ordered {
 			at := g.MergeRequests[0].UpdatedAt
-			if in.Cursor != "" && (at.After(afterTime) || at.Equal(afterTime) && g.Key <= after) {
+			cursorGroup := domain.UnlinkedWorkGroup{Key: after, KnownPrefix: cursorKnownPrefix, ExistingFeatures: make([]domain.UnlinkedFeatureRef, 0)}
+			if cursorHasFeature {
+				cursorGroup.ExistingFeatures = append(cursorGroup.ExistingFeatures, domain.UnlinkedFeatureRef{})
+			}
+			if in.Cursor != "" && !unlinkedGroupLess(cursorGroup, g, afterTime, at) {
 				continue
 			}
 			out.Items = append(out.Items, g)
@@ -231,13 +258,13 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			more := false
 			for _, g := range ordered {
 				at := g.MergeRequests[0].UpdatedAt
-				if at.Before(lastAt) || at.Equal(lastAt) && g.Key > last.Key {
+				if unlinkedGroupLess(last, g, lastAt, at) {
 					more = true
 					break
 				}
 			}
 			if more {
-				raw, _ := json.Marshal(unlinkedWorkCursor{filters, last.Key, lastAt})
+				raw, _ := json.Marshal(unlinkedWorkCursor{Filters: filters, Key: last.Key, UpdatedAt: lastAt, KnownPrefix: last.KnownPrefix, HasFeature: len(last.ExistingFeatures) > 0})
 				out.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
 			}
 		}
@@ -256,4 +283,18 @@ func issueKeysInText(text string) []string {
 		keys = append(keys, text[start:end])
 	}
 	return keys
+}
+
+func unlinkedGroupLess(a, b domain.UnlinkedWorkGroup, at, bt time.Time) bool {
+	if a.KnownPrefix != b.KnownPrefix {
+		return a.KnownPrefix
+	}
+	aHasFeature, bHasFeature := len(a.ExistingFeatures) > 0, len(b.ExistingFeatures) > 0
+	if aHasFeature != bHasFeature {
+		return !aHasFeature
+	}
+	if !at.Equal(bt) {
+		return at.After(bt)
+	}
+	return a.Key < b.Key
 }

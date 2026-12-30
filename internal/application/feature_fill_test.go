@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -109,6 +110,31 @@ func TestFillFeaturesMalformedItemFailsAlone(t *testing.T) {
 		if got[i].Created != wantCreated || (got[i].Error == "") != wantCreated {
 			t.Fatalf("item %d: %+v", i, got[i])
 		}
+	}
+	if !strings.Contains(got[2].Error, "unknown") {
+		t.Fatalf("unknown item field was not named: %q", got[2].Error)
+	}
+}
+
+func TestResumeIncludesCompletedAt(t *testing.T) {
+	s, m := linkFixture(t)
+	completedAt := historyNow
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "done", ProductID: "p"}, Title: "Done", Status: "completed", CompletedAt: &completedAt})
+	result, err := s.Resume(context.Background(), "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected map[string]any
+	if err := json.Unmarshal(raw, &projected); err != nil {
+		t.Fatal(err)
+	}
+	feature := projected["feature"].(map[string]any)
+	if feature["completed_at"] != completedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("resume completed_at=%v want %s", feature["completed_at"], completedAt.Format(time.RFC3339Nano))
 	}
 }
 
@@ -460,6 +486,12 @@ func TestReviewFeatureFalseRefusesReadyAndUnfinishedExecutionAndIsIdempotent(t *
 			if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: id, Data: map[string]any{"reviewed": false}}); err == nil || !strings.Contains(err.Error(), "cannot mark a Feature not reviewed") {
 				t.Fatalf("%s refusal: %v", id, err)
 			}
+		}
+		if err := store.Update(ctx, func(st *domain.State) error { st.IntegrationExecutions[0].State = "cancelled"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "running", Data: map[string]any{"reviewed": false}}); err != nil {
+			t.Fatalf("cancelled work cannot return to review: %v", err)
 		}
 		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ready", Data: map[string]any{"reviewed": nil}}); err == nil || !strings.Contains(err.Error(), "reviewed must be a boolean") {
 			t.Fatalf("null reviewed value accepted: %v", err)

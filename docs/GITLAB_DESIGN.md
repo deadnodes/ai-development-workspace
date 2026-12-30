@@ -71,6 +71,40 @@ Provider ports and data shapes: `internal/delivery/types.go:20-45,117-127`, `bra
 Current wiring: GitHub is the primary application provider (`cmd/server/main.go:171-172`); Forgejo currently enters the build/deployment configuration path (`main.go:185-212`). `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
 Scope of this document: design only; no live GitLab host was used.
 
+## History query and fill behavior
+
+Branch comparison resolves both refs to full SHAs, then reads
+`GET /projects/:id/repository/commits` with `ref_name=base..head` and
+`head..base`, `per_page=100`, and paged requests. The forward range supplies
+commit details; the reverse range supplies only the behind count. The GitLab
+Commits API documents `ref_name` as accepting a revision range. Each direction
+is bounded to 100 pages and fails clearly when the bound is reached. Forward
+commits are returned oldest first. Errors identify the HTTP method, path, and
+status or failure kind without exposing the host, query, token, or response
+body.
+
+`get_attention_required` returns one `UNLINKED_GIT_COMMITS` item per repository,
+with the total and up to five newest examples. Call `get_unlinked_git_commits`
+for the full list. Link derivation for repeated observations of the same commit
+is cached within the query. Failed repository Git refreshes are grouped by
+repository, show the latest failure and failure count, and disappear after a
+later successful refresh. Git and runtime refresh failures use their own
+failure reasons rather than being reported as deployment failures.
+
+`list_unlinked_work` sets `link_problem` to `feature_archived` or
+`repository_not_attached` when a group has an existing Feature that cannot be
+linked and no other Feature of the group can. Groups without Features sort first, groups with Features follow, and
+groups with `known_prefix=false` sort last. Pagination uses this same order.
+
+`fill_features` item fields are `title`, `problem`, `goal`, `jira_keys`, and
+`status` (required); `context` and `requirements` are optional; `completed_at`
+is required when status is `completed`. Unknown item fields are named in the
+per-item error. `filled_from.actor` is the signed-in identity, not the supplied
+actor. The embedded `rcp-fill-features` skill reports rejected issues whose
+merge requests closed without merging and creates a Feature for a merge request
+without an issue key only when the person asks. `resume` includes a completed
+Feature's `completed_at`.
+
 ## Decisions (coordinator, 2026-12-11)
 
 1. GitLab API v4, CE and EE, self-managed and gitlab.com. Approvals come from the MR approvals endpoint when it exists; if the tier does not expose it, approval state is `unknown`, never `approved`.

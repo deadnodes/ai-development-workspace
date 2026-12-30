@@ -138,6 +138,7 @@ type UnlinkedWorkPage struct {
 
 type UnlinkedWorkGroup struct {
 	Key                string                 `json:"key"`
+	LinkProblem        string                 `json:"link_problem,omitempty"`
 	MergeRequests      []UnlinkedMergeRequest `json:"merge_requests"`
 	MergeRequestsTotal int                    `json:"merge_requests_total"`
 	KnownPrefix        bool                   `json:"known_prefix"`

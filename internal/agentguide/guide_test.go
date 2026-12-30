@@ -100,6 +100,21 @@ func TestBuiltInRoleSkillsAreRegistered(t *testing.T) {
 	}
 }
 
+func TestFillFeaturesSkillAndServerInstruction(t *testing.T) {
+	skill, ok := Lookup(FillFeaturesSkillName)
+	if !ok {
+		t.Fatal("missing rcp-fill-features")
+	}
+	for _, rule := range []string{"completed_at", "rejected issue whose merge requests were closed without merging", "only when the person asks for it"} {
+		if !strings.Contains(skill.Content, rule) {
+			t.Fatalf("fill features skill missing %q", rule)
+		}
+	}
+	if !strings.HasPrefix(Instructions, `Call get_agent_skill(name="rcp-fill-features")`) {
+		t.Fatal("server instructions do not name the skill near the start")
+	}
+}
+
 func TestDeliveryCloseDeploymentGuidance(t *testing.T) {
 	skill, ok := Lookup(DeliverySkillName)
 	if !ok {
