@@ -121,9 +121,12 @@ func decode(data map[string]any, v any) error {
 	if e != nil {
 		return invalid("invalid data")
 	}
+	return decodeStrict(b, v)
+}
+func decodeStrict(b []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if e = d.Decode(v); e != nil {
+	if e := d.Decode(v); e != nil {
 		return invalid("invalid fields: %v", e)
 	}
 	return nil
@@ -139,12 +142,19 @@ func decodeWritable(data map[string]any, v any, fields ...string) error {
 func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 	if c.Action == "fill_features" {
 		var input struct {
-			Items []domain.FillFeatureItem `json:"items"`
+			Items []json.RawMessage `json:"items"`
 		}
 		if err := decodeWritable(c.Data, &input, "items"); err != nil {
 			return nil, err
 		}
-		return s.FillFeatures(ctx, c.ProductID, c.Actor, input.Items)
+		// Each item is decoded alone, so a malformed one fails only itself.
+		items := make([]domain.FillFeatureItem, len(input.Items))
+		for i, raw := range input.Items {
+			if err := decodeStrict(raw, &items[i]); err != nil {
+				items[i] = domain.FillFeatureItem{DecodeError: err.Error()}
+			}
+		}
+		return s.FillFeatures(ctx, c.ProductID, c.Actor, items)
 	}
 	if c.Action == "review_feature" {
 		return s.ReviewFeature(ctx, c.FeatureID, c.Actor)

@@ -89,6 +89,28 @@ func TestFillFeaturesItemErrorsDoNotAbortBatch(t *testing.T) {
 	}
 }
 
+func TestFillFeaturesMalformedItemFailsAlone(t *testing.T) {
+	s, _ := linkFixture(t)
+	item := func(key string, extra map[string]any) map[string]any {
+		out := map[string]any{"title": key, "problem": "p", "goal": "g", "jira_keys": []string{key}, "status": "active"}
+		for name, value := range extra {
+			out[name] = value
+		}
+		return out
+	}
+	items := []any{item("SHAPE-1", nil), item("SHAPE-2", map[string]any{"requirements": 123}), item("SHAPE-3", map[string]any{"unknown": true}), "not an object", item("SHAPE-4", nil)}
+	out, err := s.Execute(context.Background(), domain.Command{Action: "fill_features", Actor: "agent/a", ProductID: "p", Data: map[string]any{"items": items}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.([]domain.FillFeatureResult)
+	for i, wantCreated := range []bool{true, false, false, false, true} {
+		if got[i].Created != wantCreated || (got[i].Error == "") != wantCreated {
+			t.Fatalf("item %d: %+v", i, got[i])
+		}
+	}
+}
+
 func TestFailedCompletedFillLeavesNoFeatureEventOrLinkerEntry(t *testing.T) {
 	s, m := linkFixture(t)
 	failed := fillItem("RETRY-1", "completed")

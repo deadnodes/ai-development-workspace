@@ -27,6 +27,11 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 		}
 		for index, item := range items {
 			result := domain.FillFeatureResult{}
+			if item.DecodeError != "" {
+				result.Error = item.DecodeError
+				results[index] = result
+				continue
+			}
 			keys, err := domain.NormalizeJiraKeys(item.JiraKeys)
 			if err != nil || len(keys) == 0 {
 				result.Error = "jira_keys must contain at least one valid issue key"

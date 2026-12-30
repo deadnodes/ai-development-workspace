@@ -67,6 +67,8 @@ type FillFeatureItem struct {
 	JiraKeys     []string `json:"jira_keys"`
 	Status       string   `json:"status"`
 	CompletedAt  string   `json:"completed_at,omitempty"`
+	// DecodeError is set when the item could not be read; it becomes its result.
+	DecodeError string `json:"-"`
 }
 
 type FillFeatureResult struct {
