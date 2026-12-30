@@ -155,15 +155,6 @@ func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 		if authErr := authorizeCommandExtra(ctx, &st, c); authErr != nil {
 			return nil, authErr
 		}
-		if !input.DryRun {
-			if f := feature(&st, c.FeatureID); f != nil && f.ProductID == c.ProductID {
-				plan, planErr := planMoveFeature(st, c.FeatureID, c.ProductID, input.AttachRepositories)
-				if planErr != nil {
-					return nil, planErr
-				}
-				return plan.result, nil
-			}
-		}
 		if input.DryRun {
 			out, applyErr := planMoveFeatureCommand(&st, c)
 			return out, applyErr

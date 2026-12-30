@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 	"slices"
 )
@@ -216,8 +217,8 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 			if kind == "events" {
 				table = "events"
 				// Events keep the Product they were written in; the Feature may have moved since.
-				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND product_id <> ALL($3::text[]) AND coalesce(document->'data'->'data'->>'from_product_id','') <> ALL($3::text[])`
-				args = append(args, hidden)
+				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND NOT EXISTS(SELECT 1 FROM unnest(ARRAY[product_id,document->'data'->'data'->>'from_product_id']) AS written(id) WHERE coalesce(written.id,'') <> '' AND (written.id = ANY($3::text[]) OR $4::boolean AND NOT EXISTS(SELECT 1 FROM records p WHERE p.kind='products' AND p.id=written.id)))`
+				args = append(args, hidden, auth.RequiresExistingProduct(ctx))
 				order = "sequence"
 			}
 			column := uiMemorySQL

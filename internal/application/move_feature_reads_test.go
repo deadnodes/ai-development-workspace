@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"releasecontrol/internal/auth"
@@ -155,6 +156,43 @@ func TestMoveFeatureHistoryInUIAndPrivateSourceAcrossStores(t *testing.T) {
 			}
 			if len(ui.State.Features) != 1 || ui.State.Features[0].ID != "moving" {
 				t.Fatalf("%s: moved Feature is missing from its page: %+v", id, ui.State.Features)
+			}
+		}
+		// Deleting the private source must not open what was written in it.
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = slices.DeleteFunc(st.Products, func(p domain.Product) bool { return p.ID == "old" })
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := s.State(admin("stranger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := actions(state.Events); len(got) != 0 {
+			t.Fatalf("private history visible after the source was deleted: %v", got)
+		}
+		if _, ok := store.(*memoryStore); !ok {
+			ui, err := s.UIState(admin("stranger"), "new", "moving")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := actions(ui.State.Events); len(got) != 0 {
+				t.Fatalf("Feature page shows private history after the source was deleted: %v", got)
+			}
+		}
+		if reader, ok := store.(referenceReader); ok {
+			raw, err := store.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range raw.Events {
+				if event.FeatureID != "moving" {
+					continue
+				}
+				if refs, err := reader.ReadReferences(admin("stranger"), []string{event.ID}); err == nil && len(refs.Events) != 0 {
+					t.Fatalf("ReadReferences opened private event %s: %+v", event.Action, refs.Events)
+				}
 			}
 		}
 	})

@@ -162,8 +162,12 @@ func TestMoveFeatureMovesIDsAndPreservesOldEventProduct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projected.Events) != 6 {
-		t.Fatalf("target Product cannot see old Feature events: %+v", projected.Events)
+	if len(projected.Events) != 1 || len(projected.Features) != 1 {
+		t.Fatalf("reader of the target Product alone sees source Product events or no Feature: %+v", projected)
+	}
+	both := auth.WithPrincipal(context.Background(), auth.Principal{Kind: "human", ID: "both", Role: "member", Products: []string{"p", "q"}, Permissions: []string{"read"}})
+	if projected, err = s.State(both); err != nil || len(projected.Events) != len(store.state.Events) {
+		t.Fatalf("reader of both Products lost events: %+v %v", projected.Events, err)
 	}
 	oldReader := auth.WithPrincipal(context.Background(), auth.Principal{Kind: "human", ID: "old-reader", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}})
 	projected, err = s.State(oldReader)
@@ -544,12 +548,17 @@ func TestMoveFeatureEventScopeAndPrivateProductVisibilityAcrossStores(t *testing
 			t.Fatal(err)
 		}
 		newReader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "new-reader", Kind: "human", Role: "member", Products: []string{"new"}, Permissions: []string{"read"}})
+		bothReader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "both-reader", Kind: "human", Role: "member", Products: []string{"old", "new"}, Permissions: []string{"read"}})
 		oldReader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "old-reader", Kind: "human", Role: "member", Products: []string{"old"}, Permissions: []string{"read"}})
 		newState, err := s.State(newReader)
 		if err != nil {
 			t.Fatal(err)
 		}
 		oldState, err := s.State(oldReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bothState, err := s.State(bothReader)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -561,8 +570,8 @@ func TestMoveFeatureEventScopeAndPrivateProductVisibilityAcrossStores(t *testing
 			}
 			return false
 		}
-		if !contains(newState.Events, "old-feature-event") || contains(oldState.Events, "old-feature-event") {
-			t.Fatalf("moved Feature event did not follow current Product: new=%+v old=%+v", newState.Events, oldState.Events)
+		if !contains(bothState.Events, "old-feature-event") || contains(newState.Events, "old-feature-event") || contains(oldState.Events, "old-feature-event") {
+			t.Fatalf("moved Feature event needs both Products: both=%+v new=%+v old=%+v", bothState.Events, newState.Events, oldState.Events)
 		}
 		admin := auth.WithPrincipal(context.Background(), auth.Principal{ID: "instance-admin", Kind: "human", Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "admin"}})
 		adminState, err := s.State(admin)

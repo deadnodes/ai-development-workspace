@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 	"slices"
 )
@@ -212,8 +213,8 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 			if kind == "events" {
 				table = "events"
 				// Events keep the Product they were written in; the Feature may have moved since.
-				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND product_id NOT IN (SELECT value FROM json_each($3)) AND coalesce(document->'data'->'data'->>'from_product_id','') NOT IN (SELECT value FROM json_each($3))`
-				args = append(args, hidden)
+				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND NOT EXISTS(SELECT 1 FROM json_each(json_array(product_id,document->'data'->'data'->>'from_product_id')) AS written WHERE coalesce(written.value,'') <> '' AND (written.value IN (SELECT value FROM json_each($3)) OR $4 AND NOT EXISTS(SELECT 1 FROM records p WHERE p.kind='products' AND p.id=written.value)))`
+				args = append(args, hidden, auth.RequiresExistingProduct(ctx))
 				order = "sequence"
 			}
 			column := sqliteUIMemorySQL

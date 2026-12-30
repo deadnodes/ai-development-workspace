@@ -118,10 +118,9 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 	out := st
 	sv := reflect.ValueOf(st)
 	ov := reflect.ValueOf(&out).Elem()
-	visibleProducts, hiddenProducts := map[string]bool{}, map[string]bool{}
+	visibleProducts := map[string]bool{}
 	for i := range st.Products {
 		pr := &st.Products[i]
-		hiddenProducts[pr.ID] = !productVisibleTo(ctx, pr)
 		if (allowedProduct(p, pr.ID) || instanceAdmin(p)) && productVisibleTo(ctx, pr) {
 			visibleProducts[pr.ID] = true
 		}
@@ -178,9 +177,12 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 					return false
 				}
 			case domain.Event:
-				// A move does not open what was written in a private Product.
-				if hiddenProducts[item.ProductID] || hiddenProducts[eventText(item, "from_product_id")] {
-					return false
+				// A move opens nothing: old events need the Product they were written in
+				// as well as the current Product of the Feature.
+				for _, written := range []string{item.ProductID, eventText(item, "from_product_id")} {
+					if written != "" && !visibleProducts[written] {
+						return false
+					}
 				}
 				if item.FeatureID != "" || item.Action == "approve_idea_promotion" {
 					featureID := item.FeatureID

@@ -85,7 +85,7 @@ Scope of this document: design only; no live GitLab host was used.
 
 ### Moving a Feature
 
-`move_feature` transfers an eligible Feature and its planning records between Products while retaining record IDs and event provenance. It refuses when delivery or execution records refer to the Feature or its Integrations. Callers run `dry_run` first to inspect moved counts, blockers and required repository attachments. Moving requires write access and visibility in both Products; moving private work to a shared Product also requires the source owner. Feature events follow the current Product for scoped reads while retaining their original recorded Product.
+`move_feature` transfers an eligible Feature and its planning records between Products while retaining record IDs and event provenance. It refuses when delivery or execution records refer to the Feature or its Integrations. Callers run `dry_run` first to inspect moved counts, blockers and required repository attachments. Moving requires write access and visibility in both Products; moving private work to a shared Product also requires the source owner. Old events are never rewritten: a reader sees them only with access to both the Product they were written in and the current Product of the Feature.
 
 RCP records every merge request of every attached project, with or without an
 Integration. History belongs to the registered repository, so a repository
