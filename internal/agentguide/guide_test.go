@@ -37,10 +37,10 @@ func TestCanonicalSkillProvenance(t *testing.T) {
 		Name, Commit, Path, SHA256 string
 		LocalAmendments            string `json:"local_amendments"`
 	}
-	if json.Unmarshal(raw, &sources) != nil || len(sources) != 6 {
+	if json.Unmarshal(raw, &sources) != nil || len(sources) != 7 {
 		t.Fatal("invalid skill provenance")
 	}
-	expected := map[string]bool{SkillName: true, DeliverySkillName: true, ExecutionSkillName: true, OrchestratorSkillName: true, WorkerSkillName: true, OwnerQuestionsSkillName: true}
+	expected := map[string]bool{SkillName: true, DeliverySkillName: true, ExecutionSkillName: true, OrchestratorSkillName: true, WorkerSkillName: true, OwnerQuestionsSkillName: true, FillFeaturesSkillName: true}
 	for _, source := range sources {
 		_, ok := expected[source.Name]
 		if !ok {
@@ -95,7 +95,7 @@ func TestBuiltInRoleSkillsAreRegistered(t *testing.T) {
 			t.Fatalf("missing built-in skill %q", name)
 		}
 	}
-	if len(Get().Skills) != 6 || len(Get().AllSkills()) != 6 {
+	if len(Get().Skills) != 7 || len(Get().AllSkills()) != 7 {
 		t.Fatal("built-in kit is incomplete")
 	}
 }

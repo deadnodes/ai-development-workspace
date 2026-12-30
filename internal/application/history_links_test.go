@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,178 @@ func TestDetachedRepositoryHistoryLinksAreRefused(t *testing.T) {
 	} {
 		if _, err := s.Execute(context.Background(), command); err == nil || !strings.Contains(err.Error(), "repository is detached") {
 			t.Fatalf("%s error = %v", command.Action, err)
+		}
+	}
+}
+
+func TestListUnlinkedWorkIssueKeyRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, branch, message string
+		prefixes                     []string
+		want                         []string
+	}{
+		{"whole number", "NEW-12", "", "", nil, []string{"NEW-12"}},
+		{"not a longer number", "NEW-123", "", "", nil, []string{"NEW-123"}},
+		{"branch only", "Change", "fix/NEW-12-work", "", nil, []string{"NEW-12"}},
+		{"two title keys", "NEW-12 and NEW-123", "", "", nil, []string{"NEW-12", "NEW-123"}},
+		{"CVE is not an issue key", "CVE-2026-1234", "", "", nil, []string{""}},
+		{"lower known prefix", "abc-77 fix", "", "", nil, []string{"ABC-77"}},
+		{"lower unknown prefix", "xyz-12 fix", "", "", nil, []string{""}},
+		{"lower explicit prefix", "xyz-12 fix", "", "", []string{"XYZ"}, []string{"XYZ-12"}},
+		{"zero issue number", "ABC-0", "", "", nil, []string{""}},
+		{"long prefix", "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJK-12", "", "", nil, []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := linkFixture(t)
+			addMR(m, 70, func(r *domain.MergeRequestObservation) {
+				r.Title, r.SourceBranch, r.Commits = tc.title, tc.branch, []delivery.CommitInfo{{Message: tc.message}}
+			})
+			page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p", KeyPrefixes: tc.prefixes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []string{}
+			for _, g := range page.Items {
+				got = append(got, g.Key)
+			}
+			slices.Sort(got)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("keys %v want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestVisibleAmbiguousHistoryLinkDoesNotMutateLinkerCache(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "hidden-candidate", ProductID: "product-b"}, Title: "Hidden", JiraKeys: []string{"SHARED-1"}, Status: "active"})
+	addMR(m, 73, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	linker := newHistoryLinker(&m.state)
+	row := &m.state.MergeRequestObservations[len(m.state.MergeRequestObservations)-1]
+	first := visibleHistoryLink(ctx, &m.state, "p", linker.mergeRequest(row), linker.products)
+	second := visibleHistoryLink(ctx, &m.state, "p", linker.mergeRequest(row), linker.products)
+	if !reflect.DeepEqual(first, second) || !slices.Equal(first.Candidates, []string{"beta", "gamma"}) || !first.HiddenCandidates {
+		t.Fatalf("repeated visible answers differ: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestListUnlinkedWorkIncludesAmbiguousLinkCandidates(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 72, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })
+	page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range page.Items {
+		if group.Key == "SHARED-1" {
+			ids := []string{}
+			for _, f := range group.ExistingFeatures {
+				ids = append(ids, f.ID)
+			}
+			slices.Sort(ids)
+			if !slices.Equal(ids, []string{"beta", "gamma"}) {
+				t.Fatalf("candidates %v", ids)
+			}
+			return
+		}
+	}
+	t.Fatal("SHARED-1 group missing")
+}
+
+func TestUnlinkedWorkMatchesUnlinkedMergeRequestListingForSharedRepository(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	productByID(m.state, "product-b").Visibility = "private"
+	productByID(m.state, "product-b").Owner = "alice"
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "hidden-shared", ProductID: "product-b"}, Title: "Hidden", Status: "active", JiraKeys: []string{"SHARED-1"}})
+	addMR(m, 74, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })
+	addMR(m, 75, func(r *domain.MergeRequestObservation) { r.Title = "No key" })
+	ctx := context.Background()
+	compare := func(want int) {
+		t.Helper()
+		listed, err := s.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: "p", Link: "unlinked", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups, err := s.ListUnlinkedWork(ctx, domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listedIDs := []string{}
+		for _, item := range listed.Items {
+			listedIDs = append(listedIDs, item.ID)
+		}
+		groupIDs := []string{}
+		for _, group := range groups.Items {
+			for _, item := range group.MergeRequests {
+				groupIDs = append(groupIDs, item.ID)
+			}
+		}
+		slices.Sort(listedIDs)
+		slices.Sort(groupIDs)
+		if !slices.Equal(listedIDs, groupIDs) || len(groupIDs) != want {
+			t.Fatalf("unlinked rows differ: list=%v groups=%v want=%d", listedIDs, groupIDs, want)
+		}
+	}
+	compare(2)
+	registeredID := historyRepositoryID(&m.state, "source")
+	registeredRepositoryByID(&m.state, registeredID).DefaultProductID = "product-b"
+	compare(0)
+	registeredRepositoryByID(&m.state, registeredID).DefaultProductID = ""
+	compare(2)
+}
+
+func TestListUnlinkedWorkCapsMergeRequestsPerGroup(t *testing.T) {
+	s, m := linkFixture(t)
+	for n := 1; n <= 25; n++ {
+		addMR(m, n, func(r *domain.MergeRequestObservation) {
+			r.Title = "BATCH-1"
+			r.ProviderUpdatedAt = historyNow.Add(time.Duration(n) * time.Minute)
+		})
+	}
+	page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Key != "BATCH-1" || len(page.Items[0].MergeRequests) != 20 || page.Items[0].MergeRequestsTotal != 25 {
+		t.Fatalf("group cap: %+v", page)
+	}
+}
+
+func TestListUnlinkedWorkHandlesLargeHistory(t *testing.T) {
+	s, m := linkFixture(t)
+	for n := 1; n <= 10000; n++ {
+		addMR(m, n, func(r *domain.MergeRequestObservation) {
+			r.Title = "BATCH-1"
+			r.ProviderUpdatedAt = historyNow.Add(time.Duration(n) * time.Second)
+		})
+	}
+	page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Key != "BATCH-1" || len(page.Items[0].MergeRequests) != 20 {
+		t.Fatalf("large history result: groups=%d rows=%d", len(page.Items), len(page.Items[0].MergeRequests))
+	}
+}
+
+func TestListUnlinkedWorkDoesNotNameHiddenFeatures(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "hidden-key", ProductID: "product-b"}, Title: "Secret", Status: "active", JiraKeys: []string{"NEW-12"}})
+	addMR(m, 71, func(r *domain.MergeRequestObservation) { r.Title = "NEW-12" })
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	page, err := s.ListUnlinkedWork(ctx, domain.ListUnlinkedWorkRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range page.Items {
+		if g.Key == "NEW-12" && (len(g.ExistingFeatures) != 0 || len(g.MentionedIn) != 0) {
+			t.Fatalf("hidden Feature leaked: %+v", g)
 		}
 	}
 }

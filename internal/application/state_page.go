@@ -22,11 +22,12 @@ type stateMetadataReader interface {
 	ReadStateMetadata(context.Context, domain.StateMetadataRequest) (domain.StateMetadata, error)
 }
 type stateCursor struct {
-	Version    int    `json:"v"`
-	Collection string `json:"collection"`
-	ProductID  string `json:"product_id"`
-	FeatureID  string `json:"feature_id"`
-	LastID     string `json:"last_id"`
+	Version     int    `json:"v"`
+	Collection  string `json:"collection"`
+	ProductID   string `json:"product_id"`
+	FeatureID   string `json:"feature_id"`
+	NotReviewed bool   `json:"not_reviewed"`
+	LastID      string `json:"last_id"`
 }
 
 func stateID(s string) bool {
@@ -46,7 +47,10 @@ func (s *Service) StatePage(ctx context.Context, in domain.StatePageRequest) (do
 	if in.Limit < 1 || in.Limit > 100 {
 		return out, invalid("get_state limit must be 1..100")
 	}
-	q := domain.StateMetadataRequest{ProductID: in.ProductID, FeatureID: in.FeatureID, Collection: "products", Limit: in.Limit + 1}
+	if in.NotReviewed && (in.ProductID == "" || in.FeatureID != "") {
+		return out, invalid("not_reviewed requires product_id and a Feature list")
+	}
+	q := domain.StateMetadataRequest{ProductID: in.ProductID, FeatureID: in.FeatureID, Collection: "products", Limit: in.Limit + 1, NotReviewed: in.NotReviewed}
 	if principal, ok := auth.FromContext(ctx); ok && !instanceAdmin(principal) && !slices.Contains(principal.Products, "*") {
 		q.RestrictProducts = true
 		q.AllowedProductIDs = append([]string{}, principal.Products...)
@@ -73,7 +77,7 @@ func (s *Service) StatePage(ctx context.Context, in domain.StatePageRequest) (do
 		}
 		canon, _ := json.Marshal(c)
 		last, lastErr := base64.RawURLEncoding.Strict().DecodeString(c.LastID)
-		if !bytes.Equal(canon, raw) || c.Version != 1 || c.Collection != q.Collection || c.ProductID != encodeCursorID(in.ProductID) || c.FeatureID != encodeCursorID(in.FeatureID) || lastErr != nil || encodeCursorID(string(last)) != c.LastID || !stateID(string(last)) {
+		if !bytes.Equal(canon, raw) || c.Version != 1 || c.Collection != q.Collection || c.ProductID != encodeCursorID(in.ProductID) || c.FeatureID != encodeCursorID(in.FeatureID) || c.NotReviewed != in.NotReviewed || lastErr != nil || encodeCursorID(string(last)) != c.LastID || !stateID(string(last)) {
 			return out, invalid("get_state cursor is invalid or belongs to another scope")
 		}
 		q.AfterID = string(last)
@@ -136,7 +140,7 @@ func (s *Service) StatePage(ctx context.Context, in domain.StatePageRequest) (do
 		if c.ID <= last {
 			return domain.StatePage{}, invalid("bounded metadata reader returned unordered identities")
 		}
-		if q.Collection == "features" && c.ProductID != in.ProductID || q.Collection == "integrations" && (c.FeatureID != in.FeatureID || meta.Product == nil || c.ProductID != meta.Product.ID) {
+		if q.Collection == "features" && (c.ProductID != in.ProductID || in.NotReviewed && !c.NotReviewed) || q.Collection == "integrations" && (c.FeatureID != in.FeatureID || meta.Product == nil || c.ProductID != meta.Product.ID) {
 			return domain.StatePage{}, invalid("bounded metadata reader returned a record outside requested scope")
 		}
 		if i >= in.Limit {
@@ -203,7 +207,7 @@ func truncateStateLabel(s string, truncated bool) (string, bool) {
 func encodeStateCursor(q domain.StateMetadataRequest, last string) string {
 	// Encode each exact ID before JSON so control characters cannot expand a
 	// 128-byte identity sixfold and exceed the cursor's accepted input limit.
-	b, _ := json.Marshal(stateCursor{1, q.Collection, encodeCursorID(q.ProductID), encodeCursorID(q.FeatureID), encodeCursorID(last)})
+	b, _ := json.Marshal(stateCursor{Version: 1, Collection: q.Collection, ProductID: encodeCursorID(q.ProductID), FeatureID: encodeCursorID(q.FeatureID), LastID: encodeCursorID(last), NotReviewed: q.NotReviewed})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 

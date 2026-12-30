@@ -40,5 +40,12 @@
     "path": "internal/agentguide/skills/rcp-owner-questions/SKILL.md",
     "sha256": "b4c8860d017911053222f8b0c2538868c0dcf139ebc920f6207ea5accdd8ee61",
     "local_amendments": "RCP owner question workflow maintained in this repository."
+  },
+  {
+    "name": "rcp-fill-features",
+    "commit": "local-amendment",
+    "path": "internal/agentguide/skills/rcp-fill-features/SKILL.md",
+    "sha256": "ccd9d41ebc2f13ed05005d0921c6349123985b68020db53c92124b02ca135461",
+    "local_amendments": "Installation-neutral Feature intake and review guidance maintained in this repository."
   }
 ]

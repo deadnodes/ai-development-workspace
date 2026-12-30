@@ -17,7 +17,7 @@ type statePageService interface {
 }
 
 func registerStateNavigationTool(server *mcp.Server, service Service) {
-	server.AddTool(&mcp.Tool{Name: "get_state", Description: "Compact bounded navigation only: {} lists Products; product_id lists Features; feature_id lists Integrations with parent identities. Optional limit (1..100, default25) and scope-bound cursor. No raw state, history, credentials or readiness proof. Use scoped context/query tools for detail; operator backup for exports.", InputSchema: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"product_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "feature_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 2048}}}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	server.AddTool(&mcp.Tool{Name: "get_state", Description: "Compact bounded navigation only: {} lists Products; product_id lists Features; feature_id lists Integrations with parent identities. not_reviewed filters filled Features awaiting review. Optional limit (1..100, default25) and scope-bound cursor. No raw state, history, credentials or readiness proof. Use scoped context/query tools for detail; operator backup for exports.", InputSchema: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"product_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "feature_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}, "not_reviewed": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 2048}}}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		fail := func(message string) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}, nil
 		}
@@ -92,6 +92,8 @@ func decodeStatePageArguments(raw json.RawMessage) (domain.StatePageRequest, err
 			if out.Cursor == "" {
 				return out, bad
 			}
+		case "not_reviewed":
+			e = d.Decode(&out.NotReviewed)
 		case "limit":
 			var v json.RawMessage
 			e = d.Decode(&v)

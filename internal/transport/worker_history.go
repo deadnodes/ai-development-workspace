@@ -114,6 +114,10 @@ func strconvQueryHistory(r *http.Request) (map[string]any, error) {
 		return nil, e
 	}
 	for k, v := range q {
+		if k == "key_prefixes" {
+			values[k] = v
+			continue
+		}
 		if len(v) != 1 {
 			return nil, errors.New("duplicate worker history argument")
 		}

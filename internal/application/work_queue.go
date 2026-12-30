@@ -60,6 +60,9 @@ func nextWork(st *domain.State, user, productID string, visible func(string) boo
 		executions[execution.IntegrationID] = execution
 	}
 	for _, parent := range parents {
+		if parent.AwaitingReview() {
+			continue
+		}
 		base := workItem{ProductID: parent.ProductID, FeatureID: parent.ID, FeatureTitle: parent.Title}
 		appendItem := func(item workItem, reason string) {
 			if item.Reason != "" {
@@ -205,7 +208,20 @@ func userWakeTarget(registration domain.UserOrchestrator) domain.ExecutionWakeTa
 	return domain.ExecutionWakeTarget{Kind: registration.Harness.Kind, SessionRef: registration.Harness.SessionRef, TmuxTarget: registration.Harness.TmuxTarget, Source: "user_orchestrator"}
 }
 
+// A filled Feature gives no work until a person has reviewed it.
+func eventAwaitsReview(st *domain.State, event domain.ExecutionEvent) bool {
+	featureID := event.FeatureID
+	if child := integration(st, event.IntegrationID); featureID == "" && child != nil {
+		featureID = child.FeatureID
+	}
+	parent := feature(st, featureID)
+	return parent != nil && parent.AwaitingReview()
+}
+
 func raiseWorkEvent(st *domain.State, registration *domain.UserOrchestrator, event domain.ExecutionEvent, now time.Time) {
+	if eventAwaitsReview(st, event) {
+		return
+	}
 	registration.Generation++
 	wake := userWakeTarget(*registration)
 	event.ID, event.Owner, event.RegistrationID, event.Type = id(), registration.UserID, registration.ID, "work_available"
@@ -356,7 +372,7 @@ func wakeQuestionOwner(st *domain.State, question domain.Memory, now time.Time) 
 }
 
 func wakeUserContinuation(st *domain.State, owner string, trigger domain.ExecutionEvent, now time.Time) {
-	if owner == "" {
+	if owner == "" || eventAwaitsReview(st, trigger) {
 		return
 	}
 	if trigger.IntegrationID != "" {

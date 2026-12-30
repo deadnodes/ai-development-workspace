@@ -122,6 +122,49 @@ type MergeRequestPage struct {
 	Sync       []RepositorySyncState `json:"sync"`
 }
 
+type ListUnlinkedWorkRequest struct {
+	ProductID   string   `json:"product_id"`
+	UpdatedFrom string   `json:"updated_from,omitempty"`
+	UpdatedTo   string   `json:"updated_to,omitempty"`
+	KeyPrefixes []string `json:"key_prefixes,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	Cursor      string   `json:"cursor,omitempty"`
+}
+
+type UnlinkedWorkPage struct {
+	Items      []UnlinkedWorkGroup `json:"items"`
+	NextCursor string              `json:"next_cursor,omitempty"`
+}
+
+type UnlinkedWorkGroup struct {
+	Key                string                 `json:"key"`
+	MergeRequests      []UnlinkedMergeRequest `json:"merge_requests"`
+	MergeRequestsTotal int                    `json:"merge_requests_total"`
+	KnownPrefix        bool                   `json:"known_prefix"`
+	ExistingFeatures   []UnlinkedFeatureRef   `json:"existing_features"`
+	MentionedIn        []UnlinkedFeatureRef   `json:"mentioned_in"`
+}
+
+type UnlinkedMergeRequest struct {
+	ID          string     `json:"-"`
+	Repository  string     `json:"repository"`
+	Number      int        `json:"number"`
+	Title       string     `json:"title"`
+	State       string     `json:"state"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	MergedAt    *time.Time `json:"merged_at,omitempty"`
+	CommitCount int        `json:"commit_count"`
+	URL         string     `json:"url"`
+}
+
+type UnlinkedFeatureRef struct {
+	ID        string `json:"id"`
+	ProductID string `json:"product_id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+}
+
 // ParseTimeOrDate accepts RFC 3339 or YYYY-MM-DD (midnight UTC).
 func ParseTimeOrDate(value string) (time.Time, error) {
 	if at, err := time.Parse(time.DateOnly, value); err == nil {

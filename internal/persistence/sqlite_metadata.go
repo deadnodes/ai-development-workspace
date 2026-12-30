@@ -12,12 +12,13 @@ const sqliteStateCardColumns = `substr(id,1,129), substr(coalesce(product_id,'')
 CASE WHEN kind='products' THEN coalesce(nullif(document->>'visibility',''),'shared') ELSE '' END,
 CASE WHEN kind='products' THEN substr(coalesce(document->>'owner',''),1,129) ELSE '' END,
 CASE WHEN kind='products' THEN (SELECT json_group_array(substr(value,1,129)) FROM (SELECT value FROM json_each(document,'$.members') WHERE type='text' ORDER BY key LIMIT 129)) ELSE '[]' END,
-CASE WHEN kind IN ('features','integrations') THEN (SELECT json_group_array(substr(value,1,64)) FROM (SELECT value FROM json_each(document,'$.jira_keys') WHERE type='text' ORDER BY key LIMIT 50)) ELSE '[]' END`
+CASE WHEN kind IN ('features','integrations') THEN (SELECT json_group_array(substr(value,1,64)) FROM (SELECT value FROM json_each(document,'$.jira_keys') WHERE type='text' ORDER BY key LIMIT 50)) ELSE '[]' END,
+(kind='features' AND json_type(document,'$.filled_from') IS NOT NULL AND json_extract(document,'$.reviewed_at') IS NULL)`
 
 func scanSQLiteStateCard(row interface{ Scan(...any) error }) (domain.StateCard, error) {
 	var c domain.StateCard
 	var members, jiraKeys []byte
-	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &members, &jiraKeys)
+	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &members, &jiraKeys, &c.NotReviewed)
 	if e == nil && string(members) != "[]" {
 		e = json.Unmarshal(members, &c.Members)
 	}
@@ -85,7 +86,7 @@ func (s *SQLiteStore) ReadStateMetadata(ctx context.Context, q domain.StateMetad
 	case "products":
 		rows, e = tx.Query(ctx, `SELECT `+sqliteStateCardColumns+` FROM records WHERE kind='products' AND id COLLATE BINARY>$1 COLLATE BINARY AND (NOT $3 OR id IN (SELECT value FROM json_each($4))) AND id  NOT IN (SELECT value FROM json_each($5)) ORDER BY id COLLATE BINARY LIMIT $2`, q.AfterID, q.Limit, q.RestrictProducts, q.AllowedProductIDs, hidden)
 	case "features":
-		rows, e = tx.Query(ctx, `SELECT `+sqliteStateCardColumns+` FROM records WHERE kind='features' AND product_id=$1 AND id COLLATE BINARY>$2 COLLATE BINARY ORDER BY id COLLATE BINARY LIMIT $3`, q.ProductID, q.AfterID, q.Limit)
+		rows, e = tx.Query(ctx, `SELECT `+sqliteStateCardColumns+` FROM records WHERE kind='features' AND product_id=$1 AND id COLLATE BINARY>$2 COLLATE BINARY AND (NOT $3 OR (json_type(document,'$.filled_from') IS NOT NULL AND json_extract(document,'$.reviewed_at') IS NULL)) ORDER BY id COLLATE BINARY LIMIT $4`, q.ProductID, q.AfterID, q.NotReviewed, q.Limit)
 	case "integrations":
 		rows, e = tx.Query(ctx, `SELECT `+sqliteStateCardColumns+` FROM records WHERE kind='integrations' AND product_id=$1 AND feature_id=$2 AND id COLLATE BINARY>$3 COLLATE BINARY ORDER BY id COLLATE BINARY LIMIT $4`, out.Product.ID, q.FeatureID, q.AfterID, q.Limit)
 	}

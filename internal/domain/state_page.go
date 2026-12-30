@@ -2,10 +2,11 @@ package domain
 
 // StatePage is navigation metadata, never a State export or readiness assessment.
 type StatePageRequest struct {
-	ProductID string `json:"product_id,omitempty"`
-	FeatureID string `json:"feature_id,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
-	Cursor    string `json:"cursor,omitempty"`
+	ProductID   string `json:"product_id,omitempty"`
+	FeatureID   string `json:"feature_id,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
+	Cursor      string `json:"cursor,omitempty"`
+	NotReviewed bool   `json:"not_reviewed,omitempty"`
 }
 type StateCard struct {
 	ID             string   `json:"id"`
@@ -20,6 +21,7 @@ type StateCard struct {
 	Visibility     string   `json:"visibility,omitempty"`
 	Owner          string   `json:"owner,omitempty"`
 	Members        []string `json:"members,omitempty"`
+	NotReviewed    bool     `json:"not_reviewed,omitempty"`
 }
 type StateScope struct {
 	Collection string     `json:"collection"`
@@ -44,6 +46,7 @@ type StatePage struct {
 // with labels bounded before transfer; application validation remains mandatory.
 type StateMetadataRequest struct {
 	ProductID, FeatureID, Collection, AfterID string
+	NotReviewed                               bool
 	Limit                                     int
 	// Trusted application authorization, never client navigation arguments.
 	RestrictProducts  bool     `json:"-"`
