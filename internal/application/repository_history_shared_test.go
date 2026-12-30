@@ -35,6 +35,26 @@ func TestListHistoryRejectsDetachedRepository(t *testing.T) {
 	}
 }
 
+func TestFeatureHistoryNamesDetachedRepository(t *testing.T) {
+	_, m, _, _, _ := historyFixture(t)
+	addMR(m, 12, func(*domain.MergeRequestObservation) {})
+	source := repositoryByID(&m.state, "source")
+	source.Name = "group/app"
+	featureID := ""
+	for _, f := range m.state.Features {
+		if f.ProductID == "p" {
+			featureID = f.ID
+		}
+	}
+	m.state.HistoryLinks = append(m.state.HistoryLinks, domain.HistoryLink{Meta: domain.Meta{ID: "link", ProductID: "p", FeatureID: featureID}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), MergeRequest: 12})
+	detachedAt := historyNow
+	source.DetachedAt = &detachedAt
+	history := featureHistory(&m.state, "p", featureID, 10)
+	if len(history.MergeRequests) != 1 || history.MergeRequests[0].RepositoryID != "source" || history.MergeRequests[0].Repository != "group/app" {
+		t.Fatalf("detached repository history = %+v", history.MergeRequests)
+	}
+}
+
 func TestSaveHistoryDoesNotDuplicateBaseCommitsOnReplay(t *testing.T) {
 	s, m, _, _, _ := historyFixture(t)
 	target, _, err := s.historyTarget(context.Background(), historyRepositoryID(&m.state, "source"), "main", baseCommitHistory)

@@ -25,11 +25,15 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 	out := domain.FeatureHistory{MergeRequests: []domain.MergeRequestItem{}, Commits: []domain.CommitItem{}}
 	names := historyRepositoryNames(st, productID)
 	linker := newHistoryLinker(st)
+	// A detached repository is included: old links still name it.
 	attachmentByRegistered := map[string]*domain.Repository{}
 	for i := range st.Repositories {
 		repo := &st.Repositories[i]
-		if repo.ProductID == productID && repo.DetachedAt == nil && linker.repoIDs[repo.ID] != "" {
+		if repo.ProductID == productID {
 			attachmentByRegistered[linker.repoIDs[repo.ID]] = repo
+			if names[repo.ID] == "" {
+				names[repo.ID] = repo.Name
+			}
 		}
 	}
 	for i := range st.MergeRequestObservations {
