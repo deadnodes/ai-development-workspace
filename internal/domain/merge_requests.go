@@ -3,39 +3,42 @@ package domain
 import "time"
 
 type ListMergeRequestsRequest struct {
-	ProductID    string `json:"product_id"`
-	RepositoryID string `json:"repository_id,omitempty"`
-	State        string `json:"state,omitempty"`
-	Author       string `json:"author,omitempty"`
-	UpdatedFrom  string `json:"updated_from,omitempty"`
-	UpdatedTo    string `json:"updated_to,omitempty"`
-	Link         string `json:"link,omitempty"`
-	FeatureID    string `json:"feature_id,omitempty"`
-	Query        string `json:"q,omitempty"`
-	Limit        int    `json:"limit,omitempty"`
-	Cursor       string `json:"cursor,omitempty"`
+	ProductID       string `json:"product_id"`
+	RepositoryID    string `json:"repository_id,omitempty"`
+	State           string `json:"state,omitempty"`
+	Author          string `json:"author,omitempty"`
+	UpdatedFrom     string `json:"updated_from,omitempty"`
+	UpdatedTo       string `json:"updated_to,omitempty"`
+	Link            string `json:"link,omitempty"`
+	FeatureID       string `json:"feature_id,omitempty"`
+	Query           string `json:"q,omitempty"`
+	WithDescription bool   `json:"with_description,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+	Cursor          string `json:"cursor,omitempty"`
 }
 
 type MergeRequestItem struct {
-	ID           string     `json:"id"`
-	RepositoryID string     `json:"repository_id"`
-	Repository   string     `json:"repository"`
-	Number       int        `json:"number"`
-	URL          string     `json:"url"`
-	Title        string     `json:"title"`
-	State        string     `json:"state"`
-	Draft        bool       `json:"draft"`
-	Author       string     `json:"author"`
-	MergedBy     string     `json:"merged_by,omitempty"`
-	SourceBranch string     `json:"source_branch"`
-	TargetBranch string     `json:"target_branch"`
-	HeadSHA      string     `json:"head_sha"`
-	MergeSHA     string     `json:"merge_sha,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	MergedAt     *time.Time `json:"merged_at,omitempty"`
-	CommitCount  int        `json:"commit_count"`
-	FeatureRefs  []string   `json:"feature_refs,omitempty"`
+	ID                     string     `json:"id"`
+	RepositoryID           string     `json:"repository_id"`
+	RegisteredRepositoryID string     `json:"registered_repository_id"`
+	Repository             string     `json:"repository"`
+	Number                 int        `json:"number"`
+	URL                    string     `json:"url"`
+	Title                  string     `json:"title"`
+	Description            *string    `json:"description,omitempty"`
+	State                  string     `json:"state"`
+	Draft                  bool       `json:"draft"`
+	Author                 string     `json:"author"`
+	MergedBy               string     `json:"merged_by,omitempty"`
+	SourceBranch           string     `json:"source_branch"`
+	TargetBranch           string     `json:"target_branch"`
+	HeadSHA                string     `json:"head_sha"`
+	MergeSHA               string     `json:"merge_sha,omitempty"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	MergedAt               *time.Time `json:"merged_at,omitempty"`
+	CommitCount            int        `json:"commit_count"`
+	FeatureRefs            []string   `json:"feature_refs,omitempty"`
 	HistoryLinkResult
 }
 
@@ -44,10 +47,13 @@ type MergeRequestItem struct {
 // feature_id the record is unlinked; candidates are the Features the rule could
 // not choose between.
 type HistoryLinkResult struct {
-	FeatureID     string   `json:"feature_id,omitempty"`
-	IntegrationID string   `json:"integration_id,omitempty"`
-	LinkRule      string   `json:"link_rule,omitempty"`
-	Candidates    []string `json:"candidates,omitempty"`
+	FeatureID        string   `json:"feature_id,omitempty"`
+	ProductID        string   `json:"product_id,omitempty"`
+	IntegrationID    string   `json:"integration_id,omitempty"`
+	LinkRule         string   `json:"link_rule,omitempty"`
+	Candidates       []string `json:"candidates,omitempty"`
+	LinkedElsewhere  bool     `json:"linked_elsewhere,omitempty"`
+	HiddenCandidates bool     `json:"hidden_candidates,omitempty"`
 }
 
 type ListCommitsRequest struct {
@@ -67,19 +73,20 @@ type ListCommitsRequest struct {
 // CommitItem is a commit of the base branch. LandedAt is when its merge request
 // was merged; for a commit without one it is the commit date.
 type CommitItem struct {
-	ID                 string    `json:"id"`
-	RepositoryID       string    `json:"repository_id"`
-	Repository         string    `json:"repository"`
-	Branch             string    `json:"branch"`
-	SHA                string    `json:"sha"`
-	Message            string    `json:"message"`
-	Author             string    `json:"author"`
-	URL                string    `json:"url"`
-	CommittedAt        time.Time `json:"committed_at"`
-	LandedAt           time.Time `json:"landed_at"`
-	MergeRequestNumber int       `json:"merge_request_number,omitempty"`
-	MergeRequestURL    string    `json:"merge_request_url,omitempty"`
-	FeatureRefs        []string  `json:"feature_refs,omitempty"`
+	ID                     string    `json:"id"`
+	RepositoryID           string    `json:"repository_id"`
+	RegisteredRepositoryID string    `json:"registered_repository_id"`
+	Repository             string    `json:"repository"`
+	Branch                 string    `json:"branch"`
+	SHA                    string    `json:"sha"`
+	Message                string    `json:"message"`
+	Author                 string    `json:"author"`
+	URL                    string    `json:"url"`
+	CommittedAt            time.Time `json:"committed_at"`
+	LandedAt               time.Time `json:"landed_at"`
+	MergeRequestNumber     int       `json:"merge_request_number,omitempty"`
+	MergeRequestURL        string    `json:"merge_request_url,omitempty"`
+	FeatureRefs            []string  `json:"feature_refs,omitempty"`
 	HistoryLinkResult
 }
 

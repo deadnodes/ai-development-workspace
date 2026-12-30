@@ -16,6 +16,7 @@ type fakeDelivery struct {
 	compareBase              string
 	extraBranches            []delivery.BranchInfo
 	publicPresent            bool
+	branchCalls              int
 	behind                   int
 	dispatches, applies      int
 	dispatchError, applyLost bool
@@ -34,6 +35,7 @@ func (f *fakeDelivery) DiscoverRepositories(context.Context, delivery.Connection
 	return []delivery.RepositoryInfo{{ID: 42, FullName: name, DefaultBranch: "main", URL: f.repositoryURL}, {ID: 43, FullName: "owner/gitops", DefaultBranch: "main"}}, nil
 }
 func (f *fakeDelivery) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
+	f.branchCalls++
 	sha := f.branchSHA
 	if sha == "" {
 		sha = shaHead

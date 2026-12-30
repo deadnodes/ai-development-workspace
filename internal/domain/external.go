@@ -91,6 +91,7 @@ type MergeRequestObservation struct {
 	IID                    int       `json:"iid"`
 	URL                    string    `json:"url"`
 	Title                  string    `json:"title"`
+	Description            string    `json:"description,omitempty"`
 	State                  string    `json:"state"`
 	Draft                  bool      `json:"draft"`
 	SourceBranch           string    `json:"source_branch"`
@@ -152,9 +153,10 @@ type BaseCommit struct {
 // empty FeatureID says that it belongs to no Feature.
 type HistoryLink struct {
 	Meta
-	RepositoryID string `json:"repository_id"`
-	MergeRequest int    `json:"merge_request,omitempty"`
-	Commit       string `json:"commit,omitempty"`
+	RepositoryID           string `json:"repository_id,omitempty"`
+	RegisteredRepositoryID string `json:"registered_repository_id,omitempty"`
+	MergeRequest           int    `json:"merge_request,omitempty"`
+	Commit                 string `json:"commit,omitempty"`
 }
 type ArgoCDSyncEvent struct {
 	Meta
@@ -356,6 +358,7 @@ type RegisteredRepository struct {
 	ProviderAPIURL string   `json:"provider_api_url"`
 	ConnectionIDs  []string `json:"connection_ids"`
 	Meta
+	DefaultProductID     string               `json:"default_product_id,omitempty"`
 	ConnectionID         string               `json:"connection_id"`
 	ProviderRepositoryID int64                `json:"provider_repository_id"`
 	FullName             string               `json:"full_name"`

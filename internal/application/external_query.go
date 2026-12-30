@@ -348,7 +348,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 	case "get_intelligence_task":
 		return s.intelligenceQuery(&st, id)
 	case "get_feature_graph":
-		graph, err := featureGraph(st, id)
+		graph, err := featureGraphForContext(ctx, st, id)
 		if err != nil {
 			return nil, err
 		}
@@ -514,7 +514,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 		}
 		prs := []GraphPullRequest{}
-		graph, err := featureGraph(st, in.FeatureID)
+		graph, err := featureGraphForContext(ctx, st, in.FeatureID)
 		if err != nil {
 			return nil, err
 		}
@@ -897,19 +897,16 @@ func (s *Service) listBranches(ctx context.Context, repositoryID string) (any, e
 	var locator string
 	if err := s.view(ctx, func(st *domain.State) error {
 		principal, restricted := auth.FromContext(ctx)
-		for index := len(st.RepositoryBindings) - 1; index >= 0; index-- {
-			binding := st.RepositoryBindings[index]
-			if binding.RepositoryID != repositoryID || requireProductRead(ctx, st, binding.ProductID) != nil || restricted && !allowedProduct(principal, binding.ProductID) {
-				continue
-			}
-			conn := connection(st, binding.ConnectionID)
-			if conn == nil || s.provider == nil {
-				return invalid("external provider/connection unavailable")
-			}
-			selected, locator = *conn, repositoryLocator(st, binding)
-			return nil
+		binding := repositoryBinding(st, repositoryID)
+		if binding == nil || requireProductRead(ctx, st, binding.ProductID) != nil || restricted && !allowedProduct(principal, binding.ProductID) {
+			return missing("repository binding", repositoryID)
 		}
-		return missing("repository binding", repositoryID)
+		conn := connection(st, binding.ConnectionID)
+		if conn == nil || s.provider == nil {
+			return invalid("external provider/connection unavailable")
+		}
+		selected, locator = *conn, repositoryLocator(st, *binding)
+		return nil
 	}); err != nil {
 		return nil, err
 	}

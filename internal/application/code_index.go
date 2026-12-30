@@ -79,7 +79,7 @@ func (s *Service) ListCodeRepositories(ctx context.Context, product, cursor stri
 			return ErrNotFound
 		}
 		for _, repo := range st.Repositories {
-			if repo.ProductID != product || repo.ID <= after {
+			if repo.ProductID != product || repo.DetachedAt != nil || repo.ID <= after {
 				continue
 			}
 			position := sort.Search(len(out.Items), func(index int) bool { return out.Items[index].ID >= repo.ID })

@@ -2,12 +2,15 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
@@ -95,7 +98,7 @@ func TestRepositoryHistoryFollowsMergeRequestWithoutIntegration(t *testing.T) {
 	f.items[source] = []delivery.PullRequestObservation{mr}
 	syncHistory(t, s, historyNow)
 	first := historyRows(m)[7]
-	if first.State != "open" || first.RepositoryID != "source" || len(first.Commits) != 1 || strings.Join(first.FeatureRefs, ",") != "from-commit,from-description" {
+	if first.State != "open" || first.RepositoryID != "" || first.ProductID != "" || len(first.Commits) != 1 || strings.Join(first.FeatureRefs, ",") != "from-commit,from-description" {
 		t.Fatalf("%+v", first)
 	}
 	for i, state := range []string{"closed", "open", "merged"} {
@@ -123,6 +126,52 @@ func TestRepositoryHistoryFollowsMergeRequestWithoutIntegration(t *testing.T) {
 	}
 }
 
+func TestRepositoryHistoryBoundsDescriptionButReadsFeatureRefsFromFullText(t *testing.T) {
+	s, m, f, source, _ := historyFixture(t)
+	description := strings.Repeat("界", 4000) + "\nRCP-Feature: feature-from-tail"
+	mr := historyMR(17, historyNow.Add(-time.Hour))
+	mr.Description = description
+	f.items[source] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow)
+	row := historyRows(m)[17]
+	if len(row.Description) > mergeRequestDescriptionMaxBytes || !utf8.ValidString(row.Description) || !strings.HasSuffix(row.Description, mergeRequestDescriptionMarker) {
+		t.Fatalf("description is not safely bounded: bytes=%d", len(row.Description))
+	}
+	if !slices.Contains(row.FeatureRefs, "feature-from-tail") {
+		t.Fatalf("full description was not scanned: %v", row.FeatureRefs)
+	}
+	firstHash := row.ContentHash
+	mr.Description = "different provider description"
+	mr.UpdatedAt = mr.UpdatedAt.Add(time.Minute)
+	f.items[source] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow.Add(2*time.Minute))
+	if got := historyRows(m)[17]; got.ContentHash == firstHash {
+		t.Fatal("description change did not change content hash")
+	}
+}
+
+func TestRepositoryHistoryBackfillsDescriptionWithoutReadingSameHeadCommits(t *testing.T) {
+	s, m, f, source, _ := historyFixture(t)
+	mr := historyMR(18, historyNow.Add(-time.Hour))
+	f.items[source] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow)
+	if f.commitReads != 1 {
+		t.Fatalf("initial commit reads=%d", f.commitReads)
+	}
+	row := historyRows(m)[18]
+	row.Description = ""
+	mr.Description = "Description recorded by the migration pass"
+	mr.UpdatedAt = mr.UpdatedAt.Add(time.Minute)
+	f.items[source] = []delivery.PullRequestObservation{mr}
+	syncHistory(t, s, historyNow.Add(2*time.Minute))
+	if got := historyRows(m)[18]; got.Description != mr.Description {
+		t.Fatalf("description not backfilled: %q", got.Description)
+	}
+	if f.commitReads != 1 {
+		t.Fatalf("same-head read fetched commits again: %d", f.commitReads)
+	}
+}
+
 func TestRepositoryHistoryQuietPassWritesNothing(t *testing.T) {
 	s, m, f, source, _ := historyFixture(t)
 	f.items[source] = []delivery.PullRequestObservation{historyMR(1, historyNow.Add(-time.Hour))}
@@ -133,7 +182,7 @@ func TestRepositoryHistoryQuietPassWritesNothing(t *testing.T) {
 		t.Fatal("a pass without changes wrote state")
 	}
 	syncHistory(t, s, historyNow.Add(11*time.Minute))
-	if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory); !m.state.RepositoryHistorySyncs[i].LastSuccessAt.Equal(historyNow.Add(11 * time.Minute)) {
+	if i := historySyncIndex(&m.state, historyRepositoryID(&m.state, "source"), mergeRequestHistory, ""); !m.state.RepositoryHistorySyncs[i].LastSuccessAt.Equal(historyNow.Add(11 * time.Minute)) {
 		t.Fatal("last success is not refreshed")
 	}
 }
@@ -169,7 +218,7 @@ func TestRepositoryHistoryBackfillLosesNothing(t *testing.T) {
 				// A new service has no memory of the previous pass: a restart.
 				s = NewWithProvider(m, f)
 				syncHistory(t, s, historyNow.Add(time.Duration(passes)*time.Minute))
-				if i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory); m.state.RepositoryHistorySyncs[i].BackfillDone {
+				if i := historySyncIndex(&m.state, historyRepositoryID(&m.state, "source"), mergeRequestHistory, ""); m.state.RepositoryHistorySyncs[i].BackfillDone {
 					break
 				}
 			}
@@ -196,7 +245,7 @@ func TestRepositoryHistoryFailuresStayIsolated(t *testing.T) {
 	f.commitsErr[2] = errors.New("commits unavailable")
 	syncHistory(t, s, historyNow)
 	state := func(repository string) domain.RepositoryHistorySync {
-		return m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, repository), mergeRequestHistory)]
+		return m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, historyRepositoryID(&m.state, repository), mergeRequestHistory, "")]
 	}
 	if got := state("source"); len(got.LastError) != 300 || !got.LastErrorAt.Equal(historyNow) || !got.LastSuccessAt.IsZero() {
 		t.Fatalf("%+v", got)
@@ -224,14 +273,14 @@ func TestRepositoryHistoryFailuresStayIsolated(t *testing.T) {
 }
 
 func TestRepositoryHistoryWaitsAfterRateLimit(t *testing.T) {
-	s, m, f, source, gitops := historyFixture(t)
+	s, m, f, _, gitops := historyFixture(t)
 	f.items[gitops] = []delivery.PullRequestObservation{historyMR(1, historyNow.Add(-time.Hour))}
-	f.listErr[source] = &delivery.RateLimitError{RetryAfter: 5 * time.Minute, Err: errors.New("HTTP 429")}
+	f.listErr[gitops] = &delivery.RateLimitError{RetryAfter: 5 * time.Minute, Err: errors.New("HTTP 429")}
 	syncHistory(t, s, historyNow)
 	if f.lists != 1 {
 		t.Fatalf("the connection was asked %d times after the limit", f.lists)
 	}
-	delete(f.listErr, source)
+	delete(f.listErr, gitops)
 	syncHistory(t, s, historyNow.Add(4*time.Minute))
 	if f.lists != 1 {
 		t.Fatal("asked again before the time given by the provider")
@@ -265,7 +314,7 @@ func TestRepositoryHistorySurvivesRetentionAndKeepsIntegrationsClean(t *testing.
 	for i := range 5 {
 		old.UpdatedAt, old.Title = old.UpdatedAt.Add(time.Hour), fmt.Sprintf("title %d", i)
 		f.items[source] = []delivery.PullRequestObservation{old}
-		m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), mergeRequestHistory)].Cursor = old.UpdatedAt
+		m.state.RepositoryHistorySyncs[historySyncIndex(&m.state, historyRepositoryID(&m.state, "source"), mergeRequestHistory, "")].Cursor = old.UpdatedAt
 		syncHistory(t, s, historyNow.Add(time.Duration(i+1)*time.Minute))
 	}
 	if err := s.PruneRuntimeObservations(context.Background(), historyNow.AddDate(1, 0, 0), 48*time.Hour); err != nil {
@@ -345,6 +394,50 @@ func TestListMergeRequestsFiltersAndPages(t *testing.T) {
 		if _, err := s.ListMergeRequests(context.Background(), in); err == nil {
 			t.Fatalf("accepted %+v", in)
 		}
+	}
+}
+
+func TestListMergeRequestsDescriptionIsOptInAndBounded(t *testing.T) {
+	s, m, _, _, _ := historyFixture(t)
+	for i := 1; i <= 21; i++ {
+		description := "provider description"
+		if i == 21 {
+			description = ""
+		}
+		m.state.MergeRequestObservations = append(m.state.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprint(i)}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: i, Title: "MR", ProviderUpdatedAt: historyNow.Add(time.Duration(i) * time.Minute), Description: description})
+	}
+	without, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(without.Items) != 21 {
+		t.Fatalf("default list size=%d", len(without.Items))
+	}
+	raw, err := json.Marshal(without.Items[0])
+	if err != nil || strings.Contains(string(raw), `"description"`) {
+		t.Fatalf("description was not omitted: %s, %v", raw, err)
+	}
+	with, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", WithDescription: true})
+	if err != nil || len(with.Items) != 20 || with.NextCursor == "" {
+		t.Fatalf("description list: count=%d cursor=%q err=%v", len(with.Items), with.NextCursor, err)
+	}
+	foundEmpty := false
+	foundDescription := false
+	for _, item := range with.Items {
+		if item.Description == nil {
+			continue
+		}
+		if *item.Description == "" {
+			foundEmpty = true
+		} else if *item.Description == "provider description" {
+			foundDescription = true
+		}
+	}
+	if !foundEmpty || !foundDescription {
+		t.Fatal("requested empty description was omitted")
+	}
+	if _, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", WithDescription: true, Limit: 21}); err == nil {
+		t.Fatal("limit greater than 20 accepted with descriptions")
 	}
 }
 

@@ -29,6 +29,11 @@ func RequiresExistingProduct(ctx context.Context) bool {
 	return ok && !(principal.Kind == "service" && principal.ID == "service/bootstrap")
 }
 
+func InstanceAdmin(ctx context.Context) bool {
+	principal, ok := FromContext(ctx)
+	return ok && (principal.Kind == "human" || (principal.Kind == "service" && principal.ID == "service/bootstrap")) && principal.Role == "admin" && slices.Contains(principal.Permissions, "admin") && slices.Contains(principal.Products, "*")
+}
+
 func ProductVisible(ctx context.Context, visibility, owner string, members []string) bool {
 	user, restricted := PrivateProductViewer(ctx)
 	return visibility != "private" || !restricted || user != "" && (user == owner || slices.Contains(members, user))

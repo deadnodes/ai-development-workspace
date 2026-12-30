@@ -14,6 +14,24 @@ import (
 	"releasecontrol/internal/domain"
 )
 
+const mergeRequestDescriptionMaxBytes = 8 << 10
+const mergeRequestDescriptionMarker = "\n… [truncated]"
+
+func boundedMergeRequestDescription(text string) string {
+	if len(text) <= mergeRequestDescriptionMaxBytes {
+		return text
+	}
+	limit := mergeRequestDescriptionMaxBytes - len(mergeRequestDescriptionMarker)
+	cut := 0
+	for i := range text {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	return text[:cut] + mergeRequestDescriptionMarker
+}
+
 func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, token string) error {
 	st, e := s.State(ctx)
 	if e != nil {

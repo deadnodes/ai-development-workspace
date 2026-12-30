@@ -47,7 +47,7 @@ func (s *Service) localCheckout(ctx context.Context, product, checkout string) (
 	for _, c := range st.LocalCheckouts {
 		if c.ID == checkout && c.ProductID == product && c.Workspace == root {
 			for _, r := range st.Repositories {
-				if r.ID == c.RepositoryID && r.ProductID == product {
+				if r.ID == c.RepositoryID && r.ProductID == product && repositoryAttached(&st, r.ID) {
 					return c, r, nil
 				}
 			}

@@ -331,14 +331,19 @@ func productExists(st *domain.State, id string) bool {
 }
 func repositories(st *domain.State, ids []string, p string) error {
 	for _, i := range ids {
-		found := false
-		for _, r := range st.Repositories {
-			if r.ID == i && r.ProductID == p {
-				found = true
-			}
-		}
-		if !found {
+		r := repositoryByID(st, i)
+		if r == nil || r.ProductID != p || !repositoryAttached(st, i) {
 			return invalid("repository %q is not in product", i)
+		}
+	}
+	return nil
+}
+
+func repositoriesWithRetained(st *domain.State, ids []string, p string, retained []string) error {
+	for _, repositoryID := range ids {
+		r := repositoryByID(st, repositoryID)
+		if r == nil || r.ProductID != p || r.DetachedAt != nil && !slices.Contains(retained, repositoryID) {
+			return invalid("repository %q is not in product", repositoryID)
 		}
 	}
 	return nil
@@ -481,7 +486,7 @@ func readiness(st *domain.State, in domain.Integration) error {
 	}
 	return nil
 }
-func validateIntegration(st *domain.State, in domain.Integration) error {
+func validateIntegration(st *domain.State, in domain.Integration, old *domain.Integration) error {
 	if !domain.ValidStatus("integration", in.Status) {
 		return invalid("invalid integration status %q", in.Status)
 	}
@@ -503,7 +508,11 @@ func validateIntegration(st *domain.State, in domain.Integration) error {
 			}
 		}
 	}
-	if err := repositories(st, in.Repositories, in.ProductID); err != nil {
+	retained := []string{}
+	if old != nil {
+		retained = integrationRepositoryReferences(*old)
+	}
+	if err := repositoriesWithRetained(st, in.Repositories, in.ProductID, retained); err != nil {
 		return err
 	}
 	allowedRepository := func(repo string) error {
@@ -519,7 +528,7 @@ func validateIntegration(st *domain.State, in domain.Integration) error {
 		if err := allowedRepository(b.RepositoryID); err != nil {
 			return err
 		}
-		if err := repositories(st, []string{b.RepositoryID}, in.ProductID); err != nil {
+		if err := repositoriesWithRetained(st, []string{b.RepositoryID}, in.ProductID, retained); err != nil {
 			return err
 		}
 	}
@@ -530,7 +539,7 @@ func validateIntegration(st *domain.State, in domain.Integration) error {
 		if c.SHA == "" {
 			return invalid("commit sha required")
 		}
-		if err := repositories(st, []string{c.RepositoryID}, in.ProductID); err != nil {
+		if err := repositoriesWithRetained(st, []string{c.RepositoryID}, in.ProductID, retained); err != nil {
 			return err
 		}
 	}
@@ -538,7 +547,7 @@ func validateIntegration(st *domain.State, in domain.Integration) error {
 		if err := allowedRepository(pr.RepositoryID); err != nil {
 			return err
 		}
-		if err := repositories(st, []string{pr.RepositoryID}, in.ProductID); err != nil {
+		if err := repositoriesWithRetained(st, []string{pr.RepositoryID}, in.ProductID, retained); err != nil {
 			return err
 		}
 	}
@@ -567,6 +576,20 @@ func validateIntegration(st *domain.State, in domain.Integration) error {
 		}
 	}
 	return nil
+}
+
+func integrationRepositoryReferences(in domain.Integration) []string {
+	ids := append([]string(nil), in.Repositories...)
+	for _, branch := range in.Branches {
+		ids = append(ids, branch.RepositoryID)
+	}
+	for _, commit := range in.Commits {
+		ids = append(ids, commit.RepositoryID)
+	}
+	for _, pullRequest := range in.PullRequests {
+		ids = append(ids, pullRequest.RepositoryID)
+	}
+	return ids
 }
 func apply(st *domain.State, c domain.Command) (any, error) { return applyAuthorized(st, c, nil) }
 func applyAuthorized(st *domain.State, c domain.Command, authority *workerconfig.Authority) (any, error) {
@@ -705,13 +728,17 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 	case "classify_repository":
 		var input struct {
-			Role string `json:"role"`
+			Role string  `json:"role"`
+			Note *string `json:"note"`
 		}
 		if err := decode(c.Data, &input); err != nil {
 			return nil, err
 		}
 		if !slices.Contains(domain.RepositoryRoles(), input.Role) {
 			return nil, invalid("invalid repository role")
+		}
+		if input.Note != nil && !validRepositoryNote(*input.Note) {
+			return nil, invalid("repository note must be valid text up to 500 characters")
 		}
 		var repo *domain.Repository
 		for i := range st.Repositories {
@@ -721,6 +748,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		if repo == nil {
 			return nil, missing("repository", c.ID)
+		}
+		if !repositoryAttached(st, repo.ID) {
+			return nil, invalid("repository is detached")
 		}
 		if c.ProductID != "" && repo.ProductID != c.ProductID {
 			return nil, invalid("repository outside product")
@@ -736,6 +766,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			}
 		}
 		repo.Role = input.Role
+		if input.Note != nil {
+			repo.Note = *input.Note
+		}
 		repo.Actor = c.Actor
 		repo.UpdatedAt = m.UpdatedAt
 		m.ProductID = repo.ProductID
@@ -783,7 +816,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {
@@ -945,7 +978,11 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			return nil, invalid("title and goal required")
 		}
 		if !jiraOnly {
-			if e := repositories(st, v.Repositories, v.ProductID); e != nil {
+			retained := []string(nil)
+			if old != nil {
+				retained = old.Repositories
+			}
+			if e := repositoriesWithRetained(st, v.Repositories, v.ProductID, retained); e != nil {
 				return nil, e
 			}
 		}
@@ -956,7 +993,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			}
 			for _, child := range st.Integrations {
 				if !jiraOnly && child.FeatureID == v.ID {
-					if err := validateIntegration(st, child); err != nil {
+					if err := validateIntegration(st, child, &child); err != nil {
 						return nil, err
 					}
 				}
@@ -1018,7 +1055,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			}
 		}
 		if !jiraOnly {
-			if e := validateIntegration(st, v); e != nil {
+			if e := validateIntegration(st, v, old); e != nil {
 				return nil, e
 			}
 		}
@@ -1359,12 +1396,15 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			return nil, missing("product", c.ProductID)
 		}
 		v := domain.Repository{Role: "APPLICATION"}
-		if e := decodeWritable(c.Data, &v, "name", "url", "provider", "role"); e != nil {
+		if e := decodeWritable(c.Data, &v, "name", "url", "provider", "role", "note"); e != nil {
 			return nil, e
 		}
 		v.Meta = m
 		if !slices.Contains(domain.RepositoryRoles(), v.Role) {
 			return nil, invalid("invalid repository role")
+		}
+		if !validRepositoryNote(v.Note) {
+			return nil, invalid("repository note must be valid text up to 500 characters")
 		}
 		if v.Name == "" || v.URL == "" {
 			return nil, invalid("name and url required")
@@ -1489,7 +1529,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 }
 
 func commandNeedsNewID(c domain.Command) bool {
-	return c.ID != "" && !slices.Contains([]string{"release_artifact_pin", "update_feature", "update_integration", "start_integration", "complete_integration", "transition_integration", "resolve_blocker", "resolve_finding", "update_environment", "select_composition", "update_external_system", "reconcile_composition", "promote_release_candidate", "record_runtime_observation", "classify_repository"}, c.Action)
+	return c.ID != "" && !slices.Contains([]string{"release_artifact_pin", "update_feature", "update_integration", "start_integration", "complete_integration", "transition_integration", "resolve_blocker", "resolve_finding", "update_environment", "select_composition", "update_external_system", "reconcile_composition", "promote_release_candidate", "record_runtime_observation", "classify_repository", "detach_repository", "set_repository_default_product"}, c.Action)
 }
 
 // Resolve embedded Meta.ID paths once. FieldByName per retained record allocates

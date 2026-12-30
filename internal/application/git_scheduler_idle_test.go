@@ -132,9 +132,10 @@ func TestGitRefreshPlannerWaitsAndOrdering(t *testing.T) {
 		if len(plan.operations) != cap {
 			t.Fatalf("cap: %d", len(plan.operations))
 		}
+		ordered := currentRepositoryBindings(&st)
 		for n, op := range plan.operations {
 			if repository {
-				if op.RepositoryID != st.RepositoryBindings[n].RepositoryID {
+				if op.RepositoryID != ordered[n].RepositoryID {
 					t.Fatal("repository order")
 				}
 			} else if op.IntegrationID != st.Integrations[n].ID {

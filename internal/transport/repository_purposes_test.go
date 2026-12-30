@@ -33,7 +33,11 @@ func TestRepositoryPurposeAndPublicationMCPSchema(t *testing.T) {
 		command := map[string]any{"action": tc.action, "actor": "agent/test", "product_id": "product", "id": "record", "data": tc.data}
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "execute", Arguments: command})
 		if err != nil || result.IsError {
-			t.Fatalf("%s: %v %+v", tc.action, err, result)
+			message := ""
+			if len(result.Content) > 0 {
+				message = result.Content[0].(*mcp.TextContent).Text
+			}
+			t.Fatalf("%s: %v %s", tc.action, err, message)
 		}
 		actual := <-service.commands
 		if actual.Action != tc.action {

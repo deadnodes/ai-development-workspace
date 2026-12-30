@@ -24,6 +24,31 @@ func TestUnlinkedGitCommitsRemainAttentionUntilLinked(t *testing.T) {
 	}
 }
 
+func TestUnlinkedGitCommitsSkipRepositoryWithAnotherUsualProduct(t *testing.T) {
+	state := domain.EmptyState()
+	state.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}}, {Meta: domain.Meta{ID: "q"}}}
+	state.RegisteredRepositories = []domain.RegisteredRepository{{Meta: domain.Meta{ID: "rr"}, DefaultProductID: "q"}}
+	state.Repositories = []domain.Repository{
+		{Meta: domain.Meta{ID: "repo-p", ProductID: "p"}, RegisteredRepositoryID: "rr", Name: "group/app"},
+		{Meta: domain.Meta{ID: "repo-q", ProductID: "q"}, RegisteredRepositoryID: "rr", Name: "group/app"},
+	}
+	state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "obs", ProductID: "p"}, RepositoryID: "repo-p", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "stray", Message: "Unlinked"}}}}
+	if got := unlinkedGitCommits(state, "p"); len(got) != 0 {
+		t.Fatalf("foreign usual Product repository remained in the unlinked queue: %v", got)
+	}
+}
+
+func TestUnlinkedGitCommitsSkipDetachedRepository(t *testing.T) {
+	state := domain.EmptyState()
+	detachedAt := time.Now().UTC()
+	state.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}}}
+	state.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "repo", ProductID: "p"}, DetachedAt: &detachedAt}}
+	state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "obs", ProductID: "p"}, RepositoryID: "repo", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "stray", Message: "Unlinked"}}}}
+	if got := unlinkedGitCommits(state, "p"); len(got) != 0 {
+		t.Fatalf("detached repository remained in the unlinked queue: %v", got)
+	}
+}
+
 func TestUnlinkedBranchDriftIsNotActionableAttention(t *testing.T) {
 	s, m, _ := externalFixture(t)
 	now := time.Now().UTC()

@@ -85,7 +85,7 @@ func readCodeRepositories(ctx context.Context, store codeTransactions, product, 
 		}
 		collation := tx.sql(` COLLATE "C"`, ` COLLATE BINARY`)
 		rows, err := tx.Query(ctx, `SELECT substr(r.id,1,129), coalesce(substr(r.document->>'url',1,$4),'')
-		FROM records r WHERE r.kind='repositories' AND r.product_id=$1 AND r.id`+collation+`>$2 ORDER BY r.id`+collation+` LIMIT $3`, product, after, limit, domain.CodeRepositoryURLBytes+1)
+		FROM records r WHERE r.kind='repositories' AND r.product_id=$1 AND r.document->>'detached_at' IS NULL AND r.id`+collation+`>$2 ORDER BY r.id`+collation+` LIMIT $3`, product, after, limit, domain.CodeRepositoryURLBytes+1)
 		if err != nil {
 			return err
 		}

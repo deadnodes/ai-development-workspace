@@ -75,7 +75,7 @@ func TestResumeIncludesOnlyFeatureSourceSubset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repos := contextPackage.(map[string]any)["repositories"].([]domain.Repository)
+	repos := contextPackage.(map[string]any)["repositories"].([]repositoryWithUsual)
 	if len(repos) != 1 || repos[0].ID != "used" {
 		t.Fatalf("unrelated product repository leaked into feature context: %+v", repos)
 	}

@@ -32,7 +32,7 @@ func linkFixture(t *testing.T) (*Service, *memoryStore) {
 
 // addMR stores a merged request as the synchronization would.
 func addMR(m *memoryStore, number int, change func(*domain.MergeRequestObservation)) {
-	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprintf("mr-%d", number), ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: number,
+	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprintf("mr-%d", number)}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: number,
 		Title: "Change", SourceBranch: "topic", TargetBranch: "main", State: "merged", HeadSHA: fmt.Sprintf("head-%d", number), ProviderUpdatedAt: historyNow, ProviderMergedAt: historyNow}
 	change(&row)
 	m.state.MergeRequestObservations = append(m.state.MergeRequestObservations, row)
@@ -70,7 +70,7 @@ func TestMergeRequestLinkRules(t *testing.T) {
 		"recorded number":            {func(r *row) { r.IID = 40 }, "beta|beta-work|integration|"},
 		"recorded commit":            {func(r *row) { r.Commits = []delivery.CommitInfo{{SHA: "known-commit"}} }, "beta|beta-work|integration|"},
 		"integration before key":     {func(r *row) { r.SourceBranch, r.Title = "work", "ABC-12" }, "beta|beta-work|integration|"},
-		"other repository":           {func(r *row) { r.SourceBranch, r.RepositoryID = "work", "elsewhere" }, "|||"},
+		"other repository":           {func(r *row) { r.SourceBranch, r.RegisteredRepositoryID = "work", "elsewhere" }, "|||"},
 		"whole key":                  {func(r *row) { r.Title = "ABC-123: longer" }, "beta||jira_key|"},
 		"key in the branch":          {func(r *row) { r.SourceBranch = "feature/abc-12-login" }, "alpha||jira_key|"},
 		"key after an underscore":    {func(r *row) { r.SourceBranch = "feature_ABC-12_login" }, "alpha||jira_key|"},
@@ -83,12 +83,32 @@ func TestMergeRequestLinkRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, m := linkFixture(t)
+			if name == "other repository" {
+				m.state.Repositories = append(m.state.Repositories, domain.Repository{Meta: domain.Meta{ID: "elsewhere", ProductID: "p"}, Name: "elsewhere"})
+				m.state.RepositoryBindings = append(m.state.RepositoryBindings, domain.RepositoryBinding{Meta: domain.Meta{ID: "elsewhere-binding", ProductID: "p"}, RepositoryID: "elsewhere", ConnectionID: "conn", FullName: "owner/elsewhere", BaseBranch: "main", DefaultBranch: "main"})
+			}
 			number := 5
 			addMR(m, number, func(r *row) { tc.change(r); number = r.IID })
 			if got := linkOf(t, s, number); got != tc.want {
 				t.Fatalf("got %s want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDetachedRepositoryHistoryLinksAreRefused(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 62, func(*domain.MergeRequestObservation) {})
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "base-link"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "sha-link"}})
+	detachedAt := historyNow
+	repositoryByID(&m.state, "source").DetachedAt = &detachedAt
+	for _, command := range []domain.Command{
+		{Action: "link_repository_history", Actor: "agent", ProductID: "p", FeatureID: "alpha", Data: map[string]any{"repository_id": "source", "merge_request": 62}},
+		{Action: "unlink_repository_history", Actor: "agent", ProductID: "p", Data: map[string]any{"repository_id": "source", "merge_request": 62}},
+	} {
+		if _, err := s.Execute(context.Background(), command); err == nil || !strings.Contains(err.Error(), "repository is detached") {
+			t.Fatalf("%s error = %v", command.Action, err)
+		}
 	}
 }
 
@@ -152,12 +172,52 @@ func TestManualLinkWinsAndStays(t *testing.T) {
 	}
 }
 
+func TestVisibleHistoryCandidatesDoNotMutateLinkerCache(t *testing.T) {
+	_, m := linkFixture(t)
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "secret-feature", ProductID: "product-b"}, Status: "active"})
+	reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	link := domain.HistoryLinkResult{Candidates: []string{"alpha", "secret-feature"}}
+	products := newHistoryLinker(&m.state).products
+	first := visibleHistoryLink(reader, &m.state, "p", link, products)
+	second := visibleHistoryLink(reader, &m.state, "p", link, products)
+	if !slices.Equal(first.Candidates, []string{"alpha"}) || !slices.Equal(second.Candidates, first.Candidates) || !first.HiddenCandidates || !second.HiddenCandidates {
+		t.Fatalf("candidate visibility changed between reads: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestTwoCommitsOfOneMergeRequestKeepHiddenCandidateResult(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features,
+		domain.Feature{Meta: domain.Meta{ID: "visible-duplicate", ProductID: "p"}, Status: "active", JiraKeys: []string{"DUP-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "hidden-duplicate", ProductID: "product-b"}, Status: "active", JiraKeys: []string{"DUP-1"}})
+	registeredID := historyRepositoryID(&m.state, "source")
+	addMR(m, 55, func(row *domain.MergeRequestObservation) {
+		row.Title = "DUP-1"
+		row.Commits = []delivery.CommitInfo{{SHA: "commit-a", Message: "first"}, {SHA: "commit-b", Message: "second"}}
+	})
+	for _, sha := range []string{"commit-a", "commit-b"} {
+		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: sha}, RegisteredRepositoryID: registeredID, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: sha}})
+	}
+	reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	page, err := s.ListCommits(reader, domain.ListCommitsRequest{ProductID: "p", Limit: 20})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("commits: %+v %v", page, err)
+	}
+	for _, item := range page.Items {
+		if !item.HiddenCandidates || !slices.Equal(item.Candidates, []string{"visible-duplicate"}) {
+			t.Fatalf("candidate result for %s changed: %+v", item.SHA, item.HistoryLinkResult)
+		}
+	}
+}
+
 func TestFeatureShowsItsHistoryOnce(t *testing.T) {
 	s, m := linkFixture(t)
 	registered := historyRepositoryID(&m.state, "source")
 	for sha, message := range map[string]string{"in-mr": "part ABC-12", "direct": "ABC-12 direct", "stray": "no key"} {
-		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "c-" + sha, ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: registered, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: message, CommittedAt: historyNow}})
+		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "c-" + sha}, RegisteredRepositoryID: registered, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: message, CommittedAt: historyNow}})
 	}
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "direct-trunk"}, RegisteredRepositoryID: registered, Branch: "trunk", CommitInfo: delivery.CommitInfo{SHA: "direct", Message: "ABC-12 direct", CommittedAt: historyNow}})
 	addMR(m, 5, func(r *domain.MergeRequestObservation) {
 		r.Title, r.Commits = "ABC-12 login", []delivery.CommitInfo{{SHA: "in-mr", Message: "part ABC-12"}}
 	})

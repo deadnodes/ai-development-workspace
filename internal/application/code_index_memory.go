@@ -42,7 +42,9 @@ func (m *memoryCodeIndexes) scoped(ctx context.Context, product, repo string, fn
 }
 
 func attachedCodeRepo(st *domain.State, product, repo string) bool {
-	return slices.ContainsFunc(st.Repositories, func(record domain.Repository) bool { return record.ID == repo && record.ProductID == product })
+	return slices.ContainsFunc(st.Repositories, func(record domain.Repository) bool {
+		return record.ID == repo && record.ProductID == product && record.DetachedAt == nil
+	})
 }
 
 func (m *memoryCodeIndexes) PutCodeIndex(ctx context.Context, in domain.CodeIndexWrite, status domain.CodeIndexStatus) (out domain.CodeIndexWriteResult, err error) {
@@ -111,7 +113,7 @@ func (m *memoryCodeIndexes) statuses(st *domain.State, in domain.CodeStatusReque
 	latestSeq := map[string]uint64{}
 	attached := map[string]bool{}
 	for _, repo := range st.Repositories {
-		if repo.ProductID == in.ProductID {
+		if repo.ProductID == in.ProductID && repo.DetachedAt == nil {
 			attached[repo.ID] = true
 		}
 	}

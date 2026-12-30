@@ -115,7 +115,7 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 // and list_commits with feature_id return the rest.
 func (s *Service) featureHistorySummary(ctx context.Context, productID, featureID string) (mergeRequests, commits map[string]any, err error) {
 	err = s.view(ctx, func(st *domain.State) error {
-		history := featureHistory(st, productID, featureID, 10)
+		history := featureHistoryForContext(ctx, st, productID, featureID, 10)
 		mrs, direct := []map[string]any{}, []map[string]any{}
 		for _, r := range history.MergeRequests {
 			mrs = append(mrs, map[string]any{"repository": r.Repository, "number": r.Number, "url": contextExcerpt(r.URL, 512), "title": contextExcerpt(r.Title, 160), "state": r.State, "merged_at": r.MergedAt, "link_rule": r.LinkRule})
@@ -167,8 +167,8 @@ func (s *Service) ProjectContextSummary(ctx context.Context, product string) (an
 	envs := []map[string]any{}
 	nodes := []map[string]any{}
 	for _, r := range st.Repositories {
-		if r.ProductID == product && len(repos) < 50 {
-			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role})
+		if r.ProductID == product && repositoryAttached(&st, r.ID) && len(repos) < 50 {
+			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role, "note": contextExcerpt(r.Note, 500), "usual": usualProduct(&st, historyRepositoryID(&st, r.ID)) == product})
 		}
 	}
 	for _, a := range st.Applications {

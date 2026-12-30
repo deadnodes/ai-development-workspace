@@ -197,7 +197,7 @@ func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Dur
 	}
 	// Longest waiting repository first: list order would starve the tail once
 	// the head of a long list becomes due again.
-	bindings := append([]domain.RepositoryBinding(nil), st.RepositoryBindings...)
+	bindings := currentRepositoryBindings(st)
 	lastScan := func(b domain.RepositoryBinding) time.Time {
 		if last := index[b.ProductID+"/"+b.RepositoryID].last; last != nil {
 			return last.CreatedAt

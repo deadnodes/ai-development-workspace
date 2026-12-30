@@ -27,13 +27,14 @@ func (s *SQLiteStore) ReadReferences(ctx context.Context, ids []string) (domain.
 	}
 	const owner = `(CASE WHEN kind='products' THEN id ELSE coalesce(product_id,'') END)`
 	restricted := auth.RequiresExistingProduct(ctx)
-	const allowedRecord = `(` + owner + ` = '' OR (` + owner + `  NOT IN (SELECT value FROM json_each($2)) AND (NOT $3 OR ` + owner + ` IN (SELECT id FROM records WHERE kind='products'))))`
+	const globalHistory = `(kind IN ('merge_request_observations','base_commits','repository_history_syncs','history_links'))`
+	const allowedRecord = `((` + owner + ` = '' AND (NOT ` + globalHistory + ` OR $4)) OR (` + owner + ` <> '' AND ` + owner + ` NOT IN (SELECT value FROM json_each($2)) AND (NOT $3 OR ` + owner + ` IN (SELECT id FROM records WHERE kind='products'))))`
 	const allowedEvent = `(CASE WHEN coalesce(product_id,'') = '' THEN NOT $3 OR NOT (document->>'action' IN ('create_product','restore_backup_evidence') OR (document->>'action'='restore_backup' AND EXISTS (SELECT 1 FROM json_each(document,'$.data.data') WHERE key IN ('interrupted_operations','quarantined_builds','quarantined_deployments','quarantined_signatures')))) ELSE product_id  NOT IN (SELECT value FROM json_each($2)) AND (NOT $3 OR product_id IN (SELECT id FROM records WHERE kind='products')) END)`
 	rows, err := tx.Query(ctx, sqliteReferenceClosure+`
  SELECT kind,document FROM records WHERE (id IN(SELECT id FROM refs) OR kind='environment_bindings') AND `+allowedRecord+`
  UNION ALL SELECT 'events',document FROM events WHERE id IN(SELECT id FROM refs) AND `+allowedEvent+`
  UNION ALL SELECT '', 'null' WHERE EXISTS (SELECT 1 FROM records WHERE id IN(SELECT id FROM refs) AND NOT `+allowedRecord+`)
- OR EXISTS (SELECT 1 FROM events WHERE id IN(SELECT id FROM refs) AND `+allowedEvent+` IS NOT TRUE)`, ids, hidden, restricted)
+		OR EXISTS (SELECT 1 FROM events WHERE id IN(SELECT id FROM refs) AND `+allowedEvent+` IS NOT TRUE)`, ids, hidden, restricted, auth.InstanceAdmin(ctx))
 	if err != nil {
 		return domain.State{}, err
 	}

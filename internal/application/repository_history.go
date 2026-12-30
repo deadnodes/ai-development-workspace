@@ -40,14 +40,16 @@ type historyTarget struct {
 // A zero since means defaultSince for repositories that were never read; a set
 // since that is earlier than the stored one starts the backfill again from it.
 func (s *Service) SyncRepositoryHistoryOnce(ctx context.Context, now, since, defaultSince time.Time) error {
-	ids := []string{}
+	targets := []struct{ registeredID, branch string }{}
 	if err := s.view(ctx, func(st *domain.State) error {
 		seen := map[string]bool{}
-		for _, b := range st.RepositoryBindings {
-			key := b.ProductID + "/" + historyRepositoryID(st, b.RepositoryID)
+		repositoryIDs := historyRepositoryIDs(st)
+		for _, b := range currentRepositoryBindings(st) {
+			registeredID := repositoryIDs[b.RepositoryID]
+			key := registeredID + "/" + configuredBase(b)
 			if !seen[key] {
 				seen[key] = true
-				ids = append(ids, b.RepositoryID)
+				targets = append(targets, struct{ registeredID, branch string }{registeredID, configuredBase(b)})
 			}
 		}
 		return nil
@@ -55,12 +57,22 @@ func (s *Service) SyncRepositoryHistoryOnce(ctx context.Context, now, since, def
 		return err
 	}
 	var failed error
-	for _, repositoryID := range ids {
+	mergeRequestRead := map[string]bool{}
+	for _, item := range targets {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		for _, kind := range []string{mergeRequestHistory, baseCommitHistory} {
-			target, provider, err := s.historyTarget(ctx, repositoryID, kind)
+			if kind == mergeRequestHistory && mergeRequestRead[item.registeredID] {
+				continue
+			}
+			if kind == mergeRequestHistory {
+				mergeRequestRead[item.registeredID] = true
+			}
+			if kind == baseCommitHistory && item.branch == "" {
+				continue
+			}
+			target, provider, err := s.historyTarget(ctx, item.registeredID, item.branch, kind)
 			if err != nil {
 				return err
 			}
@@ -95,28 +107,51 @@ type commitHistoryProvider interface {
 }
 
 // historyTarget returns a nil provider when the repository cannot be read.
-func (s *Service) historyTarget(ctx context.Context, repositoryID, kind string) (historyTarget, delivery.Provider, error) {
+func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind string) (historyTarget, delivery.Provider, error) {
 	var out historyTarget
 	var provider delivery.Provider
 	err := s.view(ctx, func(st *domain.State) error {
-		binding := repositoryBinding(st, repositoryID)
+		bindings := []domain.RepositoryBinding{}
+		repositoryIDs := historyRepositoryIDs(st)
+		for _, candidate := range currentRepositoryBindings(st) {
+			if repositoryIDs[candidate.RepositoryID] == registeredID && (kind != baseCommitHistory || configuredBase(candidate) == branch) {
+				bindings = append(bindings, candidate)
+			}
+		}
+		if len(bindings) == 0 {
+			return nil
+		}
+		usual := usualProduct(st, registeredID)
+		sort.SliceStable(bindings, func(i, j int) bool {
+			if bindings[i].ProductID == usual && bindings[j].ProductID != usual {
+				return true
+			}
+			if bindings[j].ProductID == usual && bindings[i].ProductID != usual {
+				return false
+			}
+			return bindings[i].ProductID < bindings[j].ProductID
+		})
+		var binding *domain.RepositoryBinding
+		var conn *domain.GitHubConnection
+		for i := range bindings {
+			if candidate, e := scopedConnection(st, bindings[i].ConnectionID, bindings[i].ProductID); e == nil {
+				binding, conn = &bindings[i], candidate
+				break
+			}
+		}
 		if binding == nil {
 			return nil
 		}
-		conn, err := scopedConnection(st, binding.ConnectionID, binding.ProductID)
-		if err != nil {
-			return nil
-		}
 		provider = s.providerFor(conn.Config)
-		out = historyTarget{binding: *binding, conn: *conn, kind: kind, locator: repositoryLocator(st, *binding), registeredID: historyRepositoryID(st, repositoryID), known: map[int]domain.MergeRequestObservation{}}
-		if i := historySyncIndex(st, binding.ProductID, out.registeredID, kind); i >= 0 {
+		out = historyTarget{binding: *binding, conn: *conn, kind: kind, locator: repositoryLocator(st, *binding), registeredID: registeredID, known: map[int]domain.MergeRequestObservation{}}
+		if i := historySyncIndex(st, out.registeredID, kind, branch); i >= 0 {
 			out.sync = st.RepositoryHistorySyncs[i]
 		}
 		if kind != mergeRequestHistory {
 			return nil
 		}
 		for _, row := range st.MergeRequestObservations {
-			if isHistoryRow(row, binding.ProductID, out.registeredID) {
+			if isHistoryRow(row, out.registeredID) {
 				out.known[row.IID] = row
 			}
 		}
@@ -246,7 +281,7 @@ func (s *Service) syncBaseCommits(ctx context.Context, provider commitHistoryPro
 		for _, item := range items {
 			refs := featureRefs([]string{item.Message})
 			item.Message = historyMessage(item.Message)
-			rows = append(rows, domain.BaseCommit{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, RepositoryID: t.binding.RepositoryID, RegisteredRepositoryID: t.registeredID, Branch: next.Branch, CommitInfo: item, FeatureRefs: refs})
+			rows = append(rows, domain.BaseCommit{Meta: domain.Meta{ID: id(), Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, RegisteredRepositoryID: t.registeredID, Branch: next.Branch, CommitInfo: item, FeatureRefs: refs})
 			if item.CommittedAt.After(next.Cursor) {
 				next.Cursor = item.CommittedAt
 			}
@@ -288,8 +323,10 @@ func (s *Service) historyRow(ctx context.Context, provider delivery.PullRequestH
 	if v.ApprovalState == "" {
 		v.ApprovalState = "unknown"
 	}
-	row := mergeRequestRow(domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, "", t.registeredID, t.binding, &t.conn, v, now)
+	row := mergeRequestRow(domain.Meta{ID: id(), Actor: "system/git-history", CreatedAt: now, UpdatedAt: now}, "", t.registeredID, t.binding, &t.conn, v, now)
+	row.RepositoryID = ""
 	row.SquashSHA = v.SquashSHA
+	row.Description = boundedMergeRequestDescription(v.Description)
 	texts := []string{v.Description}
 	if known && old.HeadSHA == v.HeadSHA {
 		row.Commits = old.Commits
@@ -308,7 +345,7 @@ func (s *Service) historyRow(ctx context.Context, provider delivery.PullRequestH
 		}
 	}
 	row.FeatureRefs = featureRefs(texts)
-	row.ContentHash = snapshotHash([]any{row.ContentHash, row.SquashSHA, row.Commits, row.FeatureRefs})
+	row.ContentHash = snapshotHash([]any{row.ContentHash, row.Description, row.SquashSHA, row.Commits, row.FeatureRefs})
 	if known {
 		row.ID, row.CreatedAt = old.ID, old.CreatedAt
 	}
@@ -337,17 +374,23 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 	}
 	return s.updateWorkerScoped(ctx, scope, func(st *domain.State) error {
 		// The repository may have been detached or moved while it was being read.
-		binding := repositoryBinding(st, t.binding.RepositoryID)
-		if binding == nil || binding.ConnectionID != t.conn.ID || historyRepositoryID(st, t.binding.RepositoryID) != t.registeredID {
-			return nil
+		attached := false
+		repositoryIDs := historyRepositoryIDs(st)
+		for _, binding := range currentRepositoryBindings(st) {
+			if repositoryIDs[binding.RepositoryID] == t.registeredID && binding.ConnectionID == t.conn.ID {
+				if _, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err == nil {
+					attached = true
+					break
+				}
+			}
 		}
-		if _, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err != nil {
+		if !attached {
 			return nil
 		}
 		if len(commits) > 0 {
 			known := map[string]bool{}
 			for _, row := range st.BaseCommits {
-				if row.ProductID == t.binding.ProductID && row.RegisteredRepositoryID == t.registeredID {
+				if row.RegisteredRepositoryID == t.registeredID && row.Branch == next.Branch {
 					known[row.SHA] = true
 				}
 			}
@@ -360,7 +403,7 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 		}
 		at := map[int]int{}
 		for i, row := range st.MergeRequestObservations {
-			if isHistoryRow(row, t.binding.ProductID, t.registeredID) {
+			if isHistoryRow(row, t.registeredID) {
 				at[row.IID] = i
 			}
 		}
@@ -373,26 +416,26 @@ func (s *Service) saveHistory(ctx context.Context, t historyTarget, next domain.
 			at[row.IID] = len(st.MergeRequestObservations)
 			st.MergeRequestObservations = append(st.MergeRequestObservations, row)
 		}
-		i := historySyncIndex(st, t.binding.ProductID, t.registeredID, t.kind)
+		i := historySyncIndex(st, t.registeredID, t.kind, next.Branch)
 		if i < 0 {
 			i = len(st.RepositoryHistorySyncs)
-			st.RepositoryHistorySyncs = append(st.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: id(), ProductID: t.binding.ProductID, Actor: "system/git-history", CreatedAt: now}})
+			st.RepositoryHistorySyncs = append(st.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: id(), Actor: "system/git-history", CreatedAt: now}})
 		}
 		next.Meta = st.RepositoryHistorySyncs[i].Meta
 		next.UpdatedAt = now
-		next.RepositoryID, next.RegisteredRepositoryID, next.Kind = t.binding.RepositoryID, t.registeredID, t.kind
+		next.RepositoryID, next.RegisteredRepositoryID, next.Kind = "", t.registeredID, t.kind
 		st.RepositoryHistorySyncs[i] = next
 		return nil
 	})
 }
 
-func isHistoryRow(row domain.MergeRequestObservation, productID, registeredID string) bool {
-	return row.IntegrationID == "" && row.ProductID == productID && row.RegisteredRepositoryID == registeredID
+func isHistoryRow(row domain.MergeRequestObservation, registeredID string) bool {
+	return row.IntegrationID == "" && row.ProductID == "" && row.RegisteredRepositoryID == registeredID
 }
 
-func historySyncIndex(st *domain.State, productID, registeredID, kind string) int {
+func historySyncIndex(st *domain.State, registeredID, kind, branch string) int {
 	return slices.IndexFunc(st.RepositoryHistorySyncs, func(v domain.RepositoryHistorySync) bool {
-		return v.ProductID == productID && v.RegisteredRepositoryID == registeredID && v.Kind == kind
+		return v.ProductID == "" && v.RegisteredRepositoryID == registeredID && v.Kind == kind && (kind != baseCommitHistory || v.Branch == branch)
 	})
 }
 
@@ -404,6 +447,23 @@ func historyRepositoryID(st *domain.State, repositoryID string) string {
 		}
 	}
 	return repositoryID
+}
+
+func attachedProducts(st *domain.State, registeredID string) []string {
+	return newHistoryLinker(st).attachedProducts(registeredID)
+}
+
+func registeredRepositoryByID(st *domain.State, repositoryID string) *domain.RegisteredRepository {
+	for i := range st.RegisteredRepositories {
+		if st.RegisteredRepositories[i].ID == repositoryID {
+			return &st.RegisteredRepositories[i]
+		}
+	}
+	return nil
+}
+
+func usualProduct(st *domain.State, registeredID string) string {
+	return newHistoryLinker(st).usualProduct(registeredID)
 }
 
 func historyError(err error) string {

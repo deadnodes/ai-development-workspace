@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"releasecontrol/internal/delivery"
@@ -39,11 +40,15 @@ func TestRepositoryPurposeAndComponentKindCatalog(t *testing.T) {
 			reject(t, s, domain.Command{Action: "create_application", ProductID: "other", Data: map[string]any{"name": "Foreign", "repository_id": "repo", "kind": "LIBRARY"}})
 		})
 	}
-	s, _ := fixture(t)
+	s, m := fixture(t)
 	for _, role := range []string{"", "custom", "library", "DEPLOYMENT", "SOURCE"} {
 		reject(t, s, domain.Command{Action: "create_repository", ProductID: "p", Data: map[string]any{"name": "Invalid", "url": "https://example.test/repo", "role": role}})
 	}
 	exec(t, s, domain.Command{Action: "create_repository", ID: "default-app", ProductID: "p", Data: map[string]any{"name": "Application", "url": "https://example.test/repo"}})
+	exec(t, s, domain.Command{Action: "create_repository", ID: "noted-app", ProductID: "p", Data: map[string]any{"name": "Noted application", "url": "https://example.test/noted", "note": "API source"}})
+	if m.state.Repositories[len(m.state.Repositories)-1].Note != "API source" {
+		t.Fatal("create_repository did not retain note")
+	}
 	exec(t, s, domain.Command{Action: "create_application", ProductID: "p", Data: map[string]any{"name": "Default app", "repository_id": "default-app"}})
 	if domain.ComponentKind(domain.Application{}) != "" {
 		t.Fatal("missing stored kind was silently inferred")
@@ -85,10 +90,15 @@ func TestMixedRepositoryApplicationCompositionExcludesLibrary(t *testing.T) {
 func TestRepositoryClassificationKeepsBindingHistoryAndScope(t *testing.T) {
 	s, m := repositoryPurposeFixture(t, "APPLICATION")
 	original := m.state.RepositoryBindings[0]
-	exec(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "LIBRARY"}})
+	exec(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "LIBRARY", "note": "Package source"}})
 	if m.state.Repositories[0].Role != "LIBRARY" || len(m.state.RepositoryBindings) != 2 || m.state.RepositoryBindings[0] != original {
 		t.Fatal("classification overwrote binding history")
 	}
+	exec(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "MIXED"}})
+	if m.state.Repositories[0].Note != "Package source" {
+		t.Fatal("omitting note cleared the repository note")
+	}
+	reject(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "MIXED", "note": strings.Repeat("界", 501)}})
 	exec(t, s, domain.Command{Action: "create_application", ID: "library", ProductID: "p", Data: map[string]any{"name": "SDK", "repository_id": "repo", "kind": "LIBRARY"}})
 	exec(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "MIXED"}})
 	exec(t, s, domain.Command{Action: "create_application", ID: "app", ProductID: "p", Data: map[string]any{"name": "Service", "repository_id": "repo", "kind": "APPLICATION"}})
@@ -97,6 +107,77 @@ func TestRepositoryClassificationKeepsBindingHistoryAndScope(t *testing.T) {
 	}
 	exec(t, s, domain.Command{Action: "create_product", ID: "other", Data: map[string]any{"name": "Other"}})
 	reject(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "other", Data: map[string]any{"role": "MIXED"}})
+}
+
+func TestDetachRefusesAllCurrentUses(t *testing.T) {
+	s, m := fixture(t)
+	m.state.Repositories = append(m.state.Repositories, domain.Repository{Meta: domain.Meta{ID: "repo", ProductID: "p"}, Name: "group/app", URL: "https://code.example/group/app", Role: "MIXED", RegisteredRepositoryID: "registered"})
+	m.state.RegisteredRepositories = append(m.state.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: "registered", ProductID: ""}, DefaultProductID: "p"})
+	m.state.RepositoryBindings = append(m.state.RepositoryBindings, domain.RepositoryBinding{Meta: domain.Meta{ID: "binding", ProductID: "p"}, RepositoryID: "repo", ConnectionID: "connection", FullName: "group/app", Role: "MIXED"})
+	m.state.Applications = append(m.state.Applications, domain.Application{Meta: domain.Meta{ID: "component", ProductID: "p"}, RepositoryID: "repo"})
+	m.state.EnvironmentBindings = append(m.state.EnvironmentBindings, domain.EnvironmentBinding{Meta: domain.Meta{ID: "mapping", ProductID: "p"}, RepositoryID: "repo"})
+	m.state.Integrations[0].Status = "working"
+	m.state.Integrations[0].Repositories = []string{"repo"}
+	m.state.Integrations[0].Branches = []domain.Branch{{RepositoryID: "repo", Name: "work"}}
+	m.state.Integrations[0].PullRequests = []domain.PullRequest{{RepositoryID: "repo"}}
+	m.state.Operations = append(m.state.Operations, domain.ExternalOperation{Meta: domain.Meta{ID: "operation", ProductID: "p"}, Status: "PENDING", RepositoryID: "repo"})
+	m.state.WorkerJobs = append(m.state.WorkerJobs, domain.WorkerJob{Meta: domain.Meta{ID: "job", ProductID: "p"}, Status: "QUEUED", Inputs: domain.WorkerInputs{RepositoryID: "repo"}})
+	_, err := s.Execute(context.Background(), domain.Command{Action: "detach_repository", ProductID: "p", ID: "repo", Actor: "agent", Data: map[string]any{}})
+	if err == nil {
+		t.Fatal("detach unexpectedly succeeded")
+	}
+	for _, reason := range []string{"components [component]", "environment mappings [mapping]", "unfinished integrations [i]", "unfinished operations [operation]", "unfinished worker jobs [job]"} {
+		if !strings.Contains(err.Error(), reason) {
+			t.Fatalf("combined error omitted %q: %v", reason, err)
+		}
+	}
+}
+
+func TestDetachAndReimportKeepRepositoryIDAndNote(t *testing.T) {
+	s, m := repositoryPurposeFixture(t, "APPLICATION")
+	registeredID := m.state.Repositories[0].RegisteredRepositoryID
+	exec(t, s, domain.Command{Action: "classify_repository", ID: "repo", ProductID: "p", Data: map[string]any{"role": "APPLICATION", "note": "API source"}})
+	exec(t, s, domain.Command{Action: "detach_repository", ID: "repo", ProductID: "p", Data: map[string]any{}})
+	detachedAt := m.state.Repositories[0].DetachedAt
+	if detachedAt == nil || repositoryBinding(&m.state, "repo") != nil || registeredRepositoryByID(&m.state, registeredID).DefaultProductID != "" {
+		t.Fatal("detach did not mark the repository or clear its usual Product")
+	}
+	exec(t, s, domain.Command{Action: "detach_repository", ID: "repo", ProductID: "p", Data: map[string]any{}})
+	if !m.state.Repositories[0].DetachedAt.Equal(*detachedAt) {
+		t.Fatal("repeated detach changed detached_at")
+	}
+	exec(t, s, domain.Command{Action: "import_repository", ProductID: "p", Data: map[string]any{"connection_id": "conn", "full_name": "owner/source", "role": "LIBRARY", "default_branch": "trunk", "base_branch": "release"}})
+	repo := m.state.Repositories[0]
+	if repo.ID != "repo" || repo.DetachedAt != nil || repo.Role != "LIBRARY" || repo.Note != "API source" || len(m.state.Repositories) != 1 {
+		t.Fatalf("reimport did not reuse attachment: %+v", repo)
+	}
+	if len(m.state.RepositoryBindings) != 3 || m.state.RepositoryBindings[2].BaseBranch != "release" || m.state.RepositoryBindings[2].DefaultBranch != "trunk" {
+		t.Fatalf("reimport binding not appended: %+v", m.state.RepositoryBindings)
+	}
+}
+
+func TestDetachedFeatureRepositoryCanStayOnEdit(t *testing.T) {
+	s, m := fixture(t)
+	m.state.Repositories = append(m.state.Repositories, domain.Repository{Meta: domain.Meta{ID: "repo", ProductID: "p"}, Name: "group/app", URL: "https://code.example/group/app", Role: "APPLICATION"})
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "f", Data: map[string]any{"repositories": []string{"repo"}}})
+	exec(t, s, domain.Command{Action: "detach_repository", ID: "repo", ProductID: "p", Data: map[string]any{}})
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "f", Data: map[string]any{"title": "Edited feature", "repositories": []string{"repo"}}})
+	if m.state.Features[0].Title != "Edited feature" || len(m.state.Features[0].Repositories) != 1 || m.state.Features[0].Repositories[0] != "repo" {
+		t.Fatal("existing detached repository reference was not retained")
+	}
+	reject(t, s, domain.Command{Action: "create_feature", ProductID: "p", Data: map[string]any{"title": "New feature", "goal": "Goal", "repositories": []string{"repo"}}})
+}
+
+func TestDetachedRepositoryDoesNotCallProvider(t *testing.T) {
+	s, _, provider := externalFixture(t)
+	exec(t, s, domain.Command{Action: "import_repository", ID: "extra", ProductID: "p", Data: map[string]any{"connection_id": "conn", "full_name": "owner/extra", "role": "APPLICATION", "default_branch": "main"}})
+	exec(t, s, domain.Command{Action: "detach_repository", ID: "extra", ProductID: "p", Data: map[string]any{}})
+	if _, err := s.listBranches(context.Background(), "extra"); err == nil {
+		t.Fatal("detached repository returned provider branches")
+	}
+	if provider.branchCalls != 0 {
+		t.Fatal("provider was called for a detached repository")
+	}
 }
 
 func TestLibraryPullRequestReviewRemainsSourceContext(t *testing.T) {

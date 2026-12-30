@@ -55,7 +55,16 @@ func productConfiguration(st domain.State, productID string) (ProductConfigurati
 	for _, kind := range []string{"products", "applications", "repositories", "repository_bindings", "component_builds", "publication_targets", "environment_bindings", "environments", "connection_grants", "system_relationships"} {
 		rows, err := project(kind, func(row reflect.Value) bool {
 			owner, _ := stateRowProduct(row, kind == "products")
-			return owner == productID
+			if owner != productID {
+				return false
+			}
+			if kind == "repositories" {
+				return row.FieldByName("DetachedAt").IsNil()
+			}
+			if kind == "repository_bindings" {
+				return repositoryAttached(&st, row.FieldByName("RepositoryID").String())
+			}
+			return true
 		})
 		if err != nil {
 			return ProductConfiguration{}, err

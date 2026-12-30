@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"encoding/json"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
@@ -131,11 +132,15 @@ type GraphReportedSnapshot struct {
 }
 
 func featureGraph(st domain.State, id string) (*FeatureGraph, error) {
+	return featureGraphForContext(context.Background(), st, id)
+}
+
+func featureGraphForContext(ctx context.Context, st domain.State, id string) (*FeatureGraph, error) {
 	f := feature(&st, id)
 	if f == nil {
 		return nil, missing("feature", id)
 	}
-	g := &FeatureGraph{RepositoryHistory: featureHistory(&st, f.ProductID, f.ID, 50), Environments: []domain.Environment{}, Feature: *f, Repositories: []GraphRepository{}, Integrations: []domain.Integration{}, Revisions: []domain.IntegrationRevision{}, Compositions: []domain.Composition{}, Builds: []domain.DeliveryBuildRun{}, Artifacts: []domain.DeliveryArtifact{}, Deployments: []GraphDeployment{}, ReportedSnapshots: []GraphReportedSnapshot{}}
+	g := &FeatureGraph{RepositoryHistory: featureHistoryForContext(ctx, &st, f.ProductID, f.ID, 50), Environments: []domain.Environment{}, Feature: *f, Repositories: []GraphRepository{}, Integrations: []domain.Integration{}, Revisions: []domain.IntegrationRevision{}, Compositions: []domain.Composition{}, Builds: []domain.DeliveryBuildRun{}, Artifacts: []domain.DeliveryArtifact{}, Deployments: []GraphDeployment{}, ReportedSnapshots: []GraphReportedSnapshot{}}
 	repos := map[string]*GraphRepository{}
 	allRepos := map[string]domain.Repository{}
 	ins := map[string]bool{}
