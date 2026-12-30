@@ -100,6 +100,7 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 	}
 
 	items := map[string]map[string]any{}
+	commitLinked := map[string]bool{}
 	// Walk the full observation history. Compare results normally contain all
 	// commits between base and branch head, but retaining older observations
 	// also keeps commits visible after a branch is force-updated or deleted.
@@ -119,10 +120,15 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 			if commit.SHA == "" || linked[registeredID+"/"+commit.SHA] {
 				continue
 			}
-			if linker.commit(observation.RepositoryID, commit.SHA, commit.Message, featureRefs([]string{commit.Message}), nil).FeatureID != "" {
+			key := observation.RepositoryID + "/" + commit.SHA
+			isLinked, checked := commitLinked[key]
+			if !checked {
+				isLinked = linker.commit(observation.RepositoryID, commit.SHA, commit.Message, featureRefs([]string{commit.Message}), nil).FeatureID != ""
+				commitLinked[key] = isLinked
+			}
+			if isLinked {
 				continue
 			}
-			key := observation.RepositoryID + "/" + commit.SHA
 			item := items[key]
 			if item == nil {
 				item = map[string]any{
@@ -136,6 +142,7 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 					"author":           commit.Author,
 					"url":              commit.URL,
 					"observed_at":      observation.ObservedAt,
+					"authored_at":      commit.AuthoredAt,
 					"branches":         []string{},
 					"suggested_action": "Ask the agent to attach this commit to a Feature/Integration.",
 				}
@@ -162,6 +169,40 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 		return result[i]["id"].(string) < result[j]["id"].(string)
 	})
 	return result
+}
+
+func unlinkedGitCommitAttention(commits []map[string]any) []map[string]any {
+	byRepository := map[string][]map[string]any{}
+	for _, commit := range commits {
+		repositoryID, _ := commit["repository_id"].(string)
+		byRepository[repositoryID] = append(byRepository[repositoryID], commit)
+	}
+	repositories := make([]string, 0, len(byRepository))
+	for id := range byRepository {
+		repositories = append(repositories, id)
+	}
+	sort.Strings(repositories)
+	out := make([]map[string]any, 0, len(repositories))
+	for _, id := range repositories {
+		items := byRepository[id]
+		sort.Slice(items, func(i, j int) bool {
+			a, _ := items[i]["authored_at"].(time.Time)
+			b, _ := items[j]["authored_at"].(time.Time)
+			if !a.Equal(b) {
+				return a.After(b)
+			}
+			return items[i]["commit"].(string) < items[j]["commit"].(string)
+		})
+		if len(items) > 5 {
+			items = items[:5]
+		}
+		out = append(out, map[string]any{
+			"id": "unlinked-repository:" + id, "reason": "UNLINKED_GIT_COMMITS",
+			"repository_id": id, "repository": items[0]["repository"], "count": len(byRepository[id]),
+			"examples": items, "suggested_action": "Call get_unlinked_git_commits for the full list.",
+		})
+	}
+	return out
 }
 
 func inventoryRepositoryName(st domain.State, repositoryID string) string {

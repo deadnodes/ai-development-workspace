@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -23,6 +24,10 @@ import (
 
 	"releasecontrol/internal/delivery"
 )
+
+type failingRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f failingRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func newRotatedTLSFixture(t *testing.T, handler http.HandlerFunc) (*httptest.Server, []byte) {
 	t.Helper()
@@ -122,11 +127,11 @@ func TestDiscoveryBranchesCompareAndPagination(t *testing.T) {
 			}
 		case strings.HasSuffix(r.URL.Path, "/repository/branches"):
 			fmt.Fprint(w, `[{"name":"main","protected":true,"commit":{"id":"base"}}]`)
-		case strings.HasSuffix(r.URL.Path, "/repository/compare"):
-			if r.URL.Query().Get("from") == "main" {
-				fmt.Fprint(w, `{"commits":[{"id":"head","message":"change","author_name":"A","web_url":"https://gitlab.test/commit/head"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/repository/commits"):
+			if r.URL.Query().Get("ref_name") == "base..head" {
+				fmt.Fprint(w, `[{"id":"head","message":"change","author_name":"A","web_url":"https://gitlab.test/commit/head"}]`)
 			} else {
-				fmt.Fprint(w, `{"commits":[]}`)
+				fmt.Fprint(w, `[]`)
 			}
 		case strings.Contains(r.URL.Path, "/repository/branches/"):
 			sha := "base"
@@ -170,25 +175,25 @@ func TestCompareUsesCommitSHAsAndCountsBothDirections(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				if !strings.HasSuffix(r.URL.Path, "/repository/compare") {
+				if !strings.HasSuffix(r.URL.Path, "/repository/commits") {
 					t.Errorf("unexpected request path %s", r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
 				calls++
-				from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
-				if (from != base || to != head) && (from != head || to != base) {
-					t.Errorf("compare used unexpected refs from=%q to=%q", from, to)
+				ref := r.URL.Query().Get("ref_name")
+				if ref != base+".."+head && ref != head+".."+base {
+					t.Errorf("commit list used unexpected range %q", ref)
 				}
 				count := tc.ahead
-				if from == head {
+				if ref == head+".."+base {
 					count = tc.behind
 				}
 				commits := make([]string, count)
 				for i := range commits {
 					commits[i] = fmt.Sprintf(`{"id":"commit-%d","message":"change"}`, i)
 				}
-				fmt.Fprintf(w, `{"commits":[%s]}`, strings.Join(commits, ","))
+				fmt.Fprintf(w, `[%s]`, strings.Join(commits, ","))
 			})
 			got, err := p.Compare(context.Background(), c, "group/project", base, head)
 			if err != nil {
@@ -203,10 +208,10 @@ func TestCompareUsesCommitSHAsAndCountsBothDirections(t *testing.T) {
 
 func TestCompareTimeoutIsError(t *testing.T) {
 	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("from") == strings.Repeat("a", 40) {
-			fmt.Fprint(w, `{"compare_timeout":true,"commits":[{"id":"ahead-commit","message":"complete commit data"}]}`)
+		if strings.HasPrefix(r.URL.Query().Get("ref_name"), strings.Repeat("a", 40)+"..") {
+			fmt.Fprint(w, `[{"id":"ahead-commit","message":"complete commit data"}]`)
 		} else {
-			fmt.Fprint(w, `{"compare_timeout":true,"commits":[]}`)
+			fmt.Fprint(w, `[]`)
 		}
 	})
 	got, err := p.Compare(context.Background(), c, "group/project", strings.Repeat("a", 40), strings.Repeat("b", 40))
@@ -254,24 +259,82 @@ func TestAuthenticatedCompareCountsMoreThan100Commits(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if !strings.HasSuffix(r.URL.Path, "/repository/compare") {
+		if !strings.HasSuffix(r.URL.Path, "/repository/commits") {
 			t.Errorf("unexpected request path %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Query().Get("from") == strings.Repeat("a", 40) {
-			fmt.Fprintf(w, `{"commits":[%s]}`, strings.Join(commits, ","))
+		if r.URL.Query().Get("ref_name") == strings.Repeat("a", 40)+".."+strings.Repeat("b", 40) {
+			start := (atoiPage(r.URL.Query().Get("page")) - 1) * 100
+			end := min(start+100, len(commits))
+			fmt.Fprintf(w, `[%s]`, strings.Join(commits[start:end], ","))
 		} else {
-			fmt.Fprint(w, `{"commits":[]}`)
+			fmt.Fprint(w, `[]`)
 		}
 	})
 	got, err := p.Compare(context.Background(), c, "group/project", strings.Repeat("a", 40), strings.Repeat("b", 40))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Ahead != count || got.Behind != 0 || got.Status != "ahead" {
+	if got.Ahead != count || got.Behind != 0 || got.Status != "ahead" || len(got.Commits) != count || got.Commits[0].SHA != "commit-149" {
 		t.Fatalf("expected exact authenticated counts, got %#v", got)
 	}
+}
+
+func TestCompareCountsBackwardRangeAcrossPages(t *testing.T) {
+	const behind = 150
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	rows := make([]string, behind)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"id":"behind-%d","message":"change"}`, i)
+	}
+	calls := map[string]int{}
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		rangeName := r.URL.Query().Get("ref_name")
+		calls[rangeName]++
+		if rangeName == base+".."+head {
+			fmt.Fprint(w, `[{"id":"ahead","message":"change"}]`)
+			return
+		}
+		if rangeName != head+".."+base {
+			t.Errorf("unexpected range %q", rangeName)
+			http.NotFound(w, r)
+			return
+		}
+		start := (atoiPage(r.URL.Query().Get("page")) - 1) * 100
+		end := min(start+100, behind)
+		fmt.Fprintf(w, `[%s]`, strings.Join(rows[start:end], ","))
+	})
+	result, err := p.Compare(context.Background(), c, "group/project", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Ahead != 1 || result.Behind != behind || len(result.Commits) != 1 || calls[base+".."+head] != 1 || calls[head+".."+base] != 2 {
+		t.Fatalf("comparison=%+v calls=%v", result, calls)
+	}
+}
+
+func TestCompareCommitRangePageBoundFailsClearly(t *testing.T) {
+	row := `{"id":"commit","message":"change"}`
+	page := `[` + strings.TrimSuffix(strings.Repeat(row+",", 100), ",") + `]`
+	calls := 0
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		fmt.Fprint(w, page)
+	})
+	_, err := p.Compare(context.Background(), c, "group/project", strings.Repeat("a", 40), strings.Repeat("b", 40))
+	if err == nil || !strings.Contains(err.Error(), "pagination exceeded 100 pages") || !strings.Contains(err.Error(), "GET /projects/:id/repository/commits") || calls != compareCommitPageBound {
+		t.Fatalf("page bound calls=%d err=%v", calls, err)
+	}
+}
+
+func atoiPage(value string) int {
+	var page int
+	_, _ = fmt.Sscanf(value, "%d", &page)
+	if page < 1 {
+		return 1
+	}
+	return page
 }
 func TestErrorsRedirectAndBoundedResponse(t *testing.T) {
 	for _, tc := range []struct {
@@ -279,17 +342,30 @@ func TestErrorsRedirectAndBoundedResponse(t *testing.T) {
 		status int
 		body   string
 		want   string
-	}{{"401", 401, "no", "HTTP 401"}, {"404", 404, "no", "HTTP 404"}, {"429", 429, "no", "HTTP 429"}, {"large", 200, strings.Repeat("x", (4<<20)+1), "exceeds bounds"}} {
+	}{{"401", 401, "secret response body", "HTTP 401"}, {"404", 404, "secret response body", "HTTP 404"}, {"429", 429, "secret response body", "HTTP 429"}, {"large", 200, strings.Repeat("x", (4<<20)+1), "response too large"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
 			err := p.TestConnection(context.Background(), c)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-secret") {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "GET /user") || strings.Contains(err.Error(), "fixture-secret") || strings.Contains(err.Error(), "secret response body") || strings.Contains(err.Error(), "https://") {
 				t.Fatalf("unexpected error %v", err)
 			}
 		})
+	}
+}
+
+func TestRequestTimeoutAndConnectionErrorsNameMethodAndPath(t *testing.T) {
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) })
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := p.TestConnection(ctx, c); err == nil || !strings.Contains(err.Error(), "GET /user: timeout") {
+		t.Fatalf("timeout error=%v", err)
+	}
+	p.client.Transport = failingRoundTripper(func(*http.Request) (*http.Response, error) { return nil, errors.New("private connection detail") })
+	if err := p.TestConnection(context.Background(), c); err == nil || !strings.Contains(err.Error(), "GET /user: connection failure") || strings.Contains(err.Error(), "private connection detail") {
+		t.Fatalf("connection error=%v", err)
 	}
 }
 func TestRedirectIsRejectedAndUnsupportedIsTyped(t *testing.T) {

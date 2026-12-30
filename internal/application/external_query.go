@@ -14,6 +14,13 @@ import (
 	"releasecontrol/internal/workspace"
 )
 
+func operationFinishedAt(op domain.ExternalOperation) time.Time {
+	if op.FinishedAt != nil {
+		return *op.FinishedAt
+	}
+	return op.CreatedAt
+}
+
 func observationSeenAt(lastSeen, observed time.Time) time.Time {
 	if !lastSeen.IsZero() {
 		return lastSeen
@@ -757,7 +764,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			return nil, err
 		}
 		items = append(items, secretWarnings...)
-		items = append(items, unlinkedGitCommits(st, id)...)
+		items = append(items, unlinkedGitCommitAttention(unlinkedGitCommits(st, id))...)
 		items = append(items, buildReconciliationAttention(st, id, time.Now().UTC())...)
 		for _, ex := range st.IntegrationExecutions {
 			if ex.ProductID == id && ex.Reconciliation.Enabled && ex.Reconciliation.ActionRequired && executionVisibleTo(ctx, integration(&st, ex.IntegrationID)) {
@@ -785,7 +792,65 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				items = append(items, map[string]any{"id": finding.ID, "reason": "CODE_REVIEW_FINDING", "detail": finding.Body, "feature_id": finding.FeatureID, "integration_ids": finding.IntegrationIDs, "integration_id": integrationID, "priority": finding.ReviewSource.Priority, "url": finding.ReviewSource.Comment.URL})
 			}
 		}
+		type refreshFailures struct {
+			latest domain.ExternalOperation
+			count  int
+		}
+		refreshLatest := map[string]refreshFailures{}
+		refreshSuccess := map[string]time.Time{}
+		// A scan that read only some branches does not prove the failure is gone.
+		partialScans := map[string]bool{}
+		for _, step := range st.OperationSteps {
+			for _, key := range []string{"failed_branches", "remaining_branches"} {
+				if count := step.Evidence[key]; count != "" && count != "0" {
+					partialScans[step.OperationID] = true
+				}
+			}
+		}
+		refreshKey := func(op domain.ExternalOperation) string {
+			scope := op.IntegrationID
+			if op.Kind == "REFRESH_REPOSITORY_GIT" {
+				scope = op.RepositoryID
+			}
+			return op.Kind + "/" + scope
+		}
 		for _, op := range st.Operations {
+			if op.ProductID != id || op.Status != "SUCCEEDED" || op.FinishedAt == nil {
+				continue
+			}
+			if partialScans[op.ID] {
+				continue
+			}
+			switch op.Kind {
+			case "REFRESH_GIT", "REFRESH_REPOSITORY_GIT":
+				key := refreshKey(op)
+				if op.FinishedAt.After(refreshSuccess[key]) {
+					refreshSuccess[key] = *op.FinishedAt
+				}
+			}
+		}
+		for _, op := range st.Operations {
+			if op.ProductID != id || op.Status != "FAILED" || op.Kind != "REFRESH_REPOSITORY_GIT" {
+				continue
+			}
+			key := refreshKey(op)
+			if refreshSuccess[key].After(operationFinishedAt(op)) {
+				continue
+			}
+			entry := refreshLatest[key]
+			entry.count++
+			if entry.count == 1 || op.CreatedAt.After(entry.latest.CreatedAt) {
+				entry.latest = op
+			}
+			refreshLatest[key] = entry
+		}
+		for _, op := range st.Operations {
+			if op.Kind == "REFRESH_REPOSITORY_GIT" {
+				entry := refreshLatest[refreshKey(op)]
+				if entry.count == 0 || entry.latest.ID != op.ID || entry.latest.ProductID != id || refreshSuccess[refreshKey(op)].After(operationFinishedAt(op)) {
+					continue
+				}
+			}
 			if secretRefreshFailures[op.ID] {
 				continue
 			}
@@ -797,23 +862,25 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 					if isDeletedBranchObservation(op.Detail) {
 						continue
 					}
-					superseded := false
-					for _, later := range st.Operations {
-						if later.ProductID == op.ProductID && later.IntegrationID == op.IntegrationID && later.Kind == "REFRESH_GIT" && later.Status == "SUCCEEDED" && later.CreatedAt.After(op.CreatedAt) && later.FinishedAt != nil && op.FinishedAt != nil && later.FinishedAt.After(*op.FinishedAt) {
-							superseded = true
-							break
-						}
-					}
-					if superseded {
+					if refreshSuccess[refreshKey(op)].After(operationFinishedAt(op)) {
 						continue
 					}
 				}
-				reason := "DEPLOY_FAILED"
+				reason := "OPERATION_FAILED"
+				if op.Kind == "DEPLOY" || op.Kind == "RELEASE_CANDIDATE" || op.Kind == "RELEASE_PROMOTION" || op.Kind == devActivationKind {
+					reason = "DEPLOY_FAILED"
+				}
 				if op.Kind == "CHECK_PUBLICATION" {
 					reason = "CHECK_PUBLICATION_RECONCILIATION_REQUIRED"
 				}
-				if op.Kind == "REFRESH_GIT" {
+				if op.Kind == "REFRESH_GIT" || op.Kind == "REFRESH_REPOSITORY_GIT" {
 					reason = "GIT_SYNC_FAILED"
+				}
+				if op.Kind == "REFRESH_RUNTIME" {
+					reason = "RUNTIME_REFRESH_FAILED"
+				}
+				if op.Kind == "COMPOSE" {
+					reason = "COMPOSITION_FAILED"
 				}
 				if op.Phase == "BUILD_LOOKUP" || op.Phase == "DISPATCH" {
 					reason = "BUILD_FAILED"
@@ -839,7 +906,12 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 					}
 					reason = "PENDING_RECONCILIATION"
 				}
-				items = append(items, map[string]any{"id": op.ID, "reason": reason, "detail": op.Detail, "integration_id": op.IntegrationID, "environment_id": op.EnvironmentID})
+				item := map[string]any{"id": op.ID, "reason": reason, "detail": op.Detail, "integration_id": op.IntegrationID, "environment_id": op.EnvironmentID}
+				if op.Kind == "REFRESH_REPOSITORY_GIT" {
+					item["repository_id"] = op.RepositoryID
+					item["count"] = refreshLatest[refreshKey(op)].count
+				}
+				items = append(items, item)
 			}
 		}
 		// Git branch drift is read-only context, not an Operations task. It is

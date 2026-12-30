@@ -1,10 +1,52 @@
 package agentguide
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestRegistryActionsExist(t *testing.T) {
 	if err := ValidateActionCoverage(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestToolGuideOversizedIndexFallsBackToNamesAndKinds(t *testing.T) {
+	entries := make([]ToolEntry, 100)
+	for i := range entries {
+		entries[i] = ToolEntry{Name: fmt.Sprintf("tool_%03d", i), Kind: "mcp_tool", Area: "test", Purpose: strings.Repeat("purpose ", 100)}
+	}
+	result := toolGuideIndex(entries, "")
+	raw, err := json.Marshal(result)
+	if err != nil || len(raw) > 32*1024 || strings.Contains(string(raw), "purpose") {
+		t.Fatalf("oversized index fallback=%s err=%v", raw, err)
+	}
+}
+
+func TestToolGuideIndexAndAreasFit(t *testing.T) {
+	index := ToolGuide("", "")
+	raw, err := json.Marshal(index)
+	if err != nil || len(raw) > 32*1024 {
+		t.Fatalf("tool guide index does not fit output bound: bytes=%d err=%v", len(raw), err)
+	}
+	var areas map[string][]map[string]any
+	if err := json.Unmarshal(raw, &areas); err != nil || len(areas) == 0 {
+		t.Fatal("empty area index")
+	}
+	for name := range areas {
+		raw, err := json.Marshal(ToolGuide("", name))
+		if err != nil || len(raw) > 32*1024 {
+			t.Fatalf("area %s does not fit: bytes=%d err=%v", name, len(raw), err)
+		}
+		var area map[string][]map[string]any
+		if err := json.Unmarshal(raw, &area); err != nil || len(area[name]) != len(areas[name]) || area[name][0]["purpose"] == nil {
+			t.Fatalf("area %s lost entries or purposes: %s", name, raw)
+		}
+	}
+	if raw, _ := json.Marshal(ToolGuide("", "no-such-area")); !strings.Contains(string(raw), "unknown guide area") {
+		t.Fatalf("unknown area: %s", raw)
 	}
 }
 
@@ -43,7 +85,7 @@ func TestToolGuideResolvesAliases(t *testing.T) {
 		"http_route:GET /api/attention",
 		"http_route:/mcp",
 	} {
-		if _, ok := ToolGuide(name).(ToolEntry); !ok {
+		if _, ok := ToolGuide(name, "").(ToolEntry); !ok {
 			t.Fatalf("ToolGuide(%q) did not resolve to an entry", name)
 		}
 	}

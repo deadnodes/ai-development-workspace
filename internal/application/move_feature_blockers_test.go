@@ -249,3 +249,23 @@ func TestMoveFeatureIgnoresSharedHistoryRowsAcrossStores(t *testing.T) {
 		}
 	})
 }
+
+func TestMoveFeatureGateWithEnvironmentBlocks(t *testing.T) {
+	var store Store = &memoryStore{state: domain.EmptyState()}
+	s, ctx := moveFeatureFixture(t, store)
+	for environment, blocks := range map[string]bool{"": false, "stage": true} {
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Gates = []domain.Gate{{Meta: domain.Meta{ID: "gate", ProductID: "old", FeatureID: "moving"}, Title: "Check", Blocking: true, EnvironmentID: environment}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		preview, err := moveFeature(t, s, ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(preview.BlockedBy) > 0; got != blocks {
+			t.Fatalf("environment %q: blocked=%+v", environment, preview.BlockedBy)
+		}
+	}
+}

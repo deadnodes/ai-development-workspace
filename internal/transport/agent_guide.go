@@ -81,8 +81,9 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_tool_guide", Description: "Read the generated agent tool reference index or one exact tool, execute action, or HTTP route guide. Documentation does not grant authority."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 		Name string `json:"name,omitempty"`
+		Area string `json:"area,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
-		return nil, agentguide.ToolGuide(in.Name), nil
+		return nil, agentguide.ToolGuide(in.Name, in.Area), nil
 	})
 	for _, skill := range agentguide.Get().AllSkills() {
 		resource := struct{ name, uri string }{skill.Name, "rcp://skills/" + skill.Name + "/SKILL.md"}

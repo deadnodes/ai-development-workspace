@@ -230,7 +230,7 @@ func featureHasUnfinishedExecution(st *domain.State, featureID string) bool {
 		if child.FeatureID != featureID {
 			continue
 		}
-		if execution := executionFor(st, child.ID); execution != nil && execution.State != "completed" && execution.State != "unassigned" && execution.State != "" {
+		if execution := executionFor(st, child.ID); execution != nil && execution.State != "completed" && execution.State != "cancelled" && execution.State != "unassigned" && execution.State != "" {
 			return true
 		}
 	}

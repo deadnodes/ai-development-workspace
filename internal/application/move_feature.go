@@ -213,6 +213,11 @@ func planMoveFeature(st domain.State, featureID, targetID string, attach bool) (
 				blocked[name]++
 				continue
 			}
+			// The environment of a gate belongs to the source Product: after a move no result could pass it.
+			if name == "Gates" && referencesFeature && row.Interface().(domain.Gate).EnvironmentID != "" {
+				blocked[name]++
+				continue
+			}
 			if policy == moveAllowed && moveRowOwned(name, row, source.ID, ownedIDs) {
 				plan.own(name, j)
 				continue

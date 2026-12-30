@@ -191,6 +191,55 @@ func TestListUnlinkedWorkIncludesAmbiguousLinkCandidates(t *testing.T) {
 	t.Fatal("SHARED-1 group missing")
 }
 
+func TestListUnlinkedWorkLinkProblemsAndStablePriorityOrder(t *testing.T) {
+	s, m := linkFixture(t)
+	m.state.Products = append(m.state.Products, domain.Product{Meta: domain.Meta{ID: "product-b"}, Name: "Product B"})
+	m.state.Features = append(m.state.Features,
+		domain.Feature{Meta: domain.Meta{ID: "archived", ProductID: "p"}, Title: "Archived", Status: "archived", JiraKeys: []string{"ARCH-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "remote", ProductID: "product-b"}, Title: "Remote", Status: "active", JiraKeys: []string{"REMOTE-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "both-archived", ProductID: "p"}, Title: "Old", Status: "archived", JiraKeys: []string{"BOTH-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "both-a", ProductID: "p"}, Title: "A", Status: "active", JiraKeys: []string{"BOTH-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "both-b", ProductID: "p"}, Title: "B", Status: "active", JiraKeys: []string{"BOTH-1"}},
+	)
+	for iid, title := range map[int]string{89: "BOTH-1", 90: "ARCH-1", 91: "REMOTE-1", 92: "ARCH-2", 93: "ZZZ-1"} {
+		addMR(m, iid, func(r *domain.MergeRequestObservation) { r.Title = title })
+	}
+	page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatalf("first page=%+v err=%v", page, err)
+	}
+	all := append([]domain.UnlinkedWorkGroup{}, page.Items...)
+	for cursor := page.NextCursor; cursor != ""; {
+		page, err = s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 1, Cursor: cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, page.Items...)
+		cursor = page.NextCursor
+	}
+	positions := map[string]int{}
+	for i, group := range all {
+		positions[group.Key] = i
+		switch group.Key {
+		case "ARCH-1":
+			if group.LinkProblem != "feature_archived" {
+				t.Fatalf("archived link problem=%q", group.LinkProblem)
+			}
+		case "BOTH-1":
+			if group.LinkProblem != "" || len(group.ExistingFeatures) != 3 {
+				t.Fatalf("a linkable Feature exists: %+v", group)
+			}
+		case "REMOTE-1":
+			if group.LinkProblem != "repository_not_attached" {
+				t.Fatalf("repository link problem=%q", group.LinkProblem)
+			}
+		}
+	}
+	if len(positions) != 5 || !(positions["ARCH-2"] < positions["ARCH-1"] && positions["ARCH-1"] < positions["ZZZ-1"]) {
+		t.Fatalf("unexpected stable group order: %#v", positions)
+	}
+}
+
 func TestUnlinkedWorkMatchesUnlinkedMergeRequestListingForSharedRepository(t *testing.T) {
 	s, m := linkFixture(t)
 	attachSharedRepository(t, s, "product-b", "repo-b", "main")

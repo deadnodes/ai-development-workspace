@@ -2443,20 +2443,21 @@ Return controlled status values and allowed lifecycle transitions.
 
 Read the generated tool index or one exact tool/action/route entry.
 
-**When:** Use with no name for the catalog, or name for a single contract.
+**When:** Use with no name for the catalog, area for one area with purposes, or name for one exact contract.
 
 **Inputs:**
 
 - `name` (string, optional): Exact name or kind:name; aliases are accepted
+- `area` (string, optional): Exact area name; returns its entries with purposes
 
-**Output:** Grouped compact index or one complete guide entry; entries are bounded to 32 KiB.
+**Output:** Grouped index, one area, or one complete guide entry; entries are bounded to 32 KiB. An oversized full index falls back to names and kinds.
 
 **Errors:**
 
 - `NOT_FOUND`: Unknown guide name; use exact registry spelling.
 - `VALIDATION`: guide entry exceeds output bound; request a smaller/different entry.
 
-**Example:** `{"name":"get_tool_guide","arguments":{"name":"mcp_tool:execute"}}`
+**Example:** `{"name":"get_tool_guide","arguments":{"area":"work_tracking"}}`
 
 **Related:** `get_status_schema`, `get_code_api`
 
@@ -6898,13 +6899,14 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
+- `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; context and requirements are optional; completed_at is required when status is completed.
 
-**Output:** One result per item; data.items holds the proposals. Existing keys are idempotent across the instance, and new Features await review.
+**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await review.
 
 **Errors:**
 
 - `FORBIDDEN`: Feature creation permission is required.
-- `VALIDATION`: Invalid items return per-item errors without rolling back valid items.
+- `VALIDATION`: Invalid items return per-item errors without rolling back valid items; unknown item fields name the rejected field.
 
 **Example:** `{"action":"fill_features","product_id":"PRODUCT","data":{"items":[{"title":"Improve setup","problem":"Setup is unclear","goal":"Make setup repeatable","jira_keys":["ABC-12"],"status":"planned"}]}}`
 

@@ -188,6 +188,25 @@ func TestAgentGuideExecuteExamplesMatchCommandSchema(t *testing.T) {
 	}
 }
 
+func TestFillFeaturesSchemaLeavesItemFieldsToPerItemValidation(t *testing.T) {
+	root := CommandSchema()
+	for _, raw := range root["oneOf"].([]any) {
+		branch := raw.(map[string]any)
+		properties := branch["properties"].(map[string]any)
+		if properties["action"].(map[string]any)["const"] != "fill_features" {
+			continue
+		}
+		data := properties["data"].(map[string]any)
+		items := data["properties"].(map[string]any)["items"].(map[string]any)
+		item := items["items"].(map[string]any)
+		if item["additionalProperties"] != true {
+			t.Fatal("unknown item fields must reach per-item validation")
+		}
+		return
+	}
+	t.Fatal("fill_features schema branch missing")
+}
+
 func TestAgentGuideMCPExamplesMatchRegisteredToolSchemas(t *testing.T) {
 	ctx := context.Background()
 	store, err := persistence.OpenSQLite(ctx, filepath.Join(t.TempDir(), "guide.db"))

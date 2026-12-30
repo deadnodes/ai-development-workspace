@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -140,48 +141,61 @@ func (p *Provider) httpClient(c delivery.Connection) (*http.Client, error) {
 	return &h, nil
 }
 func (p *Provider) request(ctx context.Context, c delivery.Connection, method, endpoint string, out any) error {
+	path := endpoint
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	failure := func(kind string) error { return fmt.Errorf("GitLab %s %s: %s", method, path, kind) }
 	t, e := credential(c.TokenRef)
 	if e != nil {
-		return e
+		return failure("credential unavailable")
 	}
 	b, e := base(c)
 	if e != nil {
-		return e
+		return failure("invalid base URL")
 	}
 	h, e := p.httpClient(c)
 	if e != nil {
-		return e
+		return failure("TLS configuration failure")
 	}
 	u, e := url.Parse(b + endpoint)
 	if e != nil {
-		return errors.New("invalid GitLab request")
+		return failure("invalid request")
 	}
 	req, e := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if e != nil {
-		return errors.New("invalid GitLab request")
+		return failure("invalid request")
 	}
 	req.Header.Set("PRIVATE-TOKEN", t)
 	req.Header.Set("Accept", "application/json")
 	res, e := h.Do(req)
 	if e != nil {
-		return errors.New("GitLab request failed")
+		kind := "connection failure"
+		var networkError net.Error
+		if errors.Is(e, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(e, &networkError) && networkError.Timeout() {
+			kind = "timeout"
+		}
+		return failure(kind)
 	}
 	defer res.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
 	if e != nil || len(raw) > 4<<20 {
-		return errors.New("GitLab response exceeds bounds")
+		if len(raw) > 4<<20 {
+			return failure("response too large")
+		}
+		return failure("response read failure")
 	}
 	if res.StatusCode == http.StatusTooManyRequests {
-		return &delivery.RateLimitError{RetryAfter: retryAfter(res.Header.Get("Retry-After"), time.Now()), Err: &APIError{res.StatusCode}}
+		return &delivery.RateLimitError{RetryAfter: retryAfter(res.Header.Get("Retry-After"), time.Now()), Err: &APIError{Status: res.StatusCode, Method: method, Path: path}}
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return &APIError{res.StatusCode}
+		return &APIError{Status: res.StatusCode, Method: method, Path: path}
 	}
 	if bytes.Contains(raw, []byte(t)) {
-		return errors.New("invalid GitLab response")
+		return failure("invalid response")
 	}
 	if out != nil && json.Unmarshal(raw, out) != nil {
-		return errors.New("invalid GitLab response")
+		return failure("invalid response")
 	}
 	return nil
 }
@@ -197,9 +211,15 @@ func retryAfter(value string, now time.Time) time.Duration {
 	return min(max(wait, time.Second), 15*time.Minute)
 }
 
-type APIError struct{ Status int }
+type APIError struct {
+	Status int
+	Method string
+	Path   string
+}
 
-func (e *APIError) Error() string        { return fmt.Sprintf("GitLab returned HTTP %d", e.Status) }
+func (e *APIError) Error() string {
+	return fmt.Sprintf("GitLab %s %s: HTTP %d", e.Method, e.Path, e.Status)
+}
 func (e *APIError) Is(target error) bool { return target == delivery.ErrNotFound && e.Status == 404 }
 func projectPath(v string) string {
 	parts := strings.Split(v, "/")
@@ -296,22 +316,35 @@ type gitCommit struct {
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-type compareResponse struct {
-	CompareTimeout bool        `json:"compare_timeout"`
-	Commits        []gitCommit `json:"commits"`
-}
+const compareCommitPageBound = 100
 
-// GitLab caps unauthenticated comparisons at 100 commits; authenticated requests return all commits.
-// This client always sends PRIVATE-TOKEN. See https://docs.gitlab.com/api/repositories/#compare-branches-tags-or-commits.
-func (p *Provider) compareRefs(ctx context.Context, c delivery.Connection, repo, from, to string) (compareResponse, error) {
-	var result compareResponse
-	ep := "/projects/" + projectPath(repo) + "/repository/compare?from=" + url.QueryEscape(from) + "&to=" + url.QueryEscape(to) + "&straight=true"
-	if err := p.request(ctx, c, "GET", ep, &result); err != nil {
-		return compareResponse{}, err
+func (p *Provider) compareRefs(ctx context.Context, c delivery.Connection, repo, from, to string, includeCommits bool) ([]gitCommit, int, error) {
+	var commits []gitCommit
+	count := 0
+	for page := 1; page <= compareCommitPageBound; page++ {
+		ep := "/projects/" + projectPath(repo) + "/repository/commits?ref_name=" + url.QueryEscape(from+".."+to) + "&per_page=100&page=" + strconv.Itoa(page)
+		if includeCommits {
+			var rows []gitCommit
+			if err := p.request(ctx, c, "GET", ep, &rows); err != nil {
+				return nil, 0, err
+			}
+			count += len(rows)
+			commits = append(commits, rows...)
+			if len(rows) < 100 {
+				return commits, count, nil
+			}
+		} else {
+			var rows []json.RawMessage
+			if err := p.request(ctx, c, "GET", ep, &rows); err != nil {
+				return nil, 0, err
+			}
+			count += len(rows)
+			if len(rows) < 100 {
+				return nil, count, nil
+			}
+		}
 	}
-	// GitLab documents compare_timeout as affecting diff completeness; the
-	// commits array remains complete for authenticated requests and drives counts.
-	return result, nil
+	return nil, 0, errors.New("GitLab GET /projects/:id/repository/commits: pagination exceeded 100 pages")
 }
 
 func (p *Provider) resolveRef(ctx context.Context, c delivery.Connection, repo, ref string) (string, error) {
@@ -337,15 +370,15 @@ func (p *Provider) Compare(ctx context.Context, c delivery.Connection, repo, bas
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	forward, e := p.compareRefs(ctx, c, repo, base, head)
+	forward, ahead, e := p.compareRefs(ctx, c, repo, baseSHA, headSHA, true)
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	backward, e := p.compareRefs(ctx, c, repo, head, base)
+	_, behind, e := p.compareRefs(ctx, c, repo, headSHA, baseSHA, false)
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	out := delivery.CompareResult{Commits: []delivery.CommitInfo{}, BaseSHA: baseSHA, HeadSHA: headSHA, Ahead: len(forward.Commits), Behind: len(backward.Commits)}
+	out := delivery.CompareResult{Commits: []delivery.CommitInfo{}, BaseSHA: baseSHA, HeadSHA: headSHA, Ahead: ahead, Behind: behind}
 	switch {
 	case out.Ahead > 0 && out.Behind > 0:
 		out.Status = "diverged"
@@ -356,7 +389,8 @@ func (p *Provider) Compare(ctx context.Context, c delivery.Connection, repo, bas
 	default:
 		out.Status = "identical"
 	}
-	for _, x := range forward.Commits {
+	for i := range forward {
+		x := forward[len(forward)-1-i]
 		out.Commits = append(out.Commits, delivery.CommitInfo{SHA: x.ID, Message: x.Message, Author: x.AuthorName, AuthoredAt: x.AuthoredDate, URL: x.URL})
 	}
 	return out, nil
