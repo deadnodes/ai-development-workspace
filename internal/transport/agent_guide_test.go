@@ -111,7 +111,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 			found[r.URI] = true
 		}
 	}
-	if len(found) != 6 {
+	if len(found) != 7 {
 		t.Fatal("fixed resources missing")
 	}
 	for _, name := range []string{"", "rcp-delivery/SKILL.md", "RCP-DELIVERY", "other"} {
@@ -149,7 +149,7 @@ func TestAgentKitHTTPMCPAndResourceAgree(t *testing.T) {
 		}},
 		{"get_agent_kit", map[string]any{"product_id": "p"}, func(raw []byte) bool {
 			var scoped agentguide.Kit
-			return json.Unmarshal(raw, &scoped) == nil && scoped.AgentRoles != nil && scoped.AgentRoles.OrchestratorSkill == "rcp-orchestrator" && scoped.AgentRoles.WorkerSkill == "rcp-worker" && len(scoped.Skills) == 7
+			return json.Unmarshal(raw, &scoped) == nil && scoped.AgentRoles != nil && scoped.AgentRoles.OrchestratorSkill == "rcp-orchestrator" && scoped.AgentRoles.WorkerSkill == "rcp-worker" && len(scoped.Skills) == 8
 		}},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: query.name, Arguments: query.args})

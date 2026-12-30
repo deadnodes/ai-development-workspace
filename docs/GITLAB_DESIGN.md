@@ -179,3 +179,25 @@ GitLab is read-only. `EnsureRef`, `ComposeSource`, `AdvanceMain`, check
 publication, and other write operations are unsupported. The
 `sync_pull_request_review` command is unsupported for GitLab; MR and approval
 snapshots do not import discussion comments or findings.
+
+### Filling unlinked work
+
+`list_unlinked_work` uses the same Product visibility and repository-history
+rules as `list_merge_requests` with `link=unlinked`. It groups on the first
+title, source-branch, or commit-message tier containing issue keys; a tier can
+produce multiple groups. Keys are whole `PREFIX-NUMBER` words. Lowercase keys
+count only for explicitly requested prefixes or prefixes already used by a
+readable Feature. `existing_features` includes archived Features and Integration
+keys; `mentioned_in` is only a text hint. Hidden Features are never named.
+
+`fill_features` accepts up to twenty proposals in one transaction. Invalid
+items return individual errors. A key already present on any Feature or
+Integration prevents creation, including archived and unreadable records.
+Completed Features without Integrations require at least one linked merged
+merge request and no linked open merge request. Creation stores server-owned
+`filled_from` provenance and leaves review fields empty. `review_feature` records
+the acting identity once; until then, the Feature is absent from work queues,
+cannot become ready for execution, and does not raise staffing events.
+
+Use the embedded `rcp-fill-features` skill for the deterministic review steps.
+RCP stores the proposal and provenance; the agent reads Jira with its own tool.

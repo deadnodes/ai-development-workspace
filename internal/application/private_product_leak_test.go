@@ -121,6 +121,9 @@ var privateProductReadMatrix = map[string]privateRead{
 	"ListMergeRequests": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: product})
 	},
+	"ListUnlinkedWork": func(ctx context.Context, service *Service, product string) (any, error) {
+		return service.ListUnlinkedWork(ctx, domain.ListUnlinkedWorkRequest{ProductID: product})
+	},
 	"ListPipelines": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListPipelines(ctx, domain.ListPipelinesRequest{ProductID: product})
 	},

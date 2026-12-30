@@ -24,7 +24,7 @@ func TestNavigationMetadataStores(t *testing.T) {
 	defer local.Close()
 	st := domain.EmptyState()
 	st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: strings.Repeat("界", 1000), Description: strings.Repeat("UNEXPORTED", 1<<18)})
-	st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", JiraKeys: []string{"RCP-11"}, Status: "planned", Context: strings.Repeat("OMITTED_CONTEXT", 1<<18)})
+	st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", JiraKeys: []string{"RCP-11"}, Status: "planned", Context: strings.Repeat("OMITTED_CONTEXT", 1<<18), FilledFrom: &domain.FeatureFillProvenance{JiraKeys: []string{"RCP-11"}, MergeRequests: []domain.FeatureMergeRequestRef{}}}, domain.Feature{Meta: domain.Meta{ID: "reviewed", ProductID: "p"}, Title: "Reviewed", Status: "planned", FilledFrom: &domain.FeatureFillProvenance{JiraKeys: []string{"RCP-13"}}, ReviewedAt: func() *time.Time { v := time.Now(); return &v }()})
 	for _, id := range []string{"i3", "i1", "i2"} {
 		st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: id, ProductID: "p", FeatureID: "f"}, Title: strings.Repeat("\\\"界", 1000), JiraKeys: []string{"RCP-12"}, Status: "planned"})
 	}
@@ -35,6 +35,10 @@ func TestNavigationMetadataStores(t *testing.T) {
 	got, e := local.ReadStateMetadata(ctx, q)
 	if e != nil {
 		t.Fatal(e)
+	}
+	notReviewed, e := local.ReadStateMetadata(ctx, domain.StateMetadataRequest{Collection: "features", ProductID: "p", NotReviewed: true, Limit: 10})
+	if e != nil || len(notReviewed.Items) != 1 || notReviewed.Items[0].ID != "f" || !notReviewed.Items[0].NotReviewed {
+		t.Fatalf("not_reviewed local: %+v %v", notReviewed, e)
 	}
 	if len(got.Items) != 2 || got.Items[0].ID != "i2" || got.Items[1].ID != "i3" || len(got.Product.Name) > 1600 || !got.Product.Truncated || got.Feature == nil || !reflect.DeepEqual(got.Feature.JiraKeys, []string{"RCP-11"}) || !reflect.DeepEqual(got.Items[0].JiraKeys, []string{"RCP-12"}) {
 		t.Fatalf("bad bounded local metadata: %+v", got)
@@ -84,6 +88,10 @@ func TestNavigationMetadataStores(t *testing.T) {
 		pgot, e := pg.ReadStateMetadata(ctx, q)
 		if e != nil {
 			t.Fatal(e)
+		}
+		pgNotReviewed, e := pg.ReadStateMetadata(ctx, domain.StateMetadataRequest{Collection: "features", ProductID: "p", NotReviewed: true, Limit: 10})
+		if e != nil || !reflect.DeepEqual(notReviewed, pgNotReviewed) {
+			t.Fatalf("not_reviewed postgres: %+v %v", pgNotReviewed, e)
 		}
 		for i := range got.Items {
 			got.Items[i].Title = ""

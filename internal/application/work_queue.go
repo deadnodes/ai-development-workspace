@@ -60,6 +60,9 @@ func nextWork(st *domain.State, user, productID string, visible func(string) boo
 		executions[execution.IntegrationID] = execution
 	}
 	for _, parent := range parents {
+		if parent.FilledFrom != nil && parent.ReviewedAt == nil {
+			continue
+		}
 		base := workItem{ProductID: parent.ProductID, FeatureID: parent.ID, FeatureTitle: parent.Title}
 		appendItem := func(item workItem, reason string) {
 			if item.Reason != "" {
@@ -206,6 +209,15 @@ func userWakeTarget(registration domain.UserOrchestrator) domain.ExecutionWakeTa
 }
 
 func raiseWorkEvent(st *domain.State, registration *domain.UserOrchestrator, event domain.ExecutionEvent, now time.Time) {
+	featureID := event.FeatureID
+	if featureID == "" && event.IntegrationID != "" {
+		if child := integration(st, event.IntegrationID); child != nil {
+			featureID = child.FeatureID
+		}
+	}
+	if parent := feature(st, featureID); parent != nil && parent.FilledFrom != nil && parent.ReviewedAt == nil {
+		return
+	}
 	registration.Generation++
 	wake := userWakeTarget(*registration)
 	event.ID, event.Owner, event.RegistrationID, event.Type = id(), registration.UserID, registration.ID, "work_available"

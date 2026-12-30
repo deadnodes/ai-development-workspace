@@ -137,6 +137,18 @@ func decodeWritable(data map[string]any, v any, fields ...string) error {
 	return decode(data, v)
 }
 func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
+	if c.Action == "fill_features" {
+		var input struct {
+			Items []domain.FillFeatureItem `json:"items"`
+		}
+		if err := decodeWritable(c.Data, &input, "items"); err != nil {
+			return nil, err
+		}
+		return s.FillFeatures(ctx, c.ProductID, c.Actor, input.Items)
+	}
+	if c.Action == "review_feature" {
+		return s.ReviewFeature(ctx, c.FeatureID, c.Actor)
+	}
 	if c.Action == "upsert_code_index" {
 		if c.ID != "" || c.FeatureID != "" || c.IntegrationID != "" || c.GateID != "" || c.CheckID != "" || c.ResultID != "" {
 			return nil, invalid("upsert_code_index takes only a product scope")
@@ -938,7 +950,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			warning := ""
 			if !domain.ValidStatus("feature", restore) || restore == "archived" {
 				warning = "Prior feature status could not be recovered"
-			} else if restore == "completed" && featureCompletionReady(st, v.ID) != nil {
+			} else if restore == "completed" && !(old.FilledFrom != nil && old.CompletedAt != nil) && featureCompletionReady(st, v.ID) != nil {
 				warning = "Prior completed status no longer satisfies completion requirements"
 			}
 			if warning != "" {
@@ -959,19 +971,25 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			v.ArchivedFrom = old.Status
 		}
 		if old != nil && old.Status != v.Status && old.Status != "archived" && v.Status == "ready_for_execution" {
+			if old.FilledFrom != nil && old.ReviewedAt == nil {
+				return nil, invalid("filled Feature must be reviewed before ready_for_execution")
+			}
 			product := productByID(*st, v.ProductID)
 			if err := canApproveWork(ctx, st, product, old, nil, approvalID, "ready_for_execution"); err != nil {
 				return nil, err
 			}
 		}
-		if v.Status == "completed" && !jiraOnly {
-			if old.Status != "completed" {
+		restoringFilledCompletion := old != nil && old.Status == "archived" && v.Status == "completed" && old.FilledFrom != nil && old.CompletedAt != nil
+		if v.Status == "completed" && !jiraOnly && (old == nil || old.Status != "completed") && !restoringFilledCompletion {
+			if old == nil || old.Status != "completed" {
 				v.CompletedAt = &m.UpdatedAt
 			}
 			if err := featureCompletionReady(st, v.ID); err != nil {
 				return nil, err
 			}
-		} else if old != nil && old.Status == "completed" && !jiraOnly {
+		} else if restoringFilledCompletion {
+			v.CompletedAt = copyTime(old.CompletedAt)
+		} else if old != nil && old.Status == "completed" && v.Status != "completed" && v.Status != "archived" && !jiraOnly {
 			v.CompletedAt = nil
 		}
 		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.Goal) == "" {

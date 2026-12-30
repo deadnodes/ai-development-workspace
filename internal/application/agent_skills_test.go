@@ -84,7 +84,7 @@ func TestProductAgentSkillsStoreMatrix(t *testing.T) {
 			t.Fatalf("unknown role skill accepted: %v", err)
 		}
 		work.run(work.owner, "set_product_agent_roles", "p", "", "", "", roles)
-		for _, name := range []string{"rcp-orchestrator", "rcp-worker", "rcp-owner-questions"} {
+		for _, name := range []string{"rcp-orchestrator", "rcp-worker", "rcp-owner-questions", "rcp-fill-features"} {
 			for _, scope := range []string{"", "p"} {
 				got, err := work.service.AgentSkill(work.agent, scope, name)
 				if err != nil {
@@ -103,7 +103,7 @@ func TestProductAgentSkillsStoreMatrix(t *testing.T) {
 			}
 		}
 		kit, err := work.service.AgentKit(work.agent, "p")
-		if err != nil || kit.AgentRoles == nil || kit.AgentRoles.OrchestratorSkill != "rcp-orchestrator" || kit.AgentRoles.WorkerSkill != "rcp-worker" || len(kit.Skills) != 7 {
+		if err != nil || kit.AgentRoles == nil || kit.AgentRoles.OrchestratorSkill != "rcp-orchestrator" || kit.AgentRoles.WorkerSkill != "rcp-worker" || len(kit.Skills) != 8 {
 			t.Fatalf("bad scoped agent kit: %+v %v", kit, err)
 		}
 		context, err := work.service.ProjectContextSummary(work.agent, "p")

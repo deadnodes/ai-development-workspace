@@ -51,7 +51,7 @@ type kit = agentguide.Kit
 func installPaths() []string {
 	paths := []string{".codex/config.toml", ".agents/skills/rcp-handoff/SKILL.md", "AGENTS.md", ".release-control.json", ".agents/skills/rcp-delivery/SKILL.md", ".claude/skills/rcp-handoff/SKILL.md", ".claude/skills/rcp-delivery/SKILL.md", ".agents/skills/rcp-execution/SKILL.md", ".claude/skills/rcp-execution/SKILL.md", ".mcp.json", ".claude/settings.json", "CLAUDE.md"}
 	for _, dir := range []string{".agents", ".claude"} {
-		for _, name := range []string{agentguide.OrchestratorSkillName, agentguide.WorkerSkillName, agentguide.OwnerQuestionsSkillName} {
+		for _, name := range []string{agentguide.OrchestratorSkillName, agentguide.WorkerSkillName, agentguide.OwnerQuestionsSkillName, agentguide.FillFeaturesSkillName} {
 			paths = append(paths, path.Join(dir, "skills", name, "SKILL.md"))
 		}
 	}
@@ -223,10 +223,10 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return binding, errors.New("invalid agent kit JSON")
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(kitJSON, &fields) != nil || !exactFields(fields, "skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "instructions", "skills") {
+	if json.Unmarshal(kitJSON, &fields) != nil || !exactFields(fields, "skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "fill_features_skill", "instructions", "skills") {
 		return binding, errors.New("invalid agent kit fields")
 	}
-	for _, role := range []string{"skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill"} {
+	for _, role := range []string{"skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "fill_features_skill"} {
 		var identity map[string]json.RawMessage
 		if json.Unmarshal(fields[role], &identity) != nil || !exactFields(identity, "name", "content", "sha256") {
 			return binding, errors.New("invalid agent skill fields")
@@ -380,7 +380,7 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 	if err != nil {
 		return Binding{}, err
 	}
-	instructions := fmt.Sprintf("Control Plane: %s\nProduct ID: %s\nMCP server: %s\nBinding: `.release-control.json`.\n\n%s\n\nUse the installed `rcp-handoff` skill for checkpoints, pause and context transfer, and `rcp-delivery` for Feature delivery within existing policy and authority. Record work checkpoints in the Control Plane through MCP; resume the Product/Feature before changing code.\n", endpoint, o.ProductID, o.Name, agentKit.Instructions)
+	instructions := fmt.Sprintf("Control Plane: %s\nProduct ID: %s\nMCP server: %s\nBinding: `.release-control.json`.\n\n%s\n\nUse the installed `rcp-handoff` skill for checkpoints, pause and context transfer, and `rcp-delivery` for Feature delivery within existing policy and authority, and `rcp-fill-features` when reviewing unlinked Jira and GitLab work. Record work checkpoints in the Control Plane through MCP; resume the Product/Feature before changing code.\n", endpoint, o.ProductID, o.Name, agentKit.Instructions)
 	instructions += "\n" + roleCalls(binding) + "\n"
 	plans[2].after = []byte(appendBlock(outside, agentsStart, agentsEnd, instructions))
 	plans[11].after = plans[11].before

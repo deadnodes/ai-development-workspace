@@ -59,6 +59,8 @@ func CommandSchema() map[string]any {
 	data["options"] = map[string]any{"type": "array", "maxItems": 20, "items": object(map[string]any{"id": str(), "label": str(), "consequence": str()}, "id", "label", "consequence")}
 	data["answers"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "items": object(map[string]any{"question_id": str(), "text": str(), "option_id": str(), "override": map[string]any{"type": "boolean"}, "validation": object(map[string]any{"verdict": enum("consistent", "contradicts", "unclear"), "note": str()}, "verdict", "note")}, "question_id", "text", "validation")}
 	data["jira_keys"] = map[string]any{"type": "array", "items": str(), "maxItems": 50, "description": "Jira issue keys used to match work; keys only, not links."}
+	fillItem := object(map[string]any{"title": str(), "problem": str(), "goal": str(), "context": str(), "requirements": map[string]any{"type": "array", "items": str()}, "jira_keys": map[string]any{"type": "array", "minItems": 1, "items": str()}, "status": enum("active", "planned", "completed"), "completed_at": str()}, "title", "problem", "goal", "jira_keys", "status")
+	data["items"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": fillItem}
 	for _, k := range strings.Fields("resolution_conflict_ids result_ids requirements constraints repositories dependencies acceptance_criteria working_areas remaining completed next warnings integration_ids gate_ids excluded_integration_ids interfaces contracts external_system_ids relationship_ids preconditions expected_outcomes finding_ids revision_ids") {
 		data[k] = map[string]any{"type": "array", "items": str()}
 	}
@@ -189,7 +191,7 @@ func CommandSchema() map[string]any {
 		{"deploy_integration", "integration_id", "environment_id"},
 		{"cancel_native_delivery", "product_id id", ""},
 		{"deploy_existing_artifact", "integration_id", "environment_id application_id revision_id artifact_id"},
-		{"create_product", "", "name"}, {"adopt_product_ownership", "product_id", ""}, {"set_product_visibility", "product_id", "visibility"}, {"add_product_member remove_product_member", "product_id", "user_id"}, {"create_feature", "product_id", "title problem goal"}, {"update_feature", "feature_id", ""},
+		{"create_product", "", "name"}, {"adopt_product_ownership", "product_id", ""}, {"set_product_visibility", "product_id", "visibility"}, {"add_product_member remove_product_member", "product_id", "user_id"}, {"create_feature", "product_id", "title problem goal"}, {"fill_features", "product_id", "items"}, {"review_feature", "feature_id", ""}, {"update_feature", "feature_id", ""},
 		{"ask_question", "feature_id", "title body kind"}, {"answer_questions", "", "answers"}, {"withdraw_question", "", "question_id reason"},
 		{"set_idea_promotion", "product_id", "idea_promotion"}, {"request_idea_promotion", "feature_id", "rationale"},
 		{"propose_dependency", "", "from_feature_id to_feature_id type rationale"}, {"decide_dependency", "", "dependency_id decision"}, {"request_dependency_decision", "", "dependency_id"},
@@ -239,6 +241,9 @@ func CommandSchema() map[string]any {
 				dataRule["properties"] = map[string]any{"assignee": str(), "force": map[string]any{"type": "boolean"}}
 			case "create_feature":
 				dataRule["properties"] = map[string]any{"status": enum("planned", "active", "idea")}
+			case "fill_features":
+				item := object(map[string]any{"title": str(), "problem": str(), "goal": str(), "context": str(), "requirements": map[string]any{"type": "array", "items": str()}, "jira_keys": map[string]any{"type": "array", "minItems": 1, "items": str()}, "status": enum("active", "planned", "completed"), "completed_at": str()}, "title", "problem", "goal", "jira_keys", "status")
+				dataRule = object(map[string]any{"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": item}}, "items")
 			case "configure_component", "create_application":
 				dataRule["properties"] = map[string]any{"kind": enum(domain.ComponentKinds()...)}
 			case "update_feature":

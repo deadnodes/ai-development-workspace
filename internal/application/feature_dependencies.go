@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,7 +84,28 @@ func featureCompletionReady(st *domain.State, featureID string) error {
 		}
 	}
 	if !found {
-		return invalid("feature completion requires integrations")
+		parent := feature(st, featureID)
+		if parent == nil || parent.FilledFrom == nil {
+			return invalid("feature completion requires integrations")
+		}
+		linked := linkedMergeRequestsForFeature(st, featureID)
+		merged := false
+		open := []string{}
+		for _, mr := range linked {
+			if mr.State == "open" {
+				open = append(open, mr.Repository+"!"+strconv.Itoa(mr.Number))
+			}
+			if mr.State == "merged" {
+				merged = true
+			}
+		}
+		if len(open) > 0 {
+			return invalid("feature completion has open merge requests: %s", strings.Join(open, ", "))
+		}
+		if !merged {
+			return invalid("feature completion requires at least one merged merge request")
+		}
+		return nil
 	}
 	return nil
 }
@@ -133,6 +155,9 @@ func integrationStartBlocker(st *domain.State, child *domain.Integration, visibl
 }
 
 func guardFeatureStart(ctx context.Context, st *domain.State, child *domain.Integration) error {
+	if parent := feature(st, child.FeatureID); parent != nil && parent.FilledFrom != nil && parent.ReviewedAt == nil {
+		return invalid("FEATURE_NOT_REVIEWED")
+	}
 	blocker := integrationStartBlocker(st, child, func(productID string) bool { return workProductReadable(ctx, st, productID) })
 	switch blocker.Reason {
 	case "feature not ready":

@@ -13,11 +13,12 @@ const stateCardColumns = `left(id,129), left(coalesce(product_id,''),129), left(
 CASE WHEN kind='products' THEN coalesce(nullif(document->>'visibility',''),'shared') ELSE '' END,
 CASE WHEN kind='products' THEN left(coalesce(document->>'owner',''),129) ELSE '' END,
 CASE WHEN kind='products' THEN ARRAY(SELECT left(member,129) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'members')='array' THEN document->'members' ELSE '[]'::jsonb END) WITH ORDINALITY AS m(member,ordinal) ORDER BY ordinal LIMIT 129) ELSE ARRAY[]::text[] END,
-CASE WHEN kind IN ('features','integrations') THEN ARRAY(SELECT left(key,64) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'jira_keys')='array' THEN document->'jira_keys' ELSE '[]'::jsonb END) WITH ORDINALITY AS k(key,ordinal) ORDER BY ordinal LIMIT 50) ELSE ARRAY[]::text[] END`
+CASE WHEN kind IN ('features','integrations') THEN ARRAY(SELECT left(key,64) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(document->'jira_keys')='array' THEN document->'jira_keys' ELSE '[]'::jsonb END) WITH ORDINALITY AS k(key,ordinal) ORDER BY ordinal LIMIT 50) ELSE ARRAY[]::text[] END,
+(kind='features' AND document ? 'filled_from' AND nullif(document->>'reviewed_at','') IS NULL)`
 
 func scanStateCard(row interface{ Scan(...any) error }) (domain.StateCard, error) {
 	var c domain.StateCard
-	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &c.Members, &c.JiraKeys)
+	e := row.Scan(&c.ID, &c.ProductID, &c.FeatureID, &c.Name, &c.Title, &c.Truncated, &c.RecordedStatus, &c.Assignee, &c.Visibility, &c.Owner, &c.Members, &c.JiraKeys, &c.NotReviewed)
 	if len(c.Members) == 0 {
 		c.Members = nil
 	}
@@ -85,7 +86,7 @@ func (s *Store) ReadStateMetadata(ctx context.Context, q domain.StateMetadataReq
 	case "products":
 		rows, e = tx.Query(ctx, `SELECT `+stateCardColumns+` FROM records WHERE kind='products' AND id COLLATE "C">$1 COLLATE "C" AND (NOT $3::boolean OR id=ANY($4::text[])) AND id <> ALL($5::text[]) ORDER BY id COLLATE "C" LIMIT $2`, q.AfterID, q.Limit, q.RestrictProducts, q.AllowedProductIDs, hidden)
 	case "features":
-		rows, e = tx.Query(ctx, `SELECT `+stateCardColumns+` FROM records WHERE kind='features' AND product_id=$1 AND id COLLATE "C">$2 COLLATE "C" ORDER BY id COLLATE "C" LIMIT $3`, q.ProductID, q.AfterID, q.Limit)
+		rows, e = tx.Query(ctx, `SELECT `+stateCardColumns+` FROM records WHERE kind='features' AND product_id=$1 AND id COLLATE "C">$2 COLLATE "C" AND (NOT $3::boolean OR (document ? 'filled_from' AND nullif(document->>'reviewed_at','') IS NULL)) ORDER BY id COLLATE "C" LIMIT $4`, q.ProductID, q.AfterID, q.NotReviewed, q.Limit)
 	case "integrations":
 		rows, e = tx.Query(ctx, `SELECT `+stateCardColumns+` FROM records WHERE kind='integrations' AND product_id=$1 AND feature_id=$2 AND id COLLATE "C">$3 COLLATE "C" ORDER BY id COLLATE "C" LIMIT $4`, out.Product.ID, q.FeatureID, q.AfterID, q.Limit)
 	}
