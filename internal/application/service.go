@@ -995,7 +995,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 					return nil, err
 				}
 			}
-		} else if old != nil && old.Status == "completed" && v.Status != "completed" && !jiraOnly && !filledWithoutIntegrations {
+		} else if old != nil && old.Status == "completed" && !jiraOnly && !(filledWithoutIntegrations && v.Status == "archived") {
 			v.CompletedAt = nil
 		}
 		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.Goal) == "" {

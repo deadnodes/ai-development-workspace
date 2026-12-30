@@ -352,7 +352,7 @@ func executionAction(a string) bool {
 }
 
 func unstaffedFeatureEligible(st *domain.State, f *domain.Feature) ([]domain.Integration, bool) {
-	if f == nil || f.FilledFrom != nil && f.ReviewedAt == nil || !domain.ValidStatus("feature", f.Status) || (f.Status != "active" && f.Status != "ready_for_execution") {
+	if f == nil || f.AwaitingReview() || !domain.ValidStatus("feature", f.Status) || (f.Status != "active" && f.Status != "ready_for_execution") {
 		return nil, false
 	}
 	var pending []domain.Integration

@@ -191,6 +191,10 @@ func TestFilledCompletionRequiresMergedAndNoOpenMergeRequests(t *testing.T) {
 	if f = feature(&m.state, f.ID); f.Status != "completed" || f.CompletedAt == nil || !f.CompletedAt.Equal(original) {
 		t.Fatalf("restore: %+v", f)
 	}
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: f.ID, Data: map[string]any{"status": "active"}})
+	if f = feature(&m.state, f.ID); f.CompletedAt != nil {
+		t.Fatal("reopened Feature keeps its completion date")
+	}
 }
 
 func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
@@ -215,6 +219,10 @@ func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
 	if len(m.state.ExecutionEvents) != before {
 		t.Fatal("unreviewed Feature raised work_available")
 	}
+	wakeUserContinuation(&m.state, "agent/a", domain.ExecutionEvent{ProductID: "p", FeatureID: f.ID, IntegrationID: child.ID}, nowUTC())
+	if len(m.state.ExecutionEvents) != before {
+		t.Fatal("an answered question woke the owner of an unreviewed Feature")
+	}
 	if raiseUnstaffedFeature(&m.state, f.ID, nowUTC()) || len(m.state.ExecutionEvents) != before {
 		t.Fatal("unreviewed Feature raised feature_unstaffed")
 	}
@@ -238,6 +246,10 @@ func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
 	raiseWorkEvent(&m.state, &registration, domain.ExecutionEvent{ProductID: "p", FeatureID: f.ID, IntegrationID: child.ID}, nowUTC())
 	if len(m.state.ExecutionEvents) != before+1 {
 		t.Fatal("reviewed Feature did not raise work_available")
+	}
+	wakeUserContinuation(&m.state, "agent/a", domain.ExecutionEvent{ProductID: "p", FeatureID: f.ID, IntegrationID: child.ID}, nowUTC())
+	if len(m.state.ExecutionEvents) != before+2 {
+		t.Fatal("an answered question did not wake the owner of a reviewed Feature")
 	}
 	count := len(m.state.Events)
 	if _, err = s.ReviewFeature(context.Background(), f.ID, "other"); err != nil || len(m.state.Events) != count {

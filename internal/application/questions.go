@@ -316,7 +316,7 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 				return nil, invalid("STALE_DECISION")
 			}
 			if answer.OptionID == "approve" {
-				if parent.FilledFrom != nil && parent.ReviewedAt == nil {
+				if parent.AwaitingReview() {
 					return nil, invalid("filled Feature must be reviewed before ready_for_execution")
 				}
 				parent.Status, parent.Actor, parent.UpdatedAt = "ready_for_execution", c.Actor, now
