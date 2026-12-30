@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,8 @@ func TestListUnlinkedWorkIssueKeyRules(t *testing.T) {
 		{"lower known prefix", "abc-77 fix", "", "", nil, []string{"ABC-77"}},
 		{"lower unknown prefix", "xyz-12 fix", "", "", nil, []string{""}},
 		{"lower explicit prefix", "xyz-12 fix", "", "", []string{"XYZ"}, []string{"XYZ-12"}},
+		{"zero issue number", "ABC-0", "", "", nil, []string{""}},
+		{"long prefix", "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJK-12", "", "", nil, []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := linkFixture(t)
@@ -147,6 +150,21 @@ func TestListUnlinkedWorkIssueKeyRules(t *testing.T) {
 				t.Fatalf("keys %v want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestVisibleAmbiguousHistoryLinkDoesNotMutateLinkerCache(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "hidden-candidate", ProductID: "product-b"}, Title: "Hidden", JiraKeys: []string{"SHARED-1"}, Status: "active"})
+	addMR(m, 73, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	linker := newHistoryLinker(&m.state)
+	row := &m.state.MergeRequestObservations[len(m.state.MergeRequestObservations)-1]
+	first := visibleHistoryLink(ctx, &m.state, "p", linker.mergeRequest(row), linker.products)
+	second := visibleHistoryLink(ctx, &m.state, "p", linker.mergeRequest(row), linker.products)
+	if !reflect.DeepEqual(first, second) || !slices.Equal(first.Candidates, []string{"beta", "gamma"}) || !first.HiddenCandidates {
+		t.Fatalf("repeated visible answers differ: first=%+v second=%+v", first, second)
 	}
 }
 
@@ -173,6 +191,49 @@ func TestListUnlinkedWorkIncludesAmbiguousLinkCandidates(t *testing.T) {
 	t.Fatal("SHARED-1 group missing")
 }
 
+func TestUnlinkedWorkMatchesUnlinkedMergeRequestListingForSharedRepository(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	productByID(m.state, "product-b").Visibility = "private"
+	productByID(m.state, "product-b").Owner = "alice"
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "hidden-shared", ProductID: "product-b"}, Title: "Hidden", Status: "active", JiraKeys: []string{"SHARED-1"}})
+	addMR(m, 74, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })
+	addMR(m, 75, func(r *domain.MergeRequestObservation) { r.Title = "No key" })
+	ctx := context.Background()
+	compare := func(want int) {
+		t.Helper()
+		listed, err := s.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: "p", Link: "unlinked", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups, err := s.ListUnlinkedWork(ctx, domain.ListUnlinkedWorkRequest{ProductID: "p", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listedIDs := []string{}
+		for _, item := range listed.Items {
+			listedIDs = append(listedIDs, item.ID)
+		}
+		groupIDs := []string{}
+		for _, group := range groups.Items {
+			for _, item := range group.MergeRequests {
+				groupIDs = append(groupIDs, item.ID)
+			}
+		}
+		slices.Sort(listedIDs)
+		slices.Sort(groupIDs)
+		if !slices.Equal(listedIDs, groupIDs) || len(groupIDs) != want {
+			t.Fatalf("unlinked rows differ: list=%v groups=%v want=%d", listedIDs, groupIDs, want)
+		}
+	}
+	compare(2)
+	registeredID := historyRepositoryID(&m.state, "source")
+	registeredRepositoryByID(&m.state, registeredID).DefaultProductID = "product-b"
+	compare(0)
+	registeredRepositoryByID(&m.state, registeredID).DefaultProductID = ""
+	compare(2)
+}
+
 func TestListUnlinkedWorkCapsMergeRequestsPerGroup(t *testing.T) {
 	s, m := linkFixture(t)
 	for n := 1; n <= 25; n++ {
@@ -185,7 +246,7 @@ func TestListUnlinkedWorkCapsMergeRequestsPerGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 1 || page.Items[0].Key != "BATCH-1" || len(page.Items[0].MergeRequests) != 20 {
+	if len(page.Items) != 1 || page.Items[0].Key != "BATCH-1" || len(page.Items[0].MergeRequests) != 20 || page.Items[0].MergeRequestsTotal != 25 {
 		t.Fatalf("group cap: %+v", page)
 	}
 }

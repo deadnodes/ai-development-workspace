@@ -42,8 +42,9 @@ type Feature struct {
 	FilledFrom   *FeatureFillProvenance `json:"filled_from,omitempty"`
 	ReviewedAt   *time.Time             `json:"reviewed_at,omitempty"`
 	ReviewedBy   string                 `json:"reviewed_by,omitempty"`
-	NotReviewed  bool                   `json:"not_reviewed,omitempty"`
 }
+
+func (f Feature) AwaitingReview() bool { return f.FilledFrom != nil && f.ReviewedAt == nil }
 
 type FeatureFillProvenance struct {
 	JiraKeys      []string                 `json:"jira_keys"`

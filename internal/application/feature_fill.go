@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +19,9 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 	actor = attributedActor(ctx, actor)
 	results := make([]domain.FillFeatureResult, len(items))
 	err := s.store.Update(ctx, func(st *domain.State) error {
+		if productByID(*st, productID) == nil {
+			return missing("product", productID)
+		}
 		if err := requireProductRead(ctx, st, productID); err != nil {
 			return err
 		}
@@ -31,30 +33,40 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 				results[index] = result
 				continue
 			}
-			var existing *domain.Feature
+			candidates := map[string]*domain.Feature{}
 			for i := range st.Features {
 				if hasAnyKey(st.Features[i].JiraKeys, keys) {
-					existing = &st.Features[i]
+					candidates[st.Features[i].ID] = &st.Features[i]
+				}
+			}
+			for i := range st.Integrations {
+				if hasAnyKey(st.Integrations[i].JiraKeys, keys) {
+					if parent := feature(st, st.Integrations[i].FeatureID); parent != nil {
+						candidates[parent.ID] = parent
+					}
+				}
+			}
+			orderedCandidates := make([]*domain.Feature, 0, len(candidates))
+			for _, candidate := range candidates {
+				orderedCandidates = append(orderedCandidates, candidate)
+			}
+			slices.SortFunc(orderedCandidates, func(a, b *domain.Feature) int { return strings.Compare(a.ID, b.ID) })
+			var existing *domain.Feature
+			hiddenCandidate := false
+			for _, candidate := range orderedCandidates {
+				if requireProductRead(ctx, st, candidate.ProductID) == nil && authorize(ctx, "read", candidate.ProductID) == nil {
+					existing = candidate
 					break
 				}
-			}
-			if existing == nil {
-				for i := range st.Integrations {
-					if !hasAnyKey(st.Integrations[i].JiraKeys, keys) {
-						continue
-					}
-					existing = feature(st, st.Integrations[i].FeatureID)
-					if existing != nil {
-						break
-					}
-				}
+				hiddenCandidate = true
 			}
 			if existing != nil {
-				if requireProductRead(ctx, st, existing.ProductID) != nil || authorize(ctx, "read", existing.ProductID) != nil {
-					result.ExistsElsewhere = true
-				} else {
-					result.ID, result.ProductID, result.Title, result.Status = existing.ID, existing.ProductID, existing.Title, existing.Status
-				}
+				result.ID, result.ProductID, result.Title, result.Status = existing.ID, existing.ProductID, existing.Title, existing.Status
+				results[index] = result
+				continue
+			}
+			if hiddenCandidate {
+				result.ExistsElsewhere = true
 				results[index] = result
 				continue
 			}
@@ -83,43 +95,25 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 				continue
 			}
 			meta := domain.Meta{ID: id(), ProductID: productID, Actor: actor, CreatedAt: nowUTC(), UpdatedAt: nowUTC()}
-			f := domain.Feature{Meta: meta, Revision: 1, Title: strings.TrimSpace(item.Title), Problem: item.Problem, Goal: strings.TrimSpace(item.Goal), Context: item.Context, Requirements: slices.Clone(item.Requirements), JiraKeys: keys, Status: item.Status, CompletedAt: completedAt, NotReviewed: true, FilledFrom: &domain.FeatureFillProvenance{JiraKeys: slices.Clone(keys), Actor: actor, At: meta.CreatedAt, MergeRequests: []domain.FeatureMergeRequestRef{}}}
+			f := domain.Feature{Meta: meta, Revision: 1, Title: strings.TrimSpace(item.Title), Problem: item.Problem, Goal: strings.TrimSpace(item.Goal), Context: item.Context, Requirements: slices.Clone(item.Requirements), JiraKeys: keys, Status: item.Status, CompletedAt: completedAt, FilledFrom: &domain.FeatureFillProvenance{JiraKeys: slices.Clone(keys), Actor: actor, At: meta.CreatedAt, MergeRequests: []domain.FeatureMergeRequestRef{}}}
 			st.Features = append(st.Features, f)
-			linked := linkedMergeRequestsForFeature(st, f.ID)
+			linker := newHistoryLinker(st)
+			linked := linkedMergeRequestsForFeatureWithLinker(st, linker, f.ID)
 			if item.Status == "completed" {
-				open := []string{}
-				merged := false
-				for _, mr := range linked {
-					if mr.State == "open" {
-						open = append(open, mr.Repository+"!"+strconv.Itoa(mr.Number))
-					}
-					if mr.State == "merged" {
-						merged = true
-					}
-				}
-				if len(open) > 0 || !merged {
+				if err := completedMergeRequestRequirements(linked); err != nil {
 					st.Features = st.Features[:len(st.Features)-1]
-					if len(open) > 0 {
-						result.Error = "open merge requests: " + strings.Join(open, ", ")
-					} else {
-						result.Error = "completion requires at least one merged merge request"
-					}
+					result.Error = strings.TrimPrefix(err.Error(), ErrValidation.Error()+": ")
 					results[index] = result
 					continue
 				}
 			}
 			usual := map[string]domain.UsualProductRef{}
 			for _, mr := range linked {
-				attachment := repositoryAttachmentForRegistered(st, productID, mr.RegisteredRepositoryID)
-				if attachment == nil {
-					continue
-				}
-				registered := historyRepositoryID(st, attachment.ID)
 				ref := domain.FeatureMergeRequestRef{Repository: mr.Repository, Number: mr.Number}
 				if len(f.FilledFrom.MergeRequests) < 50 {
 					f.FilledFrom.MergeRequests = append(f.FilledFrom.MergeRequests, ref)
 				}
-				if p := usualProduct(st, registered); p != "" && p != productID && requireProductRead(ctx, st, p) == nil && authorize(ctx, "read", p) == nil {
+				if p := linker.usualProduct(mr.RegisteredRepositoryID); p != "" && p != productID && requireProductRead(ctx, st, p) == nil && authorize(ctx, "read", p) == nil {
 					if product := productByID(*st, p); product != nil {
 						usual[p] = domain.UsualProductRef{ID: p, Name: product.Name}
 					}
@@ -151,7 +145,10 @@ func hasAnyKey(have, want []string) bool {
 }
 
 func linkedMergeRequestsForFeature(st *domain.State, featureID string) []domain.MergeRequestItem {
-	linker := newHistoryLinker(st)
+	return linkedMergeRequestsForFeatureWithLinker(st, newHistoryLinker(st), featureID)
+}
+
+func linkedMergeRequestsForFeatureWithLinker(st *domain.State, linker *historyLinker, featureID string) []domain.MergeRequestItem {
 	rows := []domain.MergeRequestItem{}
 	seen := map[string]bool{}
 	f := feature(st, featureID)
@@ -159,31 +156,21 @@ func linkedMergeRequestsForFeature(st *domain.State, featureID string) []domain.
 		return rows
 	}
 	names := historyRepositoryNames(st, f.ProductID)
+	attachments := historyRepositoryAttachments(st, f.ProductID)
+	attachmentNames := make(map[string]string, len(attachments))
+	for _, repository := range attachments {
+		attachmentNames[historyRepositoryID(st, repository.ID)] = names[repository.ID]
+	}
 	for i := range st.MergeRequestObservations {
 		mr := &st.MergeRequestObservations[i]
 		if mr.ProductID != "" || mr.IntegrationID != "" || linker.mergeRequest(mr).FeatureID != featureID || seen[mr.ID] {
 			continue
 		}
 		seen[mr.ID] = true
-		repo := ""
-		for _, r := range historyRepositoryAttachments(st, f.ProductID) {
-			if historyRepositoryID(st, r.ID) == mr.RegisteredRepositoryID {
-				repo = names[r.ID]
-				break
-			}
-		}
+		repo := attachmentNames[mr.RegisteredRepositoryID]
 		rows = append(rows, domain.MergeRequestItem{RegisteredRepositoryID: mr.RegisteredRepositoryID, Repository: repo, Number: mr.IID, Title: mr.Title, State: mr.State, UpdatedAt: mr.ProviderUpdatedAt, URL: mr.URL})
 	}
 	return rows
-}
-
-func repositoryAttachmentForRegistered(st *domain.State, productID, registeredID string) *domain.Repository {
-	for i := range st.Repositories {
-		if st.Repositories[i].ProductID == productID && historyRepositoryID(st, st.Repositories[i].ID) == registeredID && st.Repositories[i].DetachedAt == nil {
-			return &st.Repositories[i]
-		}
-	}
-	return nil
 }
 
 func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string) (domain.Feature, error) {
@@ -207,7 +194,6 @@ func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string) (d
 		actor = attributedActor(ctx, actor)
 		f.ReviewedAt = &now
 		f.ReviewedBy = actor
-		f.NotReviewed = false
 		f.UpdatedAt = now
 		st.Events = append(st.Events, domain.Event{ID: id(), Action: "review_feature", Actor: actor, At: now, EntityID: f.ID, ProductID: f.ProductID, FeatureID: f.ID, Data: domain.Command{Action: "review_feature", Actor: actor, FeatureID: f.ID}})
 		out = *f

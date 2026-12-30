@@ -37,6 +37,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 	filters := in
 	filters.Limit, filters.Cursor = 0, ""
 	after := ""
+	var afterTime time.Time
 	if in.Cursor != "" {
 		raw, e := base64.RawURLEncoding.DecodeString(in.Cursor)
 		var c unlinkedWorkCursor
@@ -44,6 +45,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			return out, invalid("invalid unlinked work cursor")
 		}
 		after = c.Key
+		afterTime = c.UpdatedAt
 	}
 	if in.Limit == 0 {
 		in.Limit = 25
@@ -63,11 +65,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 		}
 		allow := func(prefix string) bool { return len(prefixes) == 0 || prefixes[prefix] }
 		attachments := historyRepositoryAttachments(st, in.ProductID)
-		featureProducts := map[string]string{}
 		featureRefs := map[string]domain.UnlinkedFeatureRef{}
-		for _, f := range st.Features {
-			featureProducts[f.ID] = f.ProductID
-		}
 		existingByKey, mentionedByKey := map[string][]domain.UnlinkedFeatureRef{}, map[string][]domain.UnlinkedFeatureRef{}
 		readable := map[string]bool{}
 		for i := range st.Products {
@@ -113,36 +111,6 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			}
 		}
 		names := historyRepositoryNames(st, in.ProductID)
-		visibleRepositories := map[string]bool{}
-		attached := map[string]map[string]bool{}
-		for _, repo := range st.Repositories {
-			if repo.DetachedAt == nil {
-				registered := repo.RegisteredRepositoryID
-				if registered == "" {
-					registered = repo.ID
-				}
-				if attached[registered] == nil {
-					attached[registered] = map[string]bool{}
-				}
-				attached[registered][repo.ProductID] = true
-			}
-		}
-		defaults := map[string]string{}
-		for _, repo := range st.RegisteredRepositories {
-			defaults[repo.ID] = repo.DefaultProductID
-		}
-		for registered, products := range attached {
-			usual := defaults[registered]
-			if !products[usual] {
-				usual = ""
-				if len(products) == 1 {
-					for p := range products {
-						usual = p
-					}
-				}
-			}
-			visibleRepositories[registered] = usual == in.ProductID || usual == "" && products[in.ProductID]
-		}
 		groups := map[string]*domain.UnlinkedWorkGroup{}
 		for i := range st.MergeRequestObservations {
 			r := &st.MergeRequestObservations[i]
@@ -153,8 +121,8 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			if attachment == nil {
 				continue
 			}
-			link := indexedVisibleHistoryLink(linker.mergeRequest(r), in.ProductID, featureProducts, readable)
-			if link.FeatureID != "" || link.LinkedElsewhere || !visibleRepositories[r.RegisteredRepositoryID] {
+			link := visibleHistoryLink(ctx, st, in.ProductID, linker.mergeRequest(r), linker.products)
+			if link.FeatureID != "" || link.LinkedElsewhere || !historyVisibleInProduct(linker, in.ProductID, r.RegisteredRepositoryID, link) {
 				continue
 			}
 			places := [][]string{{r.Title}, {r.SourceBranch}}
@@ -169,6 +137,9 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 				for _, text := range place {
 					for _, rawKey := range issueKeysInText(text) {
 						key := strings.ToUpper(rawKey)
+						if normalized, err := domain.NormalizeJiraKeys([]string{key}); err != nil || len(normalized) != 1 || normalized[0] != key {
+							continue
+						}
 						prefix, _, _ := strings.Cut(key, "-")
 						lower := rawKey != strings.ToUpper(rawKey)
 						if allow(prefix) && (!lower || known[prefix] || prefixes[prefix]) {
@@ -231,6 +202,7 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 				}
 				return a.ID < b.ID
 			})
+			g.MergeRequestsTotal = len(g.MergeRequests)
 			if len(g.MergeRequests) > 20 {
 				g.MergeRequests = g.MergeRequests[:20]
 			}
@@ -243,13 +215,6 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 			}
 			return a.Key < b.Key
 		})
-		var afterTime time.Time
-		if in.Cursor != "" {
-			raw, _ := base64.RawURLEncoding.DecodeString(in.Cursor)
-			var c unlinkedWorkCursor
-			_ = json.Unmarshal(raw, &c)
-			afterTime = c.UpdatedAt
-		}
 		for _, g := range ordered {
 			at := g.MergeRequests[0].UpdatedAt
 			if in.Cursor != "" && (at.After(afterTime) || at.Equal(afterTime) && g.Key <= after) {
@@ -279,23 +244,6 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 		return nil
 	})
 	return out, err
-}
-
-func indexedVisibleHistoryLink(link domain.HistoryLinkResult, productID string, featureProducts map[string]string, readable map[string]bool) domain.HistoryLinkResult {
-	if link.ProductID != "" && link.ProductID != productID && !readable[link.ProductID] {
-		return domain.HistoryLinkResult{LinkedElsewhere: true}
-	}
-	out := link.Candidates[:0]
-	for _, id := range link.Candidates {
-		p := featureProducts[id]
-		if p == productID || readable[p] {
-			out = append(out, id)
-		} else {
-			link.HiddenCandidates = true
-		}
-	}
-	link.Candidates = out
-	return link
 }
 
 func issueKeysInText(text string) []string {

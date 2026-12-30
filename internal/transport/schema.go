@@ -242,8 +242,7 @@ func CommandSchema() map[string]any {
 			case "create_feature":
 				dataRule["properties"] = map[string]any{"status": enum("planned", "active", "idea")}
 			case "fill_features":
-				item := object(map[string]any{"title": str(), "problem": str(), "goal": str(), "context": str(), "requirements": map[string]any{"type": "array", "items": str()}, "jira_keys": map[string]any{"type": "array", "minItems": 1, "items": str()}, "status": enum("active", "planned", "completed"), "completed_at": str()}, "title", "problem", "goal", "jira_keys", "status")
-				dataRule = object(map[string]any{"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": item}}, "items")
+				dataRule = object(map[string]any{"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": fillItem}}, "items")
 			case "configure_component", "create_application":
 				dataRule["properties"] = map[string]any{"kind": enum(domain.ComponentKinds()...)}
 			case "update_feature":

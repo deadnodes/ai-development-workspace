@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,41 @@ import (
 
 func fillItem(key, status string) domain.FillFeatureItem {
 	return domain.FillFeatureItem{Title: "Work " + key, Problem: "Problem", Goal: "Goal", JiraKeys: []string{key}, Status: status}
+}
+
+func TestOrdinaryCompletedFeatureKeepsCompletionChecksAndDateClearing(t *testing.T) {
+	s, m := linkFixture(t)
+	completedAt := historyNow
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "ordinary-completed", ProductID: "p"}, Title: "Ordinary", Goal: "Goal", Status: "completed", CompletedAt: &completedAt})
+	m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: "ordinary-integration", ProductID: "p", FeatureID: "ordinary-completed"}, Title: "Work", Objective: "Do work", Status: "planned"})
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "ordinary-completed", Data: map[string]any{"title": "Still done", "status": "completed"}}); err == nil || !strings.Contains(err.Error(), "integrations ready or released") {
+		t.Fatalf("completed edit ignored Integration regression: %v", err)
+	}
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "ordinary-completed", Data: map[string]any{"status": "archived"}}); err != nil {
+		t.Fatalf("archive completed Feature: %v", err)
+	}
+	if f := feature(&m.state, "ordinary-completed"); f.CompletedAt != nil {
+		t.Fatalf("archived ordinary Feature retained completed_at: %v", f.CompletedAt)
+	}
+}
+
+func TestFilledFeatureChecksCompletionUntilAlreadyCompletedWithoutIntegrations(t *testing.T) {
+	s, m := linkFixture(t)
+	created, err := s.FillFeatures(context.Background(), "p", "agent/a", []domain.FillFeatureItem{fillItem("NEEDS-1", "active")})
+	if err != nil || !created[0].Created {
+		t.Fatalf("create filled Feature: %+v %v", created, err)
+	}
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: created[0].ID, Data: map[string]any{"status": "completed"}}); err == nil || !strings.Contains(err.Error(), "at least one merged merge request") {
+		t.Fatalf("filled Feature bypassed completion on transition: %v", err)
+	}
+	withIntegration, err := s.FillFeatures(context.Background(), "p", "agent/a", []domain.FillFeatureItem{fillItem("NEEDS-2", "active")})
+	if err != nil || !withIntegration[0].Created {
+		t.Fatalf("create second filled Feature: %+v %v", withIntegration, err)
+	}
+	m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: "filled-integration", ProductID: "p", FeatureID: withIntegration[0].ID}, Title: "Work", Objective: "Do work", Status: "planned"})
+	if _, err := s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: withIntegration[0].ID, Data: map[string]any{"status": "completed"}}); err == nil || !strings.Contains(err.Error(), "integrations ready or released") {
+		t.Fatalf("filled Feature with Integration skipped completion gate: %v", err)
+	}
 }
 
 func TestFillFeaturesIsIdempotentAcrossProductsAndArchive(t *testing.T) {
@@ -50,6 +86,67 @@ func TestFillFeaturesItemErrorsDoNotAbortBatch(t *testing.T) {
 	got, err := s.FillFeatures(context.Background(), "p", "agent/a", items)
 	if err != nil || len(got) != 3 || !got[0].Created || got[1].Created || got[1].Error == "" || !got[2].Created {
 		t.Fatalf("results=%+v err=%v", got, err)
+	}
+}
+
+func TestFailedCompletedFillLeavesNoFeatureEventOrLinkerEntry(t *testing.T) {
+	s, m := linkFixture(t)
+	failed := fillItem("RETRY-1", "completed")
+	failed.CompletedAt = "2026-02-01"
+	got, err := s.FillFeatures(context.Background(), "p", "agent/a", []domain.FillFeatureItem{failed, fillItem("RETRY-1", "planned")})
+	if err != nil || len(got) != 2 || got[0].Created || got[0].Error == "" || !got[1].Created {
+		t.Fatalf("results=%+v err=%v", got, err)
+	}
+	count := 0
+	for _, f := range m.state.Features {
+		if hasAnyKey(f.JiraKeys, []string{"RETRY-1"}) {
+			count++
+			if f.ID != got[1].ID {
+				t.Fatalf("failed Feature remained: %+v", f)
+			}
+		}
+	}
+	events := 0
+	for _, event := range m.state.Events {
+		if event.Action == "fill_features" && event.FeatureID == got[1].ID {
+			events++
+		}
+	}
+	if count != 1 || events != 1 || got[1].ID == "" {
+		t.Fatalf("features=%d events=%d result=%+v", count, events, got)
+	}
+}
+
+func TestFillFeaturesUsesReadableDuplicateAndEnforcesProductAccess(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	productByID(m.state, "product-b").Visibility = "private"
+	productByID(m.state, "product-b").Owner = "alice"
+	m.state.Features = append(m.state.Features,
+		domain.Feature{Meta: domain.Meta{ID: "aaa-hidden", ProductID: "product-b"}, Title: "Hidden", Status: "active", JiraKeys: []string{"DUP-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "mmm-visible", ProductID: "p"}, Title: "Visible first", Status: "active", JiraKeys: []string{"DUP-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "zzz-visible", ProductID: "p"}, Title: "Visible", Status: "active", JiraKeys: []string{"DUP-1"}})
+	readerWriter := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read", "write"}})
+	got, err := s.FillFeatures(readerWriter, "p", "agent/a", []domain.FillFeatureItem{fillItem("DUP-1", "planned")})
+	if err != nil || got[0].ID != "mmm-visible" || got[0].ExistsElsewhere {
+		t.Fatalf("readable duplicate was not preferred: %+v %v", got, err)
+	}
+	readOnly := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	if _, err := s.FillFeatures(readOnly, "p", "agent/a", []domain.FillFeatureItem{fillItem("NO-1", "planned")}); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("read-only caller filled a Feature: %v", err)
+	}
+	if _, err := s.FillFeatures(readOnly, "product-b", "agent/a", []domain.FillFeatureItem{fillItem("NO-3", "planned")}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("caller wrote to a hidden Product: %v", err)
+	}
+	if _, err := s.FillFeatures(context.Background(), "missing-product", "agent/a", []domain.FillFeatureItem{fillItem("NO-2", "planned")}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown Product did not return NOT_FOUND: %v", err)
+	}
+	created, err := s.FillFeatures(context.Background(), "p", "agent/a", []domain.FillFeatureItem{fillItem("REVIEW-1", "planned")})
+	if err != nil || !created[0].Created {
+		t.Fatalf("create filled Feature: %+v %v", created, err)
+	}
+	if _, err := s.ReviewFeature(readOnly, created[0].ID, "reader"); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("read-only caller reviewed a Feature: %v", err)
 	}
 }
 

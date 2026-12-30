@@ -88,24 +88,31 @@ func featureCompletionReady(st *domain.State, featureID string) error {
 		if parent == nil || parent.FilledFrom == nil {
 			return invalid("feature completion requires integrations")
 		}
-		linked := linkedMergeRequestsForFeature(st, featureID)
-		merged := false
-		open := []string{}
-		for _, mr := range linked {
-			if mr.State == "open" {
-				open = append(open, mr.Repository+"!"+strconv.Itoa(mr.Number))
-			}
-			if mr.State == "merged" {
-				merged = true
-			}
+		return completedMergeRequestRequirements(linkedMergeRequestsForFeature(st, featureID))
+	}
+	return nil
+}
+
+func featureHasIntegrations(st *domain.State, featureID string) bool {
+	return slices.ContainsFunc(st.Integrations, func(integration domain.Integration) bool { return integration.FeatureID == featureID })
+}
+
+func completedMergeRequestRequirements(linked []domain.MergeRequestItem) error {
+	merged := false
+	open := []string{}
+	for _, mr := range linked {
+		if mr.State == "open" {
+			open = append(open, mr.Repository+"!"+strconv.Itoa(mr.Number))
 		}
-		if len(open) > 0 {
-			return invalid("feature completion has open merge requests: %s", strings.Join(open, ", "))
+		if mr.State == "merged" {
+			merged = true
 		}
-		if !merged {
-			return invalid("feature completion requires at least one merged merge request")
-		}
-		return nil
+	}
+	if len(open) > 0 {
+		return invalid("open merge requests: %s", strings.Join(open, ", "))
+	}
+	if !merged {
+		return invalid("completion requires at least one merged merge request")
 	}
 	return nil
 }
@@ -155,7 +162,7 @@ func integrationStartBlocker(st *domain.State, child *domain.Integration, visibl
 }
 
 func guardFeatureStart(ctx context.Context, st *domain.State, child *domain.Integration) error {
-	if parent := feature(st, child.FeatureID); parent != nil && parent.FilledFrom != nil && parent.ReviewedAt == nil {
+	if parent := feature(st, child.FeatureID); parent != nil && parent.AwaitingReview() {
 		return invalid("FEATURE_NOT_REVIEWED")
 	}
 	blocker := integrationStartBlocker(st, child, func(productID string) bool { return workProductReadable(ctx, st, productID) })

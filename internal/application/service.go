@@ -950,7 +950,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			warning := ""
 			if !domain.ValidStatus("feature", restore) || restore == "archived" {
 				warning = "Prior feature status could not be recovered"
-			} else if restore == "completed" && !(old.FilledFrom != nil && old.CompletedAt != nil) && featureCompletionReady(st, v.ID) != nil {
+			} else if restore == "completed" && !(old.FilledFrom != nil && !featureHasIntegrations(st, old.ID) && old.CompletedAt != nil) && featureCompletionReady(st, v.ID) != nil {
 				warning = "Prior completed status no longer satisfies completion requirements"
 			}
 			if warning != "" {
@@ -971,7 +971,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			v.ArchivedFrom = old.Status
 		}
 		if old != nil && old.Status != v.Status && old.Status != "archived" && v.Status == "ready_for_execution" {
-			if old.FilledFrom != nil && old.ReviewedAt == nil {
+			if old.AwaitingReview() {
 				return nil, invalid("filled Feature must be reviewed before ready_for_execution")
 			}
 			product := productByID(*st, v.ProductID)
@@ -979,17 +979,23 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				return nil, err
 			}
 		}
-		restoringFilledCompletion := old != nil && old.Status == "archived" && v.Status == "completed" && old.FilledFrom != nil && old.CompletedAt != nil
-		if v.Status == "completed" && !jiraOnly && (old == nil || old.Status != "completed") && !restoringFilledCompletion {
+		filledWithoutIntegrations := old != nil && old.FilledFrom != nil && !featureHasIntegrations(st, old.ID)
+		restoringFilledCompletion := filledWithoutIntegrations && old.Status == "archived" && v.Status == "completed" && old.CompletedAt != nil
+		skipCompletionCheck := restoringFilledCompletion || filledWithoutIntegrations && old.Status == "completed"
+		if v.Status == "completed" && !jiraOnly {
 			if old == nil || old.Status != "completed" {
-				v.CompletedAt = &m.UpdatedAt
+				if restoringFilledCompletion {
+					v.CompletedAt = copyTime(old.CompletedAt)
+				} else {
+					v.CompletedAt = &m.UpdatedAt
+				}
 			}
-			if err := featureCompletionReady(st, v.ID); err != nil {
-				return nil, err
+			if !skipCompletionCheck {
+				if err := featureCompletionReady(st, v.ID); err != nil {
+					return nil, err
+				}
 			}
-		} else if restoringFilledCompletion {
-			v.CompletedAt = copyTime(old.CompletedAt)
-		} else if old != nil && old.Status == "completed" && v.Status != "completed" && v.Status != "archived" && !jiraOnly {
+		} else if old != nil && old.Status == "completed" && v.Status != "completed" && !jiraOnly && !filledWithoutIntegrations {
 			v.CompletedAt = nil
 		}
 		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.Goal) == "" {
