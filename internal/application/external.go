@@ -36,6 +36,14 @@ func repositoryBinding(st *domain.State, i string) *domain.RepositoryBinding {
 	}
 	return nil
 }
+func repositoryByID(st *domain.State, id string) *domain.Repository {
+	for i := range st.Repositories {
+		if st.Repositories[i].ID == id {
+			return &st.Repositories[i]
+		}
+	}
+	return nil
+}
 func repositoryLocator(st *domain.State, b domain.RepositoryBinding) string {
 	for _, repo := range st.Repositories {
 		if repo.ID != b.RepositoryID {
@@ -400,6 +408,15 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 			registered = &st.RegisteredRepositories[len(st.RegisteredRepositories)-1]
 		}
 		associateRegistryConnection(registered, conn)
+		if registered.DefaultProductID == "" {
+			attached := attachedProducts(st, registered.ID)
+			if len(attached) == 1 {
+				registered.DefaultProductID = attached[0]
+			}
+			if len(attached) == 0 {
+				registered.DefaultProductID = c.ProductID
+			}
+		}
 		providerKind := conn.Config.ProviderKind
 		if providerKind == "" {
 			providerKind = "github"
@@ -420,6 +437,24 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		st.Repositories = append(st.Repositories, repo)
 		st.RepositoryBindings = append(st.RepositoryBindings, binding)
 		return repo, m, nil
+	case "set_repository_default_product":
+		var repository *domain.Repository
+		for i := range st.Repositories {
+			if st.Repositories[i].ID == c.ID {
+				repository = &st.Repositories[i]
+				break
+			}
+		}
+		if repository == nil || repository.ProductID != c.ProductID {
+			return nil, m, missing("repository", c.ID)
+		}
+		registeredID := historyRepositoryID(st, repository.ID)
+		registered := registeredRepositoryByID(st, registeredID)
+		if registered == nil {
+			return nil, m, missing("repository", c.ID)
+		}
+		registered.DefaultProductID = c.ProductID
+		return registered, m, nil
 	case "configure_component":
 		var input struct {
 			Native          *domain.NativeBinding `json:"native"`

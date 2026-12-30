@@ -348,7 +348,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 	case "get_intelligence_task":
 		return s.intelligenceQuery(&st, id)
 	case "get_feature_graph":
-		graph, err := featureGraph(st, id)
+		graph, err := featureGraphForContext(ctx, st, id)
 		if err != nil {
 			return nil, err
 		}
@@ -514,7 +514,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 		}
 		prs := []GraphPullRequest{}
-		graph, err := featureGraph(st, in.FeatureID)
+		graph, err := featureGraphForContext(ctx, st, in.FeatureID)
 		if err != nil {
 			return nil, err
 		}

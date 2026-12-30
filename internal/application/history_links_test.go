@@ -32,7 +32,7 @@ func linkFixture(t *testing.T) (*Service, *memoryStore) {
 
 // addMR stores a merged request as the synchronization would.
 func addMR(m *memoryStore, number int, change func(*domain.MergeRequestObservation)) {
-	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprintf("mr-%d", number), ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: number,
+	row := domain.MergeRequestObservation{Meta: domain.Meta{ID: fmt.Sprintf("mr-%d", number)}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), IID: number,
 		Title: "Change", SourceBranch: "topic", TargetBranch: "main", State: "merged", HeadSHA: fmt.Sprintf("head-%d", number), ProviderUpdatedAt: historyNow, ProviderMergedAt: historyNow}
 	change(&row)
 	m.state.MergeRequestObservations = append(m.state.MergeRequestObservations, row)
@@ -70,7 +70,7 @@ func TestMergeRequestLinkRules(t *testing.T) {
 		"recorded number":            {func(r *row) { r.IID = 40 }, "beta|beta-work|integration|"},
 		"recorded commit":            {func(r *row) { r.Commits = []delivery.CommitInfo{{SHA: "known-commit"}} }, "beta|beta-work|integration|"},
 		"integration before key":     {func(r *row) { r.SourceBranch, r.Title = "work", "ABC-12" }, "beta|beta-work|integration|"},
-		"other repository":           {func(r *row) { r.SourceBranch, r.RepositoryID = "work", "elsewhere" }, "|||"},
+		"other repository":           {func(r *row) { r.SourceBranch, r.RegisteredRepositoryID = "work", "elsewhere" }, "|||"},
 		"whole key":                  {func(r *row) { r.Title = "ABC-123: longer" }, "beta||jira_key|"},
 		"key in the branch":          {func(r *row) { r.SourceBranch = "feature/abc-12-login" }, "alpha||jira_key|"},
 		"key after an underscore":    {func(r *row) { r.SourceBranch = "feature_ABC-12_login" }, "alpha||jira_key|"},
@@ -83,6 +83,10 @@ func TestMergeRequestLinkRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, m := linkFixture(t)
+			if name == "other repository" {
+				m.state.Repositories = append(m.state.Repositories, domain.Repository{Meta: domain.Meta{ID: "elsewhere", ProductID: "p"}, Name: "elsewhere"})
+				m.state.RepositoryBindings = append(m.state.RepositoryBindings, domain.RepositoryBinding{Meta: domain.Meta{ID: "elsewhere-binding", ProductID: "p"}, RepositoryID: "elsewhere", ConnectionID: "conn", FullName: "owner/elsewhere", BaseBranch: "main", DefaultBranch: "main"})
+			}
 			number := 5
 			addMR(m, number, func(r *row) { tc.change(r); number = r.IID })
 			if got := linkOf(t, s, number); got != tc.want {
@@ -156,8 +160,9 @@ func TestFeatureShowsItsHistoryOnce(t *testing.T) {
 	s, m := linkFixture(t)
 	registered := historyRepositoryID(&m.state, "source")
 	for sha, message := range map[string]string{"in-mr": "part ABC-12", "direct": "ABC-12 direct", "stray": "no key"} {
-		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "c-" + sha, ProductID: "p"}, RepositoryID: "source", RegisteredRepositoryID: registered, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: message, CommittedAt: historyNow}})
+		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "c-" + sha}, RegisteredRepositoryID: registered, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: message, CommittedAt: historyNow}})
 	}
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "direct-trunk"}, RegisteredRepositoryID: registered, Branch: "trunk", CommitInfo: delivery.CommitInfo{SHA: "direct", Message: "ABC-12 direct", CommittedAt: historyNow}})
 	addMR(m, 5, func(r *domain.MergeRequestObservation) {
 		r.Title, r.Commits = "ABC-12 login", []delivery.CommitInfo{{SHA: "in-mr", Message: "part ABC-12"}}
 	})

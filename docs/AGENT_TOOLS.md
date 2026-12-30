@@ -6054,6 +6054,33 @@ List branches visible for an attached repository connection.
 
 **Authority:** Read-only provider query; does not create, delete or switch branches.
 
+### `set_repository_default_product` — execute_action
+
+Set the Product that owns the unlinked history view for a shared registered repository.
+
+**When:** Use with an attached repository ID after checking access to the current usual Product when one is set.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution; not authentication
+- `data` (object, required): Action-specific values; see GET /api/schema
+- `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
+- `id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
+
+**Output:** Updated registered repository default Product.
+
+**Errors:**
+
+- `FORBIDDEN`: The caller needs repository administration permission in the selected Product and, when changing from another usual Product, in that Product too.
+- `NOT_FOUND`: Repository is not attached to the selected Product.
+
+**Example:** `{"action":"set_repository_default_product","product_id":"PRODUCT","id":"REPOSITORY","data":{}}`
+
+**Related:** `import_repository`, `list_merge_requests`, `list_commits`
+
+**Authority:** Documentation is not authorization. This command does not authorize arbitrary source edits, shell/SQL execution, deployment, release, or bypass of domain policy and required approval.
+
 ### `POST /api/local-git/plan` — http_route
 
 Persist a bounded local checkout FETCH or FAST_FORWARD plan for an external host agent.

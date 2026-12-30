@@ -53,29 +53,63 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 		names := historyRepositoryNames(st, in.ProductID)
 		out.Sync = historySyncStates(st, in.ProductID, in.RepositoryID, mergeRequestHistory, names)
 		linker := newHistoryLinker(st, in.ProductID)
+		attachments := historyRepositoryAttachments(st, in.ProductID)
+		selectedRegistered := ""
+		if in.RepositoryID != "" {
+			attachment := repositoryByID(st, in.RepositoryID)
+			if attachment == nil || attachment.ProductID != in.ProductID {
+				return invalid("repository is not attached to Product")
+			}
+			selectedRegistered = historyRepositoryID(st, in.RepositoryID)
+		}
 		q := strings.ToLower(in.Query)
 		for i := range st.MergeRequestObservations {
 			r := &st.MergeRequestObservations[i]
-			if r.ProductID != in.ProductID || r.IntegrationID != "" ||
-				in.RepositoryID != "" && r.RepositoryID != in.RepositoryID ||
+			if r.ProductID != "" || r.IntegrationID != "" ||
+				selectedRegistered != "" && r.RegisteredRepositoryID != selectedRegistered ||
 				in.State != "" && r.State != in.State ||
 				in.Author != "" && !strings.EqualFold(r.Author, in.Author) ||
 				!from.IsZero() && r.ProviderUpdatedAt.Before(from) ||
 				!to.IsZero() && !r.ProviderUpdatedAt.Before(to) {
 				continue
 			}
-			name := names[r.RepositoryID]
+			attachment := attachments[r.RegisteredRepositoryID]
+			name := ""
+			if attachment != nil {
+				name = attachment.Name
+			}
 			if q != "" && !strings.Contains(strings.ToLower(r.Title), q) && !strings.Contains(strings.ToLower(r.SourceBranch), q) && strings.ToLower(name)+"!"+strconv.Itoa(r.IID) != q {
 				continue
 			}
 			if in.Cursor != "" && !mergeRequestBefore(r.ProviderUpdatedAt, r.ID, after.UpdatedAt, after.ID) {
 				continue
 			}
-			link := linker.mergeRequest(r)
+			link := visibleHistoryLink(ctx, st, in.ProductID, linker.mergeRequest(r))
+			if selectedRegistered == "" && link.LinkedElsewhere {
+				continue
+			}
+			if selectedRegistered == "" && link.ProductID != "" && link.ProductID != in.ProductID {
+				continue
+			}
+			if selectedRegistered == "" && link.FeatureID == "" && link.ProductID == "" {
+				usual := usualProduct(st, r.RegisteredRepositoryID)
+				if usual != "" && usual != in.ProductID {
+					continue
+				}
+				if !slices.Contains(attachedProducts(st, r.RegisteredRepositoryID), in.ProductID) {
+					continue
+				}
+			}
 			if !linkMatches(link, in.Link, in.FeatureID) {
 				continue
 			}
-			out.Items = append(out.Items, mergeRequestItem(r, name, link))
+			repositoryID := ""
+			if attachment != nil {
+				repositoryID = attachment.ID
+			}
+			item := mergeRequestItem(r, repositoryID, name, link)
+			item.FeatureRefs = visibleFeatureRefs(ctx, st, in.ProductID, r.FeatureRefs)
+			out.Items = append(out.Items, item)
 		}
 		return nil
 	})
@@ -95,12 +129,12 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 	return out, nil
 }
 
-func mergeRequestItem(r *domain.MergeRequestObservation, name string, link domain.HistoryLinkResult) domain.MergeRequestItem {
-	return domain.MergeRequestItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: name, Number: r.IID, URL: r.URL, Title: r.Title, State: r.State, Draft: r.Draft, Author: r.Author, MergedBy: r.MergedBy, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch, HeadSHA: r.HeadSHA, MergeSHA: r.MergeSHA, CreatedAt: r.ProviderCreatedAt, UpdatedAt: r.ProviderUpdatedAt, MergedAt: optionalTime(r.ProviderMergedAt), CommitCount: len(r.Commits), FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
+func mergeRequestItem(r *domain.MergeRequestObservation, repositoryID, name string, link domain.HistoryLinkResult) domain.MergeRequestItem {
+	return domain.MergeRequestItem{ID: r.ID, RepositoryID: repositoryID, Repository: name, RegisteredRepositoryID: r.RegisteredRepositoryID, Number: r.IID, URL: r.URL, Title: r.Title, State: r.State, Draft: r.Draft, Author: r.Author, MergedBy: r.MergedBy, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch, HeadSHA: r.HeadSHA, MergeSHA: r.MergeSHA, CreatedAt: r.ProviderCreatedAt, UpdatedAt: r.ProviderUpdatedAt, MergedAt: optionalTime(r.ProviderMergedAt), CommitCount: len(r.Commits), FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
 }
 
-func commitItem(r *domain.BaseCommit, name string, mr *domain.MergeRequestObservation, link domain.HistoryLinkResult) domain.CommitItem {
-	item := domain.CommitItem{ID: r.ID, RepositoryID: r.RepositoryID, Repository: name, Branch: r.Branch, SHA: r.SHA, Message: r.Message, Author: r.Author, URL: r.URL, CommittedAt: r.CommittedAt, LandedAt: r.CommittedAt, FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
+func commitItem(r *domain.BaseCommit, repositoryID, name string, mr *domain.MergeRequestObservation, link domain.HistoryLinkResult) domain.CommitItem {
+	item := domain.CommitItem{ID: r.ID, RepositoryID: repositoryID, Repository: name, RegisteredRepositoryID: r.RegisteredRepositoryID, Branch: r.Branch, SHA: r.SHA, Message: r.Message, Author: r.Author, URL: r.URL, CommittedAt: r.CommittedAt, LandedAt: r.CommittedAt, FeatureRefs: slices.Clone(r.FeatureRefs), HistoryLinkResult: link}
 	if mr != nil {
 		item.MergeRequestNumber, item.MergeRequestURL = mr.IID, mr.URL
 		if !mr.ProviderMergedAt.IsZero() {
@@ -115,7 +149,8 @@ func validLinkFilter(link, featureID string) bool {
 }
 
 func linkMatches(link domain.HistoryLinkResult, filter, featureID string) bool {
-	return (featureID == "" || link.FeatureID == featureID) && (filter == "" || (filter == "linked") == (link.FeatureID != ""))
+	linked := link.FeatureID != "" || link.LinkedElsewhere
+	return (featureID == "" || link.FeatureID == featureID) && (filter == "" || (filter == "linked") == linked)
 }
 
 type commitCursor struct {
@@ -156,27 +191,51 @@ func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest)
 			return err
 		}
 		names := historyRepositoryNames(st, in.ProductID)
+		attachments := historyRepositoryAttachments(st, in.ProductID)
 		out.Sync = historySyncStates(st, in.ProductID, in.RepositoryID, baseCommitHistory, names)
-		mergeRequests := mergeRequestsByCommit(st, in.ProductID)
+		mergeRequests := mergeRequestsByCommit(st, "")
 		linker := newHistoryLinker(st, in.ProductID)
+		selectedRegistered := ""
+		if in.RepositoryID != "" {
+			attachment := repositoryByID(st, in.RepositoryID)
+			if attachment == nil || attachment.ProductID != in.ProductID {
+				return invalid("repository is not attached to Product")
+			}
+			selectedRegistered = historyRepositoryID(st, in.RepositoryID)
+		}
 		q := strings.ToLower(in.Query)
 		for i := range st.BaseCommits {
 			r := &st.BaseCommits[i]
-			if r.ProductID != in.ProductID || in.RepositoryID != "" && r.RepositoryID != in.RepositoryID || in.Author != "" && !strings.EqualFold(r.Author, in.Author) {
+			if r.ProductID != "" || selectedRegistered != "" && r.RegisteredRepositoryID != selectedRegistered || in.Author != "" && !strings.EqualFold(r.Author, in.Author) {
+				continue
+			}
+			attachment := attachments[r.RegisteredRepositoryID]
+			if attachment == nil {
+				continue
+			}
+			binding := repositoryBinding(st, attachment.ID)
+			if binding == nil || configuredBase(*binding) != r.Branch {
 				continue
 			}
 			mr := mergeRequests[baseCommitKey(r.RegisteredRepositoryID, r.Branch, r.SHA)]
-			item := commitItem(r, names[r.RepositoryID], mr, domain.HistoryLinkResult{})
+			item := commitItem(r, attachment.ID, names[attachment.ID], mr, domain.HistoryLinkResult{})
 			if in.MergeRequest == "with" && mr == nil || in.MergeRequest == "without" && mr != nil ||
 				!from.IsZero() && item.LandedAt.Before(from) || !to.IsZero() && !item.LandedAt.Before(to) ||
 				q != "" && !strings.Contains(strings.ToLower(r.Message), q) && !strings.HasPrefix(r.SHA, q) ||
 				in.Cursor != "" && !mergeRequestBefore(item.LandedAt, item.ID, after.LandedAt, after.ID) {
 				continue
 			}
-			item.HistoryLinkResult = linker.commit(r.RepositoryID, r.SHA, r.Message, r.FeatureRefs, mr)
+			item.HistoryLinkResult = visibleHistoryLink(ctx, st, in.ProductID, linker.commit(r.RegisteredRepositoryID, r.SHA, r.Message, r.FeatureRefs, mr))
+			if selectedRegistered == "" && item.LinkedElsewhere {
+				continue
+			}
+			if selectedRegistered == "" && item.FeatureID != "" && item.ProductID != in.ProductID {
+				continue
+			}
 			if !linkMatches(item.HistoryLinkResult, in.Link, in.FeatureID) {
 				continue
 			}
+			item.FeatureRefs = visibleFeatureRefs(ctx, st, in.ProductID, r.FeatureRefs)
 			out.Items = append(out.Items, item)
 		}
 		return nil
@@ -207,7 +266,7 @@ func mergeRequestsByCommit(st *domain.State, productID string) map[string]*domai
 	out := map[string]*domain.MergeRequestObservation{}
 	for i := range st.MergeRequestObservations {
 		mr := &st.MergeRequestObservations[i]
-		if mr.ProductID != productID || mr.IntegrationID != "" || mr.State != "merged" {
+		if mr.ProductID != "" || mr.IntegrationID != "" || mr.State != "merged" {
 			continue
 		}
 		shas := []string{mr.MergeSHA, mr.SquashSHA, mr.HeadSHA}
@@ -248,11 +307,86 @@ func historyRepositoryNames(st *domain.State, productID string) map[string]strin
 	return names
 }
 
+func historyRepositoryAttachments(st *domain.State, productID string) map[string]*domain.Repository {
+	out := map[string]*domain.Repository{}
+	for i := range st.Repositories {
+		if st.Repositories[i].ProductID == productID {
+			out[historyRepositoryID(st, st.Repositories[i].ID)] = &st.Repositories[i]
+		}
+	}
+	return out
+}
+
+func visibleHistoryLink(ctx context.Context, st *domain.State, productID string, link domain.HistoryLinkResult) domain.HistoryLinkResult {
+	visible := func(id string) bool {
+		if id == productID {
+			return true
+		}
+		if requireProductRead(ctx, st, id) != nil || authorize(ctx, "read", id) != nil {
+			return false
+		}
+		return true
+	}
+	if link.ProductID != "" && !visible(link.ProductID) {
+		return domain.HistoryLinkResult{LinkedElsewhere: true}
+	}
+	filtered := link.Candidates[:0]
+	for _, featureID := range link.Candidates {
+		featureProduct := ""
+		for _, feature := range st.Features {
+			if feature.ID == featureID {
+				featureProduct = feature.ProductID
+				break
+			}
+		}
+		if featureProduct != "" && visible(featureProduct) {
+			filtered = append(filtered, featureID)
+		} else {
+			link.HiddenCandidates = true
+		}
+	}
+	link.Candidates = filtered
+	return link
+}
+
+func visibleFeatureRefs(ctx context.Context, st *domain.State, productID string, refs []string) []string {
+	out := []string{}
+	for _, id := range refs {
+		visible := true
+		for _, feature := range st.Features {
+			if feature.ID == id && feature.ProductID != productID && (requireProductRead(ctx, st, feature.ProductID) != nil || authorize(ctx, "read", feature.ProductID) != nil) {
+				visible = false
+				break
+			}
+		}
+		if visible {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func historySyncStates(st *domain.State, productID, repositoryID, kind string, names map[string]string) []domain.RepositorySyncState {
 	out := []domain.RepositorySyncState{}
+	seen := map[string]bool{}
 	for _, v := range st.RepositoryHistorySyncs {
-		if v.ProductID == productID && v.Kind == kind && (repositoryID == "" || v.RepositoryID == repositoryID) {
-			out = append(out, domain.RepositorySyncState{RepositoryID: v.RepositoryID, Repository: names[v.RepositoryID], Since: v.Since, Cursor: v.Cursor, BackfillDone: v.BackfillDone, LastSuccessAt: optionalTime(v.LastSuccessAt), LastError: v.LastError, LastErrorAt: optionalTime(v.LastErrorAt)})
+		if v.ProductID != "" || v.Kind != kind {
+			continue
+		}
+		for _, repo := range st.Repositories {
+			if repo.ProductID != productID || historyRepositoryID(st, repo.ID) != v.RegisteredRepositoryID || repositoryID != "" && repo.ID != repositoryID {
+				continue
+			}
+			binding := repositoryBinding(st, repo.ID)
+			if binding == nil || kind == baseCommitHistory && configuredBase(*binding) != v.Branch {
+				continue
+			}
+			key := repo.ID + "/" + v.Branch
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, domain.RepositorySyncState{RepositoryID: repo.ID, Repository: names[repo.ID], Since: v.Since, Cursor: v.Cursor, BackfillDone: v.BackfillDone, LastSuccessAt: optionalTime(v.LastSuccessAt), LastError: v.LastError, LastErrorAt: optionalTime(v.LastErrorAt)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RepositoryID < out[j].RepositoryID })

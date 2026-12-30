@@ -319,7 +319,7 @@ func seedPrivateReadMatrix(t *testing.T, store privateFixtureStore, workspace st
 			state.Memories = append(state.Memories, domain.Memory{Meta: featureMeta("-question"), Kind: "question", Status: "open", Title: product + " owner question", Question: &domain.QuestionDetails{Kind: "owner_action", AddressedTo: "A", AskedBy: "fixture", Script: "echo private", Why: "Private details", Verify: "Check privately"}})
 			state.Integrations = append(state.Integrations, domain.Integration{Meta: featureMeta("-integration"), Title: product + " integration title", Objective: product + " fixturekeyword integration", Status: "planned"})
 			state.Repositories = append(state.Repositories, domain.Repository{Meta: meta("-repository"), Name: product + " repository", URL: "https://example.invalid/fixture/" + product, Role: "APPLICATION"})
-			state.RepositoryBindings = append(state.RepositoryBindings, domain.RepositoryBinding{Meta: meta("-binding"), RepositoryID: product + "-repository", ConnectionID: "matrix-connection", FullName: "fixture/" + product, Role: "APPLICATION"})
+			state.RepositoryBindings = append(state.RepositoryBindings, domain.RepositoryBinding{Meta: meta("-binding"), RepositoryID: product + "-repository", ConnectionID: "matrix-connection", FullName: "fixture/" + product, Role: "APPLICATION", BaseBranch: "main", DefaultBranch: "main"})
 			state.ConnectionGrants = append(state.ConnectionGrants, domain.ConnectionGrant{Meta: meta("-grant"), ConnectionID: "matrix-connection"})
 			state.LocalCheckouts = append(state.LocalCheckouts, domain.LocalCheckout{Meta: meta("-checkout"), RepositoryID: product + "-repository", Workspace: workspace, RelativePath: product})
 			state.Environments = append(state.Environments, domain.Environment{Meta: meta("-environment"), Name: product + " environment"})
@@ -344,9 +344,9 @@ func seedPrivateReadMatrix(t *testing.T, store privateFixtureStore, workspace st
 			state.WorkerJobs = append(state.WorkerJobs, domain.WorkerJob{Meta: featureMeta("-job"), OperationID: product + "-operation", IntegrationID: product + "-integration", Status: "SUCCEEDED", RequestKey: product + "-job", Inputs: domain.WorkerInputs{RepositoryID: product + "-repository", RevisionID: product + "-revision", SourceSHA: sha}})
 			state.WorkerAttempts = append(state.WorkerAttempts, domain.WorkerAttempt{Meta: featureMeta("-attempt"), JobID: product + "-job", Fence: 1, Status: "SUCCEEDED"})
 			state.GitObservations = append(state.GitObservations, domain.GitObservation{Meta: meta("-git"), RepositoryID: product + "-repository", Branch: "main", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: strings.Repeat("c", 40), Message: product + " unlinked"}}})
-			state.MergeRequestObservations = append(state.MergeRequestObservations, domain.MergeRequestObservation{Meta: meta("-merge-request"), RepositoryID: product + "-repository", IID: 1, Title: product + " merge request", State: "open"})
-			state.BaseCommits = append(state.BaseCommits, domain.BaseCommit{Meta: meta("-base-commit"), RepositoryID: product + "-repository", Branch: "main", CommitInfo: delivery.CommitInfo{SHA: strings.Repeat("d", 40), Message: product + " base commit"}})
-			state.RepositoryHistorySyncs = append(state.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: meta("-history"), RepositoryID: product + "-repository", Kind: "merge_requests"})
+			state.MergeRequestObservations = append(state.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: product + "-merge-request"}, RegisteredRepositoryID: product + "-repository", IID: 1, Title: product + " merge request", State: "open"})
+			state.BaseCommits = append(state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: product + "-base-commit"}, RegisteredRepositoryID: product + "-repository", Branch: "main", CommitInfo: delivery.CommitInfo{SHA: strings.Repeat("d", 40), Message: product + " base commit"}})
+			state.RepositoryHistorySyncs = append(state.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: product + "-history"}, RegisteredRepositoryID: product + "-repository", Kind: "merge_requests"})
 			state.ProjectKnowledge = append(state.ProjectKnowledge, domain.ProjectKnowledge{Meta: meta("-knowledge"), Overview: product + " overview", Nodes: []domain.KnowledgeNode{{Meta: meta("-node"), Kind: "contract", Title: product + " fixturekeyword", Content: product + " knowledge", Status: "active"}}})
 		}
 		state.Products = append(state.Products, domain.Product{Meta: domain.Meta{ID: "matrix-z-shared"}, Name: "Last shared"})
@@ -564,7 +564,8 @@ func checkPrivateAggregateReads(t *testing.T, service *Service, ctx context.Cont
 				t.Fatal(err)
 			}
 			raw, err := json.Marshal(result)
-			if err != nil || !strings.Contains(string(raw), sharedFixture) || strings.Contains(string(raw), privateFixture) != visible {
+			globalAdminHistory := name == "State" && caller == "admin outsider"
+			if err != nil || !strings.Contains(string(raw), sharedFixture) || strings.Contains(string(raw), privateFixture) != (visible || globalAdminHistory) {
 				t.Errorf("visible=%t: %v %s", visible, err, raw)
 			}
 		})

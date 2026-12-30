@@ -783,7 +783,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {
@@ -1489,7 +1489,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 }
 
 func commandNeedsNewID(c domain.Command) bool {
-	return c.ID != "" && !slices.Contains([]string{"release_artifact_pin", "update_feature", "update_integration", "start_integration", "complete_integration", "transition_integration", "resolve_blocker", "resolve_finding", "update_environment", "select_composition", "update_external_system", "reconcile_composition", "promote_release_candidate", "record_runtime_observation", "classify_repository"}, c.Action)
+	return c.ID != "" && !slices.Contains([]string{"release_artifact_pin", "update_feature", "update_integration", "start_integration", "complete_integration", "transition_integration", "resolve_blocker", "resolve_finding", "update_environment", "select_composition", "update_external_system", "reconcile_composition", "promote_release_candidate", "record_runtime_observation", "classify_repository", "set_repository_default_product"}, c.Action)
 }
 
 // Resolve embedded Meta.ID paths once. FieldByName per retained record allocates

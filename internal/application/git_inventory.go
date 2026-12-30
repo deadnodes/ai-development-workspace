@@ -17,6 +17,7 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 	linked := map[string]bool{}
 	mark := func(repositoryID, sha string) {
 		if repositoryID != "" && sha != "" {
+			repositoryID = historyRepositoryID(&st, repositoryID)
 			linked[repositoryID+"/"+sha] = true
 		}
 	}
@@ -66,14 +67,14 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 
 	for i := range st.MergeRequestObservations {
 		mr := &st.MergeRequestObservations[i]
-		if mr.ProductID != productID || mr.IntegrationID != "" {
+		if mr.ProductID != "" || mr.IntegrationID != "" {
 			continue
 		}
 		for _, sha := range []string{mr.HeadSHA, mr.MergeSHA, mr.SquashSHA} {
-			mark(mr.RepositoryID, sha)
+			mark(mr.RegisteredRepositoryID, sha)
 		}
 		for _, commit := range mr.Commits {
-			mark(mr.RepositoryID, commit.SHA)
+			mark(mr.RegisteredRepositoryID, commit.SHA)
 		}
 	}
 	linker := newHistoryLinker(&st, productID)
@@ -86,8 +87,16 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 		if observation.ProductID != productID || observation.IntegrationID != "" {
 			continue
 		}
+		registeredID := historyRepositoryID(&st, observation.RepositoryID)
+		if usual := usualProduct(&st, registeredID); usual != "" && usual != productID {
+			continue
+		}
 		for _, commit := range observation.Commits {
-			if commit.SHA == "" || linked[observation.RepositoryID+"/"+commit.SHA] {
+			registeredID := historyRepositoryID(&st, observation.RepositoryID)
+			if usual := usualProduct(&st, registeredID); usual != "" && usual != productID {
+				continue
+			}
+			if commit.SHA == "" || linked[registeredID+"/"+commit.SHA] {
 				continue
 			}
 			if linker.commit(observation.RepositoryID, commit.SHA, commit.Message, featureRefs([]string{commit.Message}), nil).FeatureID != "" {

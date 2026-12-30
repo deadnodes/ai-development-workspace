@@ -84,14 +84,25 @@ Scope of this document: design only; no live GitLab host was used.
 ## History of a repository
 
 RCP records every merge request of every attached project, with or without an
-Integration. It asks for merge requests by update time, saves each page together
+Integration. History belongs to the registered repository, so a repository
+attached to several Products is read once per pass and has one shared merge
+request, base commit, sync position and manual link. History rows have empty
+`product_id` and `repository_id`; only `registered_repository_id` identifies the
+repository. Each distinct configured base branch is read once. Product readers
+see their attached base branch and Product-scoped links through the shared
+linker. Unlinked rows are shown in the repository's usual Product, or in every
+attached Product when no usual Product is set. Product repository context marks
+the usual attachment without exposing another Product's ID.
+
+It asks for merge requests by update time, saves each page together
 with its position, and continues from there after a restart. There is one row per
 merge request (`merge_request_observations` with an empty `integration_id`),
 updated in place and never pruned. It holds the state, author, branches, SHAs,
 times, up to 2000 commits (the newest 250 with their text) and the IDs from `RCP-Feature: <id>` lines. The
 description itself is not stored. Commits are read again only when the head
 changes. `repository_history_syncs` holds the position, the last success and the
-last error of each repository.
+last error of each registered repository and kind; base-commit syncs also include
+the branch.
 
 - `RCP_GIT_HISTORY_INTERVAL`: default `2m`, minimum `30s`, `0` turns it off.
 - `RCP_GIT_HISTORY_SINCE`: a date or RFC 3339 time to read from. Default: 90 days
@@ -103,7 +114,8 @@ repository; a long history is read over several passes. After HTTP 429 the
 connection rests for the time in `Retry-After`. Approvals are not part of the
 list API, so history rows have approval state `unknown`.
 
-Commits of the base branch are in `base_commits`, one row per repository and SHA,
+Commits of the base branch are in `base_commits`, one row per registered repository,
+branch and SHA,
 never pruned. After the first read they are found by SHA (`last seen..current`),
 not by date, so an old commit merged today is recorded. After a force push that
 removed the last seen commit, the time window is read again; rows of commits that
@@ -112,24 +124,29 @@ commit, so its existence is checked first.
 
 ### Which Feature it belongs to
 
-The link is worked out on reading, so it follows later changes of Jira keys and
-Integrations. The first rule that finds something decides, and is returned as
-`link_rule`:
+The link is worked out on reading across Features in the Products attached to
+the registered repository, so it follows later changes of Jira keys and
+Integrations. Archived Features are excluded from automatic rules; a manual link
+to one remains effective. The first rule that finds something decides, and is
+returned as `link_rule`:
 
 1. `manual`: set with `link_repository_history` or `unlink_repository_history`.
    No Integration is needed. The synchronization never changes it.
 2. `feature_line`: a line `RCP-Feature: <id>` in the description or a commit
-   message, if this Product has such a Feature.
+  message, if an attached Product has such a Feature.
 3. `integration`: the merge request, its source branch or one of its commits is
    recorded on an Integration. The base branch itself is no evidence.
-4. `jira_key`: a whole key in the title, source branch or a commit message is in
-   `jira_keys` of a Feature or Integration.
+4. `jira_key`: title, then source branch, then all commit messages. The first
+  place with exactly one matching Feature decides; when no place is unique, the
+  candidates from the first ambiguous place are returned.
 
 If a rule finds several Features, the record stays unlinked and `candidates` names
-them. A base commit takes the link of the merge request that brought it
+them, even when one Feature is in the usual Product. A base commit takes the link of the merge request that brought it
 (`merge_request`), unless it was linked by hand. `link=unlinked` lists what has no
-Feature. The Feature page, `resume` and `get_feature_graph` show a merge request
-once, without repeating its commits.
+Feature anywhere. A Product reader without access to the linked Feature's Product
+sees only `linked_elsewhere`; hidden candidates are removed and reported with
+`hidden_candidates`. The Feature page, `resume` and `get_feature_graph` show a
+merge request once, without repeating its commits.
 
 Read the history with `list_merge_requests` and `list_commits`, or
 `GET /api/merge-requests` and `GET /api/commits`. The answer includes `sync`:

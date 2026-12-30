@@ -176,6 +176,7 @@ func CommandSchema() map[string]any {
 		{"unlink_repository_history", "product_id", "repository_id"},
 		{"import_repository", "product_id", "connection_id full_name role default_branch"},
 		{"classify_repository", "id", "role"},
+		{"set_repository_default_product", "product_id id", ""},
 		{"configure_publication", "product_id", "application_id format registry_url package_name"},
 		{"record_package_artifact", "product_id", "application_id publication_target_id source_commit version checksum uri"},
 		{"configure_artifact_retention", "product_id", "application_id keep_last keep_current keep_previous"},

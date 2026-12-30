@@ -16,20 +16,22 @@ import (
 // answers with an empty list for a commit it does not have.
 type commitFake struct {
 	*historyFake
-	branch []delivery.CommitInfo
-	err    error
-	pages  int
+	branch           []delivery.CommitInfo
+	err              error
+	pages            int
+	observedBranches []string
 }
 
 func (f *commitFake) index(sha string) int {
 	return slices.IndexFunc(f.branch, func(c delivery.CommitInfo) bool { return c.SHA == sha })
 }
 
-func (f *commitFake) ObserveBranch(context.Context, delivery.Connection, string, string) (delivery.BranchInfo, error) {
+func (f *commitFake) ObserveBranch(_ context.Context, _ delivery.Connection, _ string, branch string) (delivery.BranchInfo, error) {
+	f.observedBranches = append(f.observedBranches, branch)
 	if f.err != nil {
 		return delivery.BranchInfo{}, f.err
 	}
-	return delivery.BranchInfo{Name: "main", SHA: f.branch[len(f.branch)-1].SHA}, nil
+	return delivery.BranchInfo{Name: branch, SHA: f.branch[len(f.branch)-1].SHA}, nil
 }
 
 func (f *commitFake) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
@@ -128,7 +130,7 @@ func TestBaseCommitsKeepTheirBranchWhenBaseChanges(t *testing.T) {
 	for _, row := range m.state.BaseCommits {
 		branches[row.Branch]++
 	}
-	if branches["main"] != 700 || branches["trunk"] != 1 {
+	if branches["main"] != 500 || branches["trunk"] != 700 {
 		t.Fatalf("%v", branches)
 	}
 }
@@ -168,7 +170,7 @@ func TestBaseCommitErrorDoesNotStopMergeRequests(t *testing.T) {
 	if len(historyRows(m)) != 1 {
 		t.Fatal("merge requests were not read")
 	}
-	i := historySyncIndex(&m.state, "p", historyRepositoryID(&m.state, "source"), baseCommitHistory)
+	i := historySyncIndex(&m.state, historyRepositoryID(&m.state, "source"), baseCommitHistory, "main")
 	if i < 0 || m.state.RepositoryHistorySyncs[i].LastError != "branch unavailable" {
 		t.Fatalf("%+v", m.state.RepositoryHistorySyncs)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
@@ -26,7 +27,87 @@ func (s commandAuthorizationStore) Read(ctx context.Context) (domain.State, erro
 	if err = authorizeCommand(ctx, st, s.command, true); err != nil {
 		return domain.State{}, err
 	}
+	if err = authorizeCommandExtra(ctx, &st, s.command); err != nil {
+		return domain.State{}, err
+	}
 	return st, nil
+}
+
+func authorizeCommandExtra(ctx context.Context, st *domain.State, command domain.Command) error {
+	if command.Action == "link_repository_history" || command.Action == "unlink_repository_history" {
+		return authorizeHistoryLinkScope(ctx, st, command)
+	}
+	if command.Action == "set_repository_default_product" {
+		if repository := repositoryByID(st, command.ID); repository != nil {
+			registered := registeredRepositoryByID(st, historyRepositoryID(st, repository.ID))
+			if registered != nil && registered.DefaultProductID != "" && usualProduct(st, registered.ID) == registered.DefaultProductID && registered.DefaultProductID != command.ProductID {
+				if requireProductRead(ctx, st, registered.DefaultProductID) != nil || authorize(ctx, "admin", registered.DefaultProductID) != nil {
+					return invalid("cannot change the usual Product")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command domain.Command) error {
+	data, _ := command.Data["repository_id"].(string)
+	repository := repositoryByID(st, data)
+	if repository == nil {
+		return nil
+	}
+	registeredID := historyRepositoryID(st, repository.ID)
+	mergeRequest := commandNumber(command.Data["merge_request"])
+	commit, _ := command.Data["commit"].(string)
+	linkProduct := ""
+	for _, manual := range st.HistoryLinks {
+		if manual.RegisteredRepositoryID == registeredID && mergeRequest == manual.MergeRequest && (commit == "" || strings.EqualFold(commit, manual.Commit)) && manual.FeatureID != "" {
+			linkProduct = manual.ProductID
+		}
+	}
+	if linkProduct == "" {
+		linker := newHistoryLinker(st, repository.ProductID)
+		for i := range st.MergeRequestObservations {
+			row := &st.MergeRequestObservations[i]
+			if row.RegisteredRepositoryID == registeredID && mergeRequest == row.IID {
+				linkProduct = linker.mergeRequest(row).ProductID
+			}
+		}
+		if commit != "" {
+			for i := range st.BaseCommits {
+				row := &st.BaseCommits[i]
+				if row.RegisteredRepositoryID == registeredID && strings.EqualFold(commit, row.SHA) {
+					linkProduct = linker.commit(registeredID, row.SHA, row.Message, row.FeatureRefs, nil).ProductID
+				}
+			}
+		}
+	}
+	target := repository.ProductID
+	if command.Action == "link_repository_history" {
+		for _, f := range st.Features {
+			if f.ID == command.FeatureID {
+				target = f.ProductID
+			}
+		}
+	}
+	if linkProduct != "" && linkProduct != target {
+		if requireProductRead(ctx, st, linkProduct) != nil || authorize(ctx, "write", linkProduct) != nil {
+			return invalid("history record is linked in another Product")
+		}
+	}
+	return nil
+}
+
+func commandNumber(value any) int {
+	switch n := value.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	}
+	return 0
 }
 
 func (s commandAuthorizationStore) Update(ctx context.Context, change func(*domain.State) error) error {
@@ -138,6 +219,9 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 			if err := authorizeCommand(ctx, *st, s.command, true); err != nil {
 				return err
 			}
+		}
+		if err := authorizeCommandExtra(ctx, st, s.command); err != nil {
+			return err
 		}
 		if err := change(st); err != nil {
 			return err

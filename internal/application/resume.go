@@ -19,6 +19,11 @@ type EventSummary struct {
 	FeatureID string    `json:"feature_id,omitempty"`
 }
 
+type repositoryWithUsual struct {
+	domain.Repository
+	Usual bool `json:"usual"`
+}
+
 func (s *Service) Resume(ctx context.Context, featureID string) (any, error) {
 	st, e := s.State(ctx)
 	if e != nil {
@@ -41,7 +46,7 @@ func (s *Service) resumeFromState(ctx context.Context, st domain.State, featureI
 	results := []domain.CheckResult{}
 	findings := []domain.Finding{}
 	envs := []domain.Environment{}
-	repos := []domain.Repository{}
+	repos := []repositoryWithUsual{}
 	apps := []domain.Application{}
 	revisions := []domain.IntegrationRevision{}
 	compositions := []domain.Composition{}
@@ -156,7 +161,7 @@ func (s *Service) resumeFromState(ctx context.Context, st domain.State, featureI
 	}
 	for _, repository := range st.Repositories {
 		if repository.ProductID == f.ProductID && relevantRepos[repository.ID] {
-			repos = append(repos, repository)
+			repos = append(repos, repositoryWithUsual{Repository: repository, Usual: usualProduct(&st, historyRepositoryID(&st, repository.ID)) == f.ProductID})
 		}
 	}
 	relevantApps := map[string]bool{}
@@ -206,7 +211,7 @@ func (s *Service) resumeFromState(ctx context.Context, st domain.State, featureI
 		return nil, e
 	}
 	response["project_context"] = projectContext
-	response["repository_history"] = featureHistory(&st, f.ProductID, featureID, 50)
+	response["repository_history"] = featureHistoryForContext(ctx, &st, f.ProductID, featureID, 50)
 	addExternalContext(response, st, featureID)
 	response["open_questions"] = questions
 	addDeliveryContext(response, st, featureID, "")
