@@ -256,3 +256,42 @@ func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
 		t.Fatalf("repeat review changed or failed: %v", err)
 	}
 }
+
+func TestReviewStateReachesBoundedReadersStores(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		if _, ok := store.(uiStateReader); !ok {
+			t.Skip("store has no bounded readers")
+		}
+		work := ownerWorkReviewOnStore(t, store)
+		filled, err := work.service.FillFeatures(work.owner, "p", "", []domain.FillFeatureItem{fillItem("FILL-1", "active")})
+		if err != nil || !filled[0].Created {
+			t.Fatalf("fill: %+v %v", filled, err)
+		}
+		featureID := filled[0].ID
+		check := func(want bool) {
+			t.Helper()
+			for _, selected := range []string{"", featureID} {
+				ui, err := work.service.UIState(work.owner, "p", selected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i := slices.IndexFunc(ui.Features, func(f domain.Feature) bool { return f.ID == featureID })
+				if i < 0 || ui.Features[i].AwaitingReview() != want {
+					t.Fatalf("UI state (selected %q) awaiting review is not %v: %+v", selected, want, ui.Features)
+				}
+			}
+			summary, err := work.service.ResumeSummary(work.owner, featureID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := summary.(map[string]any)["feature"].(map[string]any)["not_reviewed"]; got != want {
+				t.Fatalf("resume not_reviewed = %v, want %v", got, want)
+			}
+		}
+		check(true)
+		if _, err := work.service.ReviewFeature(work.owner, featureID, ""); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+	})
+}
