@@ -206,18 +206,21 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 	if q.FeatureID != "" {
 		for _, kind := range []string{"memories", "events"} {
 			table := "records"
-			filter := "kind='memories' AND "
+			owner := "kind='memories' AND product_id=$1"
+			args := []any{q.ProductID, q.FeatureID}
 			order := "position"
 			if kind == "events" {
 				table = "events"
-				filter = ""
+				// Events keep the Product they were written in; the Feature may have moved since.
+				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND product_id NOT IN (SELECT value FROM json_each($3)) AND coalesce(document->'data'->'data'->>'from_product_id','') NOT IN (SELECT value FROM json_each($3))`
+				args = append(args, hidden)
 				order = "sequence"
 			}
 			column := sqliteUIMemorySQL
 			if kind == "events" {
 				column = "json_remove(document,'$.data')"
 			}
-			rows, err = tx.Query(ctx, `SELECT `+column+` FROM `+table+` WHERE `+filter+`product_id=$1 AND feature_id=$2 ORDER BY `+order+` DESC LIMIT 101`, q.ProductID, q.FeatureID)
+			rows, err = tx.Query(ctx, `SELECT `+column+` FROM `+table+` WHERE `+owner+` AND feature_id=$2 ORDER BY `+order+` DESC LIMIT 101`, args...)
 			if err != nil {
 				return out, err
 			}

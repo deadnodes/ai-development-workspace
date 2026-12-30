@@ -118,9 +118,10 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 	out := st
 	sv := reflect.ValueOf(st)
 	ov := reflect.ValueOf(&out).Elem()
-	visibleProducts := map[string]bool{}
+	visibleProducts, hiddenProducts := map[string]bool{}, map[string]bool{}
 	for i := range st.Products {
 		pr := &st.Products[i]
+		hiddenProducts[pr.ID] = !productVisibleTo(ctx, pr)
 		if (allowedProduct(p, pr.ID) || instanceAdmin(p)) && productVisibleTo(ctx, pr) {
 			visibleProducts[pr.ID] = true
 		}
@@ -166,6 +167,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 		isProducts := sv.Type().Field(i).Name == "Products"
 		isEvents := sv.Type().Field(i).Name == "Events"
 		keep := func(row reflect.Value) bool {
+			product, found := stateRowProduct(row, isProducts)
 			switch item := row.Interface().(type) {
 			case domain.FeatureDependency:
 				return visibleEdges[item.ID]
@@ -176,6 +178,20 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 					return false
 				}
 			case domain.Event:
+				// A move does not open what was written in a private Product.
+				if hiddenProducts[item.ProductID] || hiddenProducts[eventText(item, "from_product_id")] {
+					return false
+				}
+				if item.FeatureID != "" || item.Action == "approve_idea_promotion" {
+					featureID := item.FeatureID
+					if featureID == "" {
+						featureID = item.EntityID
+					}
+					product, found = featureProducts[featureID]
+					if !found {
+						product, found = item.ProductID, item.ProductID != ""
+					}
+				}
 				if hiddenIdleEvents[item.EntityID] {
 					return false
 				}
@@ -186,7 +202,6 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 					return false
 				}
 			}
-			product, found := stateRowProduct(row, isProducts)
 			if !found {
 				return false
 			}
@@ -210,6 +225,11 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 		dst.Set(filtered)
 	}
 	return out, nil
+}
+
+func eventText(event domain.Event, field string) string {
+	text, _ := event.Data.Data[field].(string)
+	return text
 }
 
 func stateRowProduct(row reflect.Value, products bool) (string, bool) {
@@ -263,12 +283,62 @@ var memberWriteActions = []string{
 	"record_package_artifact", "create_hotfix", "create_test_scenario", "revise_test_scenario", "record_scenario_run",
 	"link_repository_history", "unlink_repository_history",
 	"refresh_integration_git", "refresh_repository_git", "refresh_environment_runtime", "record_runtime_observation",
-	"record_integration_revision", "plan_composition", "select_composition", "create_feature", "update_feature", "create_integration", "update_integration", "start_integration", "transition_integration", "complete_integration", "record_progress", "record_decision", "record_discovery", "add_blocker", "resolve_blocker", "handoff", "create_gate", "add_check", "record_check_result", "record_finding", "resolve_finding",
+	"record_integration_revision", "plan_composition", "select_composition", "create_feature", "update_feature", "move_feature", "create_integration", "update_integration", "start_integration", "transition_integration", "complete_integration", "record_progress", "record_decision", "record_discovery", "add_blocker", "resolve_blocker", "handoff", "create_gate", "add_check", "record_check_result", "record_finding", "resolve_finding",
 }
 var memberDeployActions = []string{"deploy_integration", "deploy_existing_artifact", "assemble_environment", "reconcile_composition"}
 
+func targetMayReadNonReaders(ctx context.Context, st domain.State, source, target *domain.Product) bool {
+	if target.Visibility != "private" {
+		return true
+	}
+	readers := map[string]bool{source.Owner: true}
+	for _, member := range source.Members {
+		readers[member] = true
+	}
+	if !readers[target.Owner] {
+		return true
+	}
+	for _, member := range target.Members {
+		if !readers[member] {
+			return true
+		}
+	}
+	return false
+}
+
 func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fullSnapshot bool) error {
 	if slices.Contains(domain.WorkActions, c.Action) {
+		return nil
+	}
+	if c.Action == "move_feature" {
+		feature := feature(&st, c.FeatureID)
+		if feature == nil || requireProductRead(ctx, &st, feature.ProductID) != nil || authorize(ctx, "write", feature.ProductID) != nil || requireProductRead(ctx, &st, c.ProductID) != nil || authorize(ctx, "write", c.ProductID) != nil {
+			return missing("feature", c.FeatureID)
+		}
+		if source, target := productByID(st, feature.ProductID), productByID(st, c.ProductID); source != nil && target != nil && source.Visibility == "private" && targetMayReadNonReaders(ctx, st, source, target) {
+			if p, ok := auth.FromContext(ctx); ok {
+				caller := p.ID
+				if p.Kind == "agent" {
+					caller = p.Owner
+				}
+				if caller != source.Owner {
+					return missing("feature", c.FeatureID)
+				}
+			}
+		}
+		var input domain.MoveFeatureRequest
+		if err := decode(c.Data, &input); err != nil {
+			return err
+		}
+		plan, err := planMoveFeature(st, c.FeatureID, c.ProductID, input.AttachRepositories)
+		if err != nil {
+			return err
+		}
+		if input.AttachRepositories && len(plan.attach) > 0 {
+			if err := authorize(ctx, "admin", c.ProductID); err != nil {
+				return missing("product", c.ProductID)
+			}
+		}
 		return nil
 	}
 	p, ok := auth.FromContext(ctx)

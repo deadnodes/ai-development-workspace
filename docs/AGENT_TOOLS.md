@@ -3168,6 +3168,35 @@ Configure the Product's stalled-execution timeout.
 
 **Authority:** Documentation is not authorization. This command does not authorize arbitrary source edits, shell/SQL execution, deployment, release, or bypass of domain policy and required approval.
 
+## features
+
+### `move_feature` — execute_action
+
+Move a Feature and its allowed planning history to another Product.
+
+**When:** Run a dry run first and inspect moved counts, blockers and repository attachments; then repeat with dry_run false.
+
+**Inputs:**
+
+- `feature_id` (string, optional): Feature ID
+- `product_id` (string, optional): Target Product ID
+- `dry_run` (boolean, optional): Preview without writing
+- `attach_repositories` (boolean, optional): Attach missing repositories in the target
+
+**Output:** Feature and per-collection move counts, blockers and repository status.
+
+**Errors:**
+
+- `NOT_FOUND`: Feature or target Product is missing or not visible.
+- `VALIDATION`: Move is blocked by records or repository attachments; resolve the named blockers first.
+- `FORBIDDEN`: Write permission and visibility are required in both Products.
+
+**Example:** `{"action":"move_feature","feature_id":"FEATURE","product_id":"PRODUCT_B","data":{"dry_run":true,"attach_repositories":false}}`
+
+**Related:** `resume`, `search_context`, `list_merge_requests`
+
+**Authority:** Documentation is not authorization. This command does not authorize arbitrary source edits, shell/SQL execution, deployment, release, or bypass of domain policy and required approval.
+
 ## git
 
 ### `link_repository_history` — execute_action
@@ -6885,9 +6914,9 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 ### `review_feature` — execute_action
 
-Mark a filled Feature as reviewed by the acting identity.
+Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use after the person confirms a filled Feature.
+**When:** Use after confirming a filled Feature, or to mark an earlier Feature as not reviewed before reviewing it.
 
 **Inputs:**
 
@@ -6895,15 +6924,16 @@ Mark a filled Feature as reviewed by the acting identity.
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `feature_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
+- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed.
 
-**Output:** Review time and identity; repeated calls leave the original review unchanged.
+**Output:** Review time and identity; repeated calls leave the current review state unchanged.
 
 **Errors:**
 
 - `NOT_FOUND`: Feature not found.
-- `VALIDATION`: Feature was not filled from unlinked work.
+- `VALIDATION`: Feature was not filled from unlinked work when reviewed is true; reviewed false is refused when a Feature is ready for execution or has an unfinished execution.
 
-**Example:** `{"action":"review_feature","feature_id":"FEATURE","data":{}}`
+**Example:** `{"action":"review_feature","feature_id":"FEATURE","data":{"reviewed":false}}`
 
 **Related:** `fill_features`, `get_state`
 
@@ -6911,7 +6941,7 @@ Mark a filled Feature as reviewed by the acting identity.
 
 ### `update_feature` — execute_action
 
-Update a Feature's editable descriptive fields and status.
+Update a Feature's editable descriptive fields, status, or completion date.
 
 **When:** Use after reading its current scoped context.
 
@@ -6926,6 +6956,7 @@ Update a Feature's editable descriptive fields and status.
 - `goal` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `context` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `status` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `completed_at` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
@@ -6935,9 +6966,9 @@ Update a Feature's editable descriptive fields and status.
 **Errors:**
 
 - `NOT_FOUND`: `feature not found`; refresh scoped Product context and use the current Feature ID.
-- `VALIDATION`: `invalid feature status %q`, `feature transition %s -> %s is not allowed`, `feature completion requires all integrations ready or released`, `feature completion requires integrations`, `title and goal required`, or a repository/readiness error; inspect Feature state, satisfy integration readiness and provide valid fields.
+- `VALIDATION`: `invalid feature status %q`, `feature transition %s -> %s is not allowed`, `completed_at` must be a date or RFC3339 time for a completed Feature and cannot be in the future, or a repository/readiness error.
 
-**Example:** `{"action":"update_feature","actor":"agent/backend","feature_id":"FEATURE","data":{"goal":"Retry safely"}}`
+**Example:** `{"action":"update_feature","actor":"agent/backend","feature_id":"FEATURE","data":{"completed_at":"2026-03-14"}}`
 
 **Related:** `resume`, `get_state`
 

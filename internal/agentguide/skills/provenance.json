@@ -45,7 +45,7 @@
     "name": "rcp-fill-features",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-fill-features/SKILL.md",
-    "sha256": "ccd9d41ebc2f13ed05005d0921c6349123985b68020db53c92124b02ca135461",
+    "sha256": "8282af0844557816727c1c8a3b287c63fba9841eaa2071cb4b1f4aee8938c518",
     "local_amendments": "Installation-neutral Feature intake and review guidance maintained in this repository."
   }
 ]

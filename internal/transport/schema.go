@@ -23,7 +23,7 @@ func CommandSchema() map[string]any {
 		panic(err)
 	}
 	data["document"] = codeDocument
-	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit private_key_ref owner api_url registry_credential_ref connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field job_path revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id build_job_id token_ref ca_ref base_url job_id image_parameter") {
+	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit private_key_ref owner api_url registry_credential_ref connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field job_path revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id build_job_id token_ref ca_ref base_url job_id image_parameter completed_at") {
 		data[k] = str()
 	}
 	data["task_kind"] = map[string]any{"type": "string", "enum": []string{"annotation", "summary", "log_summary", "release_notes", "conflict_patch"}}
@@ -64,7 +64,7 @@ func CommandSchema() map[string]any {
 	for _, k := range strings.Fields("resolution_conflict_ids result_ids requirements constraints repositories dependencies acceptance_criteria working_areas remaining completed next warnings integration_ids gate_ids excluded_integration_ids interfaces contracts external_system_ids relationship_ids preconditions expected_outcomes finding_ids revision_ids") {
 		data[k] = map[string]any{"type": "array", "items": str()}
 	}
-	for _, k := range []string{"blocking", "blocks_release", "allow_deploy", "rebuild_missing", "healthy", "force", "keep_current", "approve", "approve_main_update", "auto_refresh"} {
+	for _, k := range []string{"blocking", "blocks_release", "allow_deploy", "rebuild_missing", "healthy", "force", "keep_current", "approve", "approve_main_update", "auto_refresh", "dry_run", "attach_repositories", "reviewed"} {
 		data[k] = map[string]any{"type": "boolean"}
 	}
 	for _, k := range []string{"app_id", "installation_id", "max_attempts", "keep_last", "keep_previous"} {
@@ -191,7 +191,7 @@ func CommandSchema() map[string]any {
 		{"deploy_integration", "integration_id", "environment_id"},
 		{"cancel_native_delivery", "product_id id", ""},
 		{"deploy_existing_artifact", "integration_id", "environment_id application_id revision_id artifact_id"},
-		{"create_product", "", "name"}, {"adopt_product_ownership", "product_id", ""}, {"set_product_visibility", "product_id", "visibility"}, {"add_product_member remove_product_member", "product_id", "user_id"}, {"create_feature", "product_id", "title problem goal"}, {"fill_features", "product_id", "items"}, {"review_feature", "feature_id", ""}, {"update_feature", "feature_id", ""},
+		{"create_product", "", "name"}, {"adopt_product_ownership", "product_id", ""}, {"set_product_visibility", "product_id", "visibility"}, {"add_product_member remove_product_member", "product_id", "user_id"}, {"create_feature", "product_id", "title problem goal"}, {"fill_features", "product_id", "items"}, {"review_feature", "feature_id", ""}, {"update_feature", "feature_id", ""}, {"move_feature", "feature_id product_id", "dry_run attach_repositories"},
 		{"ask_question", "feature_id", "title body kind"}, {"answer_questions", "", "answers"}, {"withdraw_question", "", "question_id reason"},
 		{"set_idea_promotion", "product_id", "idea_promotion"}, {"request_idea_promotion", "feature_id", "rationale"},
 		{"propose_dependency", "", "from_feature_id to_feature_id type rationale"}, {"decide_dependency", "", "dependency_id decision"}, {"request_dependency_decision", "", "dependency_id"},
@@ -246,7 +246,9 @@ func CommandSchema() map[string]any {
 			case "configure_component", "create_application":
 				dataRule["properties"] = map[string]any{"kind": enum(domain.ComponentKinds()...)}
 			case "update_feature":
-				dataRule["properties"] = map[string]any{"status": map[string]any{"type": "string", "enum": domain.StatusCatalog()["feature"]}}
+				dataRule["properties"] = map[string]any{"status": map[string]any{"type": "string", "enum": domain.StatusCatalog()["feature"]}, "completed_at": str()}
+			case "review_feature":
+				dataRule["properties"] = map[string]any{"reviewed": map[string]any{"type": "boolean"}}
 			case "transition_integration":
 				statuses := []string{}
 				for _, status := range domain.StatusCatalog()["integration"] {
@@ -259,6 +261,8 @@ func CommandSchema() map[string]any {
 				dataRule["properties"] = map[string]any{"role": enum(domain.RepositoryRoles()...), "note": map[string]any{"type": "string", "maxLength": 500}}
 			case "import_repository", "create_repository":
 				dataRule["properties"] = map[string]any{"note": map[string]any{"type": "string", "maxLength": 500}}
+			case "move_feature":
+				dataRule["properties"] = map[string]any{"dry_run": map[string]any{"type": "boolean"}, "attach_repositories": map[string]any{"type": "boolean"}}
 			default:
 				dataRule["properties"] = map[string]any{"status": false, "assignee": false}
 			}
@@ -295,7 +299,7 @@ func CommandSchema() map[string]any {
 			}
 			if slices.Contains(domain.WorkActions, name) {
 				fields := map[string]any{}
-				optional := map[string]string{"ask_question": "options recommendation context_refs blocking script why blocks verify url look_for", "propose_dependency": "accept", "decide_dependency": "approval_question_id", "request_dependency_decision": "decision"}
+				optional := map[string]string{"ask_question": "options recommendation context_refs blocking script why blocks verify url look_for", "propose_dependency": "accept", "decide_dependency": "approval_question_id", "request_dependency_decision": "decision", "review_feature": "reviewed", "update_feature": "completed_at"}
 				for _, field := range strings.Fields(a.required + " " + optional[name]) {
 					fields[field] = data[field]
 				}
