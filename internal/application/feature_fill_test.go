@@ -120,21 +120,27 @@ func TestResumeIncludesCompletedAt(t *testing.T) {
 	s, m := linkFixture(t)
 	completedAt := historyNow
 	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "done", ProductID: "p"}, Title: "Done", Status: "completed", CompletedAt: &completedAt})
-	result, err := s.Resume(context.Background(), "done")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var projected map[string]any
-	if err := json.Unmarshal(raw, &projected); err != nil {
-		t.Fatal(err)
-	}
-	feature := projected["feature"].(map[string]any)
-	if feature["completed_at"] != completedAt.Format(time.RFC3339Nano) {
-		t.Fatalf("resume completed_at=%v want %s", feature["completed_at"], completedAt.Format(time.RFC3339Nano))
+	// HTTP serves the full context, MCP the summary.
+	for name, resume := range map[string]func(context.Context, string) (any, error){"full": s.Resume, "summary": s.ResumeSummary} {
+		result, err := resume(context.Background(), "done")
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		var projected struct {
+			Feature struct {
+				CompletedAt string `json:"completed_at"`
+			} `json:"feature"`
+		}
+		if err := json.Unmarshal(raw, &projected); err != nil {
+			t.Fatal(name, err)
+		}
+		if projected.Feature.CompletedAt != completedAt.Format(time.RFC3339Nano) {
+			t.Fatalf("%s resume completed_at=%q want %s", name, projected.Feature.CompletedAt, completedAt.Format(time.RFC3339Nano))
+		}
 	}
 }
 

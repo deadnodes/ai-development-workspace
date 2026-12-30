@@ -3179,10 +3179,10 @@ Move a Feature and its allowed planning history to another Product.
 
 **Inputs:**
 
-- `feature_id` (string, optional): Feature ID
-- `product_id` (string, optional): Target Product ID
-- `dry_run` (boolean, optional): Preview without writing
-- `attach_repositories` (boolean, optional): Attach missing repositories in the target
+- `feature_id` (string, required): Feature ID
+- `product_id` (string, required): Target Product ID
+- `dry_run` (boolean, required): true previews without writing, false moves
+- `attach_repositories` (boolean, optional): Attach missing repositories in the target; default false
 
 **Output:** Feature and per-collection move counts, blockers and repository status.
 
