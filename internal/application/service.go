@@ -140,6 +140,26 @@ func decodeWritable(data map[string]any, v any, fields ...string) error {
 	return decode(data, v)
 }
 func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
+	if c.Action == "move_feature" {
+		var input domain.MoveFeatureRequest
+		if err := decode(c.Data, &input); err != nil {
+			return nil, err
+		}
+		st, err := s.store.Read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if authErr := authorizeCommand(ctx, st, c, true); authErr != nil {
+			return nil, authErr
+		}
+		if authErr := authorizeCommandExtra(ctx, &st, c); authErr != nil {
+			return nil, authErr
+		}
+		if input.DryRun {
+			out, applyErr := planMoveFeatureCommand(&st, c)
+			return out, applyErr
+		}
+	}
 	if c.Action == "fill_features" {
 		var input struct {
 			Items []json.RawMessage `json:"items"`
@@ -157,7 +177,19 @@ func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 		return s.FillFeatures(ctx, c.ProductID, c.Actor, items)
 	}
 	if c.Action == "review_feature" {
-		return s.ReviewFeature(ctx, c.FeatureID, c.Actor)
+		for key := range c.Data {
+			if key != "reviewed" {
+				return nil, invalid("field %s cannot be supplied in data", key)
+			}
+		}
+		reviewed := true
+		if value, supplied := c.Data["reviewed"]; supplied {
+			var ok bool
+			if reviewed, ok = value.(bool); !ok {
+				return nil, invalid("reviewed must be a boolean")
+			}
+		}
+		return s.ReviewFeature(ctx, c.FeatureID, c.Actor, reviewed)
 	}
 	if c.Action == "upsert_code_index" {
 		if c.ID != "" || c.FeatureID != "" || c.IntegrationID != "" || c.GateID != "" || c.CheckID != "" || c.ResultID != "" {
@@ -678,10 +710,12 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if f == nil {
 			return nil, missing("feature", c.FeatureID)
 		}
-		if c.ProductID != "" && c.ProductID != f.ProductID {
+		if c.ProductID != "" && c.ProductID != f.ProductID && c.Action != "move_feature" {
 			return nil, invalid("feature product mismatch")
 		}
-		c.ProductID = f.ProductID
+		if c.Action != "move_feature" {
+			c.ProductID = f.ProductID
+		}
 	}
 	m.ProductID = c.ProductID
 	m.FeatureID = c.FeatureID
@@ -715,6 +749,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 
 	}
 
+	featurePreviousCompletedAt := ""
 	switch c.Action {
 	case "upsert_agent_skill", "delete_agent_skill", "set_product_agent_roles":
 		var err error
@@ -896,6 +931,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			if old == nil {
 				return nil, missing("feature", c.FeatureID)
 			}
+			if old.CompletedAt != nil {
+				featurePreviousCompletedAt = old.CompletedAt.UTC().Format(time.RFC3339Nano)
+			}
 			v = *old
 			v.JiraKeys = slices.Clone(old.JiraKeys)
 			v.Requirements = slices.Clone(old.Requirements)
@@ -912,6 +950,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		featureData := c.Data
 		approvalID := ""
+		completedAtText, completedAtSupplied := c.Data["completed_at"]
 		if approval, present := c.Data["approval_question_id"]; present && old != nil {
 			var ok bool
 			if approvalID, ok = approval.(string); !ok || approvalID == "" {
@@ -924,8 +963,33 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				}
 			}
 		}
+		if completedAtSupplied {
+			copyData := make(map[string]any, len(featureData)-1)
+			for key, value := range featureData {
+				if key != "completed_at" {
+					copyData[key] = value
+				}
+			}
+			featureData = copyData
+		}
 		if e := decodeWritable(featureData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority", "jira_keys"); e != nil {
 			return nil, e
+		}
+		completedAtOnly := old != nil && completedAtSupplied && len(c.Data) == 1
+		var requestedCompletedAt *time.Time
+		if completedAtSupplied {
+			text, ok := completedAtText.(string)
+			if !ok || text == "" {
+				return nil, invalid("completed_at must be a date or RFC3339 time")
+			}
+			if v.Status != "completed" {
+				return nil, invalid("completed_at is only valid for completed Features")
+			}
+			at, err := domain.ParseTimeOrDate(text)
+			if err != nil || at.After(nowUTC()) {
+				return nil, invalid("completed_at must be a valid date or RFC3339 time not in the future")
+			}
+			requestedCompletedAt = &at
 		}
 		jiraKeys, err := domain.NormalizeJiraKeys(v.JiraKeys)
 		if err != nil {
@@ -960,7 +1024,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			warning := ""
 			if !domain.ValidStatus("feature", restore) || restore == "archived" {
 				warning = "Prior feature status could not be recovered"
-			} else if restore == "completed" && !(old.FilledFrom != nil && !featureHasIntegrations(st, old.ID) && old.CompletedAt != nil) && featureCompletionReady(st, v.ID) != nil {
+			} else if restore == "completed" && !(old.FilledFrom != nil && !old.FilledFrom.Marked && !featureHasIntegrations(st, old.ID) && old.CompletedAt != nil) && featureCompletionReady(st, v.ID) != nil {
 				warning = "Prior completed status no longer satisfies completion requirements"
 			}
 			if warning != "" {
@@ -989,12 +1053,12 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 				return nil, err
 			}
 		}
-		filledWithoutIntegrations := old != nil && old.FilledFrom != nil && !featureHasIntegrations(st, old.ID)
+		filledWithoutIntegrations := old != nil && old.FilledFrom != nil && !old.FilledFrom.Marked && !featureHasIntegrations(st, old.ID)
 		restoringFilledCompletion := filledWithoutIntegrations && old.Status == "archived" && v.Status == "completed" && old.CompletedAt != nil
 		skipCompletionCheck := restoringFilledCompletion || filledWithoutIntegrations && old.Status == "completed"
-		if v.Status == "completed" && !jiraOnly {
+		if v.Status == "completed" && !jiraOnly && !completedAtOnly {
 			if old == nil || old.Status != "completed" {
-				if restoringFilledCompletion {
+				if old != nil && old.Status == "archived" && old.CompletedAt != nil {
 					v.CompletedAt = copyTime(old.CompletedAt)
 				} else {
 					v.CompletedAt = &m.UpdatedAt
@@ -1005,8 +1069,11 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 					return nil, err
 				}
 			}
-		} else if old != nil && old.Status == "completed" && !jiraOnly && !(filledWithoutIntegrations && v.Status == "archived") {
+		} else if old != nil && old.Status == "completed" && v.Status != "completed" && v.Status != "archived" {
 			v.CompletedAt = nil
+		}
+		if requestedCompletedAt != nil {
+			v.CompletedAt = requestedCompletedAt
 		}
 		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.Goal) == "" {
 			return nil, invalid("title and goal required")
@@ -1036,6 +1103,12 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			st.Features = append(st.Features, v)
 		}
 		out = v
+	case "move_feature":
+		var err error
+		out, m, err = applyMoveFeature(st, c, m)
+		if err != nil {
+			return nil, err
+		}
 	case "create_integration", "update_integration":
 		if _, supplied := c.Data["assignee"]; supplied {
 			return nil, invalid("use assign_integration to set assignee")
@@ -1553,11 +1626,35 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 	}
 	eventAt := time.Now().UTC()
+	if c.Action == "move_feature" {
+		if moved, ok := out.(domain.MoveFeatureResult); ok && moved.FromProductID != "" && moved.FromProductID != moved.ToProductID {
+			if c.Data == nil {
+				c.Data = map[string]any{}
+			}
+			c.Data["from_product_id"], c.Data["to_product_id"] = moved.FromProductID, moved.ToProductID
+		}
+	}
 	if c.Action == "release_artifact_pin" {
 		eventAt = m.UpdatedAt
 	}
 	c.ProductID = m.ProductID
-	st.Events = append(st.Events, domain.Event{ID: id(), Action: c.Action, Actor: c.Actor, At: eventAt, EntityID: m.ID, ProductID: m.ProductID, FeatureID: m.FeatureID, Data: c})
+	eventCommand := c
+	if c.Action == "update_feature" {
+		if _, supplied := c.Data["completed_at"]; supplied {
+			data := make(map[string]any, len(c.Data)+1)
+			for key, value := range c.Data {
+				data[key] = value
+			}
+			data["previous_completed_at"] = featurePreviousCompletedAt
+			if current := feature(st, c.FeatureID); current != nil && current.CompletedAt != nil {
+				data["completed_at"] = current.CompletedAt.UTC().Format(time.RFC3339Nano)
+			}
+			eventCommand.Data = data
+		}
+	}
+	if c.Action != "move_feature" || m.ProductID != "" {
+		st.Events = append(st.Events, domain.Event{ID: id(), Action: c.Action, Actor: c.Actor, At: eventAt, EntityID: m.ID, ProductID: m.ProductID, FeatureID: m.FeatureID, Data: eventCommand})
+	}
 	derive(st)
 	return out, nil
 }

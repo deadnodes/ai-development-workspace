@@ -20,7 +20,7 @@ func featureRestoreStatus(st *domain.State, parent *domain.Feature) string {
 	reopened := false
 	for index := len(st.Events) - 1; index >= 0; index-- {
 		event := st.Events[index]
-		if event.ProductID != parent.ProductID || event.FeatureID != parent.ID && !(event.Action == "approve_idea_promotion" && event.EntityID == parent.ID) {
+		if event.FeatureID != parent.ID && !(event.Action == "approve_idea_promotion" && event.EntityID == parent.ID) {
 			continue
 		}
 		status, _ := event.Data.Data["status"].(string)
@@ -85,7 +85,7 @@ func featureCompletionReady(st *domain.State, featureID string) error {
 	}
 	if !found {
 		parent := feature(st, featureID)
-		if parent == nil || parent.FilledFrom == nil {
+		if parent == nil || parent.FilledFrom == nil || parent.FilledFrom.Marked {
 			return invalid("feature completion requires integrations")
 		}
 		return completedMergeRequestRequirements(linkedMergeRequestsForFeature(st, featureID))

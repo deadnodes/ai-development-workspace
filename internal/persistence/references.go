@@ -33,7 +33,7 @@ func (s *Store) ReadReferences(ctx context.Context, ids []string) (domain.State,
 	restricted := auth.RequiresExistingProduct(ctx)
 	const globalHistory = `(kind IN ('merge_request_observations','base_commits','repository_history_syncs','history_links'))`
 	const allowedRecord = `((` + owner + ` = '' AND (NOT ` + globalHistory + ` OR $4::boolean)) OR (` + owner + ` <> '' AND ` + owner + ` <> ALL($2::text[]) AND (NOT $3::boolean OR ` + owner + ` IN (SELECT id FROM records WHERE kind='products'))))`
-	const allowedEvent = `(CASE WHEN coalesce(product_id,'') = '' THEN NOT $3::boolean OR NOT (document->>'action' IN ('create_product','restore_backup_evidence') OR (document->>'action'='restore_backup' AND coalesce(document->'data'->'data' ?| ARRAY['interrupted_operations','quarantined_builds','quarantined_deployments','quarantined_signatures'],false))) ELSE product_id <> ALL($2::text[]) AND (NOT $3::boolean OR product_id IN (SELECT id FROM records WHERE kind='products')) END)`
+	const allowedEvent = `(NOT EXISTS(SELECT 1 FROM unnest(ARRAY[product_id,document->'data'->'data'->>'from_product_id']) AS written(id) WHERE coalesce(written.id,'') <> '' AND (written.id = ANY($2::text[]) OR $3::boolean AND NOT EXISTS(SELECT 1 FROM records p WHERE p.kind='products' AND p.id=written.id))) AND (CASE WHEN EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=CASE WHEN coalesce(document->>'feature_id','') <> '' THEN document->>'feature_id' WHEN document->>'action'='approve_idea_promotion' THEN document->>'entity_id' ELSE '' END) THEN EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=CASE WHEN coalesce(document->>'feature_id','') <> '' THEN document->>'feature_id' ELSE document->>'entity_id' END AND coalesce(f.product_id,'') <> ALL($2::text[]) AND (NOT $3::boolean OR f.product_id IN (SELECT id FROM records WHERE kind='products'))) ELSE (CASE WHEN coalesce(product_id,'') = '' THEN NOT $3::boolean OR NOT (document->>'action' IN ('create_product','restore_backup_evidence') OR (document->>'action'='restore_backup' AND coalesce(document->'data'->'data' ?| ARRAY['interrupted_operations','quarantined_builds','quarantined_deployments','quarantined_signatures'],false))) ELSE product_id <> ALL($2::text[]) AND (NOT $3::boolean OR product_id IN (SELECT id FROM records WHERE kind='products')) END) END))`
 	rows, err := tx.Query(ctx, referenceClosure+`
  SELECT kind,document FROM records WHERE (id IN(SELECT id FROM refs) OR kind='environment_bindings') AND `+allowedRecord+`
  UNION ALL SELECT 'events',document FROM events WHERE id IN(SELECT id FROM refs) AND `+allowedEvent+`
@@ -99,24 +99,24 @@ func referenceEvents(ctx context.Context, tx stateTransaction, ids []string, kno
 func featureRestoreEvents(ctx context.Context, tx stateTransaction, feature domain.Feature, known []domain.Event) ([]domain.Event, error) {
 	rows, err := tx.Query(ctx, `WITH history AS (
 		SELECT sequence, document, document->>'action' AS action, document->'data'->'data'->>'status' AS status
-		FROM events WHERE product_id=$1 AND feature_id=$2
+		FROM events WHERE feature_id=$1
 		UNION ALL
 		SELECT sequence, document, 'approve_idea_promotion', NULL
-		FROM events WHERE product_id=$1 AND feature_id='' AND document->>'entity_id'=$2 AND document->>'action'='approve_idea_promotion'
+		FROM events WHERE feature_id='' AND document->>'entity_id'=$1 AND document->>'action'='approve_idea_promotion'
 	), last_archive AS (
-		SELECT MAX(sequence) AS sequence FROM history WHERE document->>'entity_id'=$2 AND action='update_feature' AND status='archived'
+		SELECT MAX(sequence) AS sequence FROM history WHERE document->>'entity_id'=$1 AND action='update_feature' AND status='archived'
 	), transitions AS (
-		SELECT MAX(sequence) AS sequence FROM history WHERE sequence<(SELECT sequence FROM last_archive) AND document->>'entity_id'=$2
+		SELECT MAX(sequence) AS sequence FROM history WHERE sequence<(SELECT sequence FROM last_archive) AND document->>'entity_id'=$1
 		AND (action IN ('create_feature','approve_idea_promotion') OR (action='update_feature' AND status IN ('idea','ready_for_execution','planned','active','blocked','completed')))
 	), archive AS (
 		SELECT MIN(sequence) AS sequence FROM history WHERE sequence>COALESCE((SELECT sequence FROM transitions),0)
-		AND document->>'entity_id'=$2 AND action='update_feature' AND status='archived'
+		AND document->>'entity_id'=$1 AND action='update_feature' AND status='archived'
 	), reopens AS (
 		SELECT MAX(sequence) AS sequence FROM history WHERE sequence>(SELECT sequence FROM transitions) AND sequence<(SELECT sequence FROM archive) AND
 		(action IN ('create_integration','update_integration','start_integration') OR (action='transition_integration' AND status IN ('planned','working','implemented','verifying')))
 	)
 	SELECT document FROM history WHERE sequence IN (SELECT sequence FROM archive UNION ALL SELECT sequence FROM transitions UNION ALL SELECT sequence FROM reopens)
-	ORDER BY sequence`, feature.ProductID, feature.ID)
+		ORDER BY sequence`, feature.ID)
 	if err != nil {
 		return nil, err
 	}

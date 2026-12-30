@@ -83,6 +83,10 @@ Scope of this document: design only; no live GitLab host was used.
 
 ## History of a repository
 
+### Moving a Feature
+
+`move_feature` transfers an eligible Feature and its planning records between Products while retaining record IDs and event provenance. It refuses when delivery or execution records refer to the Feature or its Integrations. Callers run `dry_run` first to inspect moved counts, blockers and required repository attachments. Moving requires write access and visibility in both Products; moving private work to a shared Product also requires the source owner. Old events are never rewritten: a reader sees them only with access to both the Product they were written in and the current Product of the Feature.
+
 RCP records every merge request of every attached project, with or without an
 Integration. History belongs to the registered repository, so a repository
 attached to several Products is read once per pass and has one shared merge
@@ -194,10 +198,16 @@ keys; `mentioned_in` is only a text hint. Hidden Features are never named.
 items return individual errors. A key already present on any Feature or
 Integration prevents creation, including archived and unreadable records.
 Completed Features without Integrations require at least one linked merged
-merge request and no linked open merge request. Creation stores server-owned
-`filled_from` provenance and leaves review fields empty. `review_feature` records
-the acting identity once; until then, the Feature is absent from work queues,
-cannot become ready for execution, and does not raise staffing events.
+merge request and no linked open merge request when `filled_from.marked` is
+false. Creation stores server-owned `filled_from` provenance and leaves review
+fields empty. `review_feature` defaults to recording the acting identity as
+reviewer. For a Feature created earlier, call it with `reviewed: false` to add
+provenance and put it into the not-reviewed state, then review and confirm it
+with the default call. Until confirmed, the Feature is absent from work queues,
+cannot become ready for execution, and does not raise staffing events. A marked
+Feature must use Integrations to complete. To correct the date of a completed
+Feature, call `update_feature` with only `completed_at`; the event keeps the old
+and the new date, and the date stays when the Feature is archived and restored.
 
 Use the embedded `rcp-fill-features` skill for the deterministic review steps.
 RCP stores the proposal and provenance; the agent reads Jira with its own tool.

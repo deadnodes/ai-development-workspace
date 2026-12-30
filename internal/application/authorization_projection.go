@@ -132,6 +132,11 @@ func (s commandAuthorizationStore) authorizePreflight(ctx context.Context) error
 	if slices.Contains(domain.WorkActions, s.command.Action) {
 		return nil
 	}
+	// Its plan needs every collection, and Execute has already authorized it on a
+	// full read; the write below authorizes it again on the current state.
+	if s.command.Action == "move_feature" {
+		return nil
+	}
 	var st domain.State
 	var err error
 	reader, projected := s.Store.(referenceReader)

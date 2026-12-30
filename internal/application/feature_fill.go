@@ -178,7 +178,7 @@ func linkedMergeRequestsForFeatureWithLinker(st *domain.State, linker *historyLi
 	return rows
 }
 
-func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string) (domain.Feature, error) {
+func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string, reviewed bool) (domain.Feature, error) {
 	var out domain.Feature
 	err := s.store.Update(ctx, func(st *domain.State) error {
 		f := feature(st, featureID)
@@ -188,21 +188,51 @@ func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string) (d
 		if err := authorizeScopedMutation(ctx, st, "write", f.ProductID); err != nil {
 			return err
 		}
-		if f.FilledFrom == nil {
+		if reviewed && f.FilledFrom == nil {
 			return invalid("feature was not filled from unlinked work")
 		}
-		if f.ReviewedAt != nil {
+		if !reviewed && (f.Status == "ready_for_execution" || featureHasUnfinishedExecution(st, f.ID)) {
+			return invalid("cannot mark a Feature not reviewed when it is ready for execution or has an unfinished execution")
+		}
+		if reviewed && f.ReviewedAt != nil || !reviewed && f.FilledFrom != nil && f.ReviewedAt == nil {
 			out = *f
 			return nil
 		}
 		now := nowUTC()
 		actor = attributedActor(ctx, actor)
-		f.ReviewedAt = &now
-		f.ReviewedBy = actor
+		if reviewed {
+			f.ReviewedAt = &now
+			f.ReviewedBy = actor
+		} else if f.FilledFrom != nil {
+			f.ReviewedAt = nil
+			f.ReviewedBy = ""
+		} else {
+			f.ReviewedAt = nil
+			f.ReviewedBy = ""
+			f.FilledFrom = &domain.FeatureFillProvenance{JiraKeys: slices.Clone(f.JiraKeys), MergeRequests: []domain.FeatureMergeRequestRef{}, Actor: actor, At: now, Marked: true}
+			for _, mr := range linkedMergeRequestsForFeature(st, f.ID) {
+				if len(f.FilledFrom.MergeRequests) == 50 {
+					break
+				}
+				f.FilledFrom.MergeRequests = append(f.FilledFrom.MergeRequests, domain.FeatureMergeRequestRef{Repository: mr.Repository, Number: mr.Number})
+			}
+		}
 		f.UpdatedAt = now
-		st.Events = append(st.Events, domain.Event{ID: id(), Action: "review_feature", Actor: actor, At: now, EntityID: f.ID, ProductID: f.ProductID, FeatureID: f.ID, Data: domain.Command{Action: "review_feature", Actor: actor, FeatureID: f.ID}})
+		st.Events = append(st.Events, domain.Event{ID: id(), Action: "review_feature", Actor: actor, At: now, EntityID: f.ID, ProductID: f.ProductID, FeatureID: f.ID, Data: domain.Command{Action: "review_feature", Actor: actor, FeatureID: f.ID, Data: map[string]any{"reviewed": reviewed}}})
 		out = *f
 		return nil
 	})
 	return out, err
+}
+
+func featureHasUnfinishedExecution(st *domain.State, featureID string) bool {
+	for _, child := range st.Integrations {
+		if child.FeatureID != featureID {
+			continue
+		}
+		if execution := executionFor(st, child.ID); execution != nil && execution.State != "completed" && execution.State != "unassigned" && execution.State != "" {
+			return true
+		}
+	}
+	return false
 }

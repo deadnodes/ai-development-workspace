@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
@@ -15,7 +16,7 @@ func fillItem(key, status string) domain.FillFeatureItem {
 	return domain.FillFeatureItem{Title: "Work " + key, Problem: "Problem", Goal: "Goal", JiraKeys: []string{key}, Status: status}
 }
 
-func TestOrdinaryCompletedFeatureKeepsCompletionChecksAndDateClearing(t *testing.T) {
+func TestOrdinaryCompletedFeatureKeepsCompletionChecksAndDateInArchive(t *testing.T) {
 	s, m := linkFixture(t)
 	completedAt := historyNow
 	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "ordinary-completed", ProductID: "p"}, Title: "Ordinary", Goal: "Goal", Status: "completed", CompletedAt: &completedAt})
@@ -26,8 +27,8 @@ func TestOrdinaryCompletedFeatureKeepsCompletionChecksAndDateClearing(t *testing
 	if _, err := s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "ordinary-completed", Data: map[string]any{"status": "archived"}}); err != nil {
 		t.Fatalf("archive completed Feature: %v", err)
 	}
-	if f := feature(&m.state, "ordinary-completed"); f.CompletedAt != nil {
-		t.Fatalf("archived ordinary Feature retained completed_at: %v", f.CompletedAt)
+	if f := feature(&m.state, "ordinary-completed"); f.CompletedAt == nil || !f.CompletedAt.Equal(completedAt) {
+		t.Fatalf("archive changed completed_at: %v", f.CompletedAt)
 	}
 }
 
@@ -167,7 +168,7 @@ func TestFillFeaturesUsesReadableDuplicateAndEnforcesProductAccess(t *testing.T)
 	if err != nil || !created[0].Created {
 		t.Fatalf("create filled Feature: %+v %v", created, err)
 	}
-	if _, err := s.ReviewFeature(readOnly, created[0].ID, "reader"); !errors.Is(err, auth.ErrForbidden) {
+	if _, err := s.ReviewFeature(readOnly, created[0].ID, "reader", true); !errors.Is(err, auth.ErrForbidden) {
 		t.Fatalf("read-only caller reviewed a Feature: %v", err)
 	}
 }
@@ -251,7 +252,7 @@ func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
 	if _, err = s.Execute(context.Background(), domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: f.ID, Data: map[string]any{"status": "ready_for_execution"}}); err == nil {
 		t.Fatal("unreviewed Feature became ready")
 	}
-	if _, err = s.ReviewFeature(context.Background(), f.ID, "agent/a"); err != nil {
+	if _, err = s.ReviewFeature(context.Background(), f.ID, "agent/a", true); err != nil {
 		t.Fatal(err)
 	}
 	f = feature(&m.state, f.ID)
@@ -274,7 +275,7 @@ func TestUnreviewedFilledFeatureBlocksWorkUntilReview(t *testing.T) {
 		t.Fatal("an answered question did not wake the owner of a reviewed Feature")
 	}
 	count := len(m.state.Events)
-	if _, err = s.ReviewFeature(context.Background(), f.ID, "other"); err != nil || len(m.state.Events) != count {
+	if _, err = s.ReviewFeature(context.Background(), f.ID, "other", true); err != nil || len(m.state.Events) != count {
 		t.Fatalf("repeat review changed or failed: %v", err)
 	}
 }
@@ -311,9 +312,222 @@ func TestReviewStateReachesBoundedReadersStores(t *testing.T) {
 			}
 		}
 		check(true)
-		if _, err := work.service.ReviewFeature(work.owner, featureID, ""); err != nil {
+		if _, err := work.service.ReviewFeature(work.owner, featureID, "", true); err != nil {
 			t.Fatal(err)
 		}
 		check(false)
+		if _, err := work.service.Execute(work.owner, domain.Command{Action: "review_feature", FeatureID: featureID, Data: map[string]any{"reviewed": false}}); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+		state, err := work.service.store.Read(work.owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleared := feature(&state, featureID)
+		if cleared.ReviewedAt != nil || cleared.ReviewedBy != "" {
+			t.Fatalf("review fields were not cleared: %+v", cleared)
+		}
+		if _, err := work.service.Execute(work.owner, domain.Command{Action: "review_feature", FeatureID: featureID}); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+	})
+}
+
+func TestReviewFeatureFalseRecordsCurrentlyLinkedMergeRequests(t *testing.T) {
+	s, m := linkFixture(t)
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "earlier", ProductID: "p"}, Title: "Earlier", Goal: "Goal", Status: "active", JiraKeys: []string{"MIGRATE-1"}})
+	addMR(m, 91, func(row *domain.MergeRequestObservation) { row.Title = "MIGRATE-1" })
+	marked, err := s.ReviewFeature(context.Background(), "earlier", "agent/a", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marked.FilledFrom == nil || !marked.FilledFrom.Marked || !slices.Equal(marked.FilledFrom.MergeRequests, []domain.FeatureMergeRequestRef{{Repository: "owner/source", Number: 91}}) {
+		t.Fatalf("marked provenance: %+v", marked.FilledFrom)
+	}
+}
+
+func TestReviewFeatureCanMarkEarlierFeatureNotReviewedAndConfirm(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		ctx := context.Background()
+		service := New(store)
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product"})
+			st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "ordinary", ProductID: "p"}, Title: "Earlier work", Goal: "Goal", JiraKeys: []string{"ABC-12"}, Status: "active"})
+			st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "marked-no-integration", ProductID: "p"}, Title: "Earlier work", Goal: "Goal", Status: "active", FilledFrom: &domain.FeatureFillProvenance{Marked: true}})
+			st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "work", ProductID: "p", FeatureID: "ordinary"}, Title: "Work", Objective: "Do it", Status: "planned"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ordinary", Actor: "agent/a", Data: map[string]any{"reviewed": false}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		marked := result.(domain.Feature)
+		if !marked.AwaitingReview() || marked.FilledFrom == nil || !marked.FilledFrom.Marked || !slices.Equal(marked.FilledFrom.JiraKeys, []string{"ABC-12"}) || marked.FilledFrom.Actor != "agent/a" || marked.FilledFrom.At.IsZero() || marked.ReviewedAt != nil || marked.ReviewedBy != "" {
+			t.Fatalf("mark: %+v", marked)
+		}
+		state, err := store.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventCount := len(state.Events)
+		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ordinary", Data: map[string]any{"reviewed": false}}); err != nil {
+			t.Fatal(err)
+		}
+		state, _ = store.Read(ctx)
+		if len(state.Events) != eventCount {
+			t.Fatal("repeated not-reviewed call wrote an event")
+		}
+		if items := nextWorkFromStore(t, store, "agent/a", "p"); slices.ContainsFunc(items, func(i workItem) bool { return i.FeatureID == "ordinary" }) {
+			t.Fatalf("marked Feature appeared in work: %+v", items)
+		}
+		if err := featureCompletionError(t, store, "ordinary"); err == nil || !strings.Contains(err.Error(), "requires all integrations ready or released") {
+			t.Fatalf("marked Feature completed without ready integration: %v", err)
+		}
+		if err := featureCompletionError(t, store, "marked-no-integration"); err == nil || !strings.Contains(err.Error(), "requires integrations") {
+			t.Fatalf("marked Feature used no-Integration completion exception: %v", err)
+		}
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Integrations[0].Status = "released"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := featureCompletionError(t, store, "ordinary"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ordinary", Actor: "agent/a", Data: map[string]any{"reviewed": true}}); err != nil {
+			t.Fatal(err)
+		}
+		state, err = store.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		confirmed := feature(&state, "ordinary")
+		if confirmed.AwaitingReview() || confirmed.ReviewedAt == nil || confirmed.ReviewedBy != "agent/a" {
+			t.Fatalf("confirm: %+v", confirmed)
+		}
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "work-active", ProductID: "p", FeatureID: "ordinary"}, Title: "Work", Objective: "Do it", Status: "planned"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if items := nextWorkFromStore(t, store, "agent/a", "p"); !slices.ContainsFunc(items, func(i workItem) bool { return i.FeatureID == "ordinary" }) {
+			t.Fatalf("confirmed Feature did not appear in work: %+v", items)
+		}
+	})
+}
+
+func featureCompletionError(t *testing.T, store Store, featureID string) error {
+	t.Helper()
+	state, err := store.Read(context.Background())
+	if err != nil {
+		return err
+	}
+	return featureCompletionReady(&state, featureID)
+}
+
+func nextWorkFromStore(t *testing.T, store Store, user, product string) []workItem {
+	t.Helper()
+	state, err := store.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _ := nextWork(&state, user, product, func(string) bool { return true }, 10)
+	return items
+}
+
+func TestReviewFeatureFalseRefusesReadyAndUnfinishedExecutionAndIsIdempotent(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		ctx := context.Background()
+		service := New(store)
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product"})
+			st.Features = append(st.Features,
+				domain.Feature{Meta: domain.Meta{ID: "ready", ProductID: "p"}, Title: "Ready", Goal: "Goal", Status: "ready_for_execution"},
+				domain.Feature{Meta: domain.Meta{ID: "running", ProductID: "p"}, Title: "Running", Goal: "Goal", Status: "active"})
+			st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "running-i", ProductID: "p", FeatureID: "running"}, Status: "working"})
+			st.IntegrationExecutions = append(st.IntegrationExecutions, domain.IntegrationExecution{ID: "execution", ProductID: "p", IntegrationID: "running-i", DesiredState: "ready", State: "running"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"ready", "running"} {
+			if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: id, Data: map[string]any{"reviewed": false}}); err == nil || !strings.Contains(err.Error(), "cannot mark a Feature not reviewed") {
+				t.Fatalf("%s refusal: %v", id, err)
+			}
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ready", Data: map[string]any{"reviewed": nil}}); err == nil || !strings.Contains(err.Error(), "reviewed must be a boolean") {
+			t.Fatalf("null reviewed value accepted: %v", err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "review_feature", FeatureID: "ordinary-missing", Data: map[string]any{"reviewed": false}}); err == nil {
+			t.Fatal("unknown Feature accepted")
+		}
+	})
+}
+
+func TestCompletedAtDateOnlyUpdateAndRestorePrivateStores(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		ctx := context.Background()
+		service := New(store)
+		original := nowUTC().AddDate(0, 0, -20).Truncate(time.Second)
+		want, _ := domain.ParseTimeOrDate("2026-03-14")
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product"})
+			st.Features = append(st.Features,
+				domain.Feature{Meta: domain.Meta{ID: "active", ProductID: "p"}, Title: "Active", Goal: "Goal", Status: "active"},
+				domain.Feature{Meta: domain.Meta{ID: "completed", ProductID: "p"}, Title: "Done", Goal: "Goal", Status: "completed", CompletedAt: &original},
+				domain.Feature{Meta: domain.Meta{ID: "filled", ProductID: "p"}, Title: "Filled done", Goal: "Goal", Status: "completed", CompletedAt: &original, FilledFrom: &domain.FeatureFillProvenance{JiraKeys: []string{"ABC-12"}, MergeRequests: []domain.FeatureMergeRequestRef{}, Actor: "agent/a", At: original}})
+			st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "not-ready", ProductID: "p", FeatureID: "completed"}, Title: "Integration", Objective: "Work", Status: "working"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "completed", Data: map[string]any{"completed_at": nowUTC().AddDate(0, 0, 1).Format(time.RFC3339)}}); err == nil || !strings.Contains(err.Error(), "future") {
+			t.Fatalf("future date refusal: %v", err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "active", Data: map[string]any{"completed_at": "2026-03-14"}}); err == nil || !strings.Contains(err.Error(), "only valid for completed") {
+			t.Fatalf("active date refusal: %v", err)
+		}
+		updated, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "completed", Data: map[string]any{"completed_at": "2026-03-14"}})
+		if err != nil {
+			t.Fatalf("date-only edit reran completion check: %v", err)
+		}
+		if got := updated.(domain.Feature); got.Status != "completed" || got.CompletedAt == nil || !got.CompletedAt.Equal(want) {
+			t.Fatalf("date-only edit: %+v", got)
+		}
+		state, err := store.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := state.Events[len(state.Events)-1].Data.Data
+		if last["previous_completed_at"] != original.Format(time.RFC3339Nano) || last["completed_at"] != want.Format(time.RFC3339Nano) {
+			t.Fatalf("date event data: %+v", last)
+		}
+		rfc3339At := nowUTC().AddDate(0, 0, -3).Truncate(time.Second)
+		updated, err = service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "completed", Data: map[string]any{"completed_at": rfc3339At.Format(time.RFC3339)}})
+		if err != nil || updated.(domain.Feature).CompletedAt == nil || !updated.(domain.Feature).CompletedAt.Equal(rfc3339At) {
+			t.Fatalf("RFC3339 date edit: %+v %v", updated, err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "filled", Data: map[string]any{"completed_at": "2026-03-14"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "filled", Data: map[string]any{"status": "archived"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Execute(ctx, domain.Command{Action: "update_feature", Actor: "agent/a", FeatureID: "filled", Data: map[string]any{"status": "completed"}}); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		state, err = store.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := feature(&state, "filled"); got.CompletedAt == nil || !got.CompletedAt.Equal(want) {
+			t.Fatalf("restored date: %+v", got)
+		}
 	})
 }

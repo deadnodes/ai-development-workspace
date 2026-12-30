@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 	"slices"
 )
@@ -210,18 +211,21 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 	if q.FeatureID != "" {
 		for _, kind := range []string{"memories", "events"} {
 			table := "records"
-			filter := "kind='memories' AND "
+			owner := "kind='memories' AND product_id=$1"
+			args := []any{q.ProductID, q.FeatureID}
 			order := "position"
 			if kind == "events" {
 				table = "events"
-				filter = ""
+				// Events keep the Product they were written in; the Feature may have moved since.
+				owner = `EXISTS(SELECT 1 FROM records f WHERE f.kind='features' AND f.id=$2 AND f.product_id=$1) AND NOT EXISTS(SELECT 1 FROM unnest(ARRAY[product_id,document->'data'->'data'->>'from_product_id']) AS written(id) WHERE coalesce(written.id,'') <> '' AND (written.id = ANY($3::text[]) OR $4::boolean AND NOT EXISTS(SELECT 1 FROM records p WHERE p.kind='products' AND p.id=written.id)))`
+				args = append(args, hidden, auth.RequiresExistingProduct(ctx))
 				order = "sequence"
 			}
 			column := uiMemorySQL
 			if kind == "events" {
 				column = "document - 'data'"
 			}
-			rows, err = tx.Query(ctx, `SELECT `+column+` FROM `+table+` WHERE `+filter+`product_id=$1 AND feature_id=$2 ORDER BY `+order+` DESC LIMIT 101`, q.ProductID, q.FeatureID)
+			rows, err = tx.Query(ctx, `SELECT `+column+` FROM `+table+` WHERE `+owner+` AND feature_id=$2 ORDER BY `+order+` DESC LIMIT 101`, args...)
 			if err != nil {
 				return out, err
 			}
