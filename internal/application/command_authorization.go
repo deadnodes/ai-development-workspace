@@ -51,14 +51,21 @@ func authorizeCommandExtra(ctx context.Context, st *domain.State, command domain
 }
 
 func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command domain.Command) error {
-	data, _ := command.Data["repository_id"].(string)
-	repository := repositoryByID(st, data)
+	var input struct {
+		RepositoryID string `json:"repository_id"`
+		MergeRequest int    `json:"merge_request"`
+		Commit       string `json:"commit"`
+		Automatic    bool   `json:"automatic"`
+	}
+	if err := decode(command.Data, &input); err != nil {
+		return err
+	}
+	repository := repositoryByID(st, input.RepositoryID)
 	if repository == nil {
 		return nil
 	}
 	registeredID := historyRepositoryID(st, repository.ID)
-	mergeRequest := commandNumber(command.Data["merge_request"])
-	commit, _ := command.Data["commit"].(string)
+	mergeRequest, commit := input.MergeRequest, input.Commit
 	linkProduct := ""
 	for _, manual := range st.HistoryLinks {
 		if manual.RegisteredRepositoryID == registeredID && mergeRequest == manual.MergeRequest && (commit == "" || strings.EqualFold(commit, manual.Commit)) && manual.FeatureID != "" {
@@ -66,7 +73,7 @@ func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command do
 		}
 	}
 	if linkProduct == "" {
-		linker := newHistoryLinker(st, repository.ProductID)
+		linker := newHistoryLinker(st)
 		for i := range st.MergeRequestObservations {
 			row := &st.MergeRequestObservations[i]
 			if row.RegisteredRepositoryID == registeredID && mergeRequest == row.IID {
@@ -77,7 +84,8 @@ func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command do
 			for i := range st.BaseCommits {
 				row := &st.BaseCommits[i]
 				if row.RegisteredRepositoryID == registeredID && strings.EqualFold(commit, row.SHA) {
-					linkProduct = linker.commit(registeredID, row.SHA, row.Message, row.FeatureRefs, nil).ProductID
+					mergeRequest := mergeRequestsByCommit(st)[baseCommitKey(registeredID, row.Branch, row.SHA)]
+					linkProduct = linker.commit(registeredID, row.SHA, row.Message, row.FeatureRefs, mergeRequest).ProductID
 				}
 			}
 		}
@@ -96,18 +104,6 @@ func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command do
 		}
 	}
 	return nil
-}
-
-func commandNumber(value any) int {
-	switch n := value.(type) {
-	case int:
-		return n
-	case int64:
-		return int(n)
-	case float64:
-		return int(n)
-	}
-	return 0
 }
 
 func (s commandAuthorizationStore) Update(ctx context.Context, change func(*domain.State) error) error {

@@ -23,7 +23,7 @@ func featureHistoryForContext(ctx context.Context, st *domain.State, productID, 
 func featureHistory(st *domain.State, productID, featureID string, limit int) domain.FeatureHistory {
 	out := domain.FeatureHistory{MergeRequests: []domain.MergeRequestItem{}, Commits: []domain.CommitItem{}}
 	names := historyRepositoryNames(st, productID)
-	linker := newHistoryLinker(st, productID)
+	linker := newHistoryLinker(st)
 	for i := range st.MergeRequestObservations {
 		r := &st.MergeRequestObservations[i]
 		if r.ProductID != "" || r.IntegrationID != "" {
@@ -34,7 +34,7 @@ func featureHistory(st *domain.State, productID, featureID string, limit int) do
 			out.MergeRequests = append(out.MergeRequests, mergeRequestItem(r, repoID, name, link))
 		}
 	}
-	mergeRequests := mergeRequestsByCommit(st, "")
+	mergeRequests := mergeRequestsByCommit(st)
 	seen := map[string]bool{}
 	for i := range st.BaseCommits {
 		r := &st.BaseCommits[i]

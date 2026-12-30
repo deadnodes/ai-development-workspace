@@ -3,17 +3,18 @@ package domain
 import "time"
 
 type ListMergeRequestsRequest struct {
-	ProductID    string `json:"product_id"`
-	RepositoryID string `json:"repository_id,omitempty"`
-	State        string `json:"state,omitempty"`
-	Author       string `json:"author,omitempty"`
-	UpdatedFrom  string `json:"updated_from,omitempty"`
-	UpdatedTo    string `json:"updated_to,omitempty"`
-	Link         string `json:"link,omitempty"`
-	FeatureID    string `json:"feature_id,omitempty"`
-	Query        string `json:"q,omitempty"`
-	Limit        int    `json:"limit,omitempty"`
-	Cursor       string `json:"cursor,omitempty"`
+	ProductID       string `json:"product_id"`
+	RepositoryID    string `json:"repository_id,omitempty"`
+	State           string `json:"state,omitempty"`
+	Author          string `json:"author,omitempty"`
+	UpdatedFrom     string `json:"updated_from,omitempty"`
+	UpdatedTo       string `json:"updated_to,omitempty"`
+	Link            string `json:"link,omitempty"`
+	FeatureID       string `json:"feature_id,omitempty"`
+	Query           string `json:"q,omitempty"`
+	WithDescription bool   `json:"with_description,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+	Cursor          string `json:"cursor,omitempty"`
 }
 
 type MergeRequestItem struct {
@@ -24,6 +25,7 @@ type MergeRequestItem struct {
 	Number                 int        `json:"number"`
 	URL                    string     `json:"url"`
 	Title                  string     `json:"title"`
+	Description            *string    `json:"description,omitempty"`
 	State                  string     `json:"state"`
 	Draft                  bool       `json:"draft"`
 	Author                 string     `json:"author"`

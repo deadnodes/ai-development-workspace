@@ -108,7 +108,7 @@ func connectionSecretRefreshFailures(st *domain.State, product string, warnings 
 		affected[warning["connection_id"].(string)] = true
 	}
 	repositories := map[string]bool{}
-	for _, binding := range st.RepositoryBindings {
+	for _, binding := range currentRepositoryBindings(st) {
 		if binding.ProductID == product && affected[binding.ConnectionID] {
 			repositories[binding.RepositoryID] = true
 		}

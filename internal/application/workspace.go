@@ -384,7 +384,7 @@ func (s *Service) projectContextFromState(st domain.State, product string) (map[
 		}
 	}
 	for _, v := range st.Repositories {
-		if v.ProductID == product {
+		if v.ProductID == product && repositoryAttached(&st, v.ID) {
 			repos = append(repos, v)
 		}
 	}
@@ -487,8 +487,12 @@ func (s *Service) scanWorkspace(ctx context.Context, product, actor string, atta
 		m := workspaceMeta(product, actor)
 		for _, r := range result.Repositories {
 			var repoID string
+			detachedMatch := false
 			for _, v := range st.Repositories {
-				if v.ProductID == product && workspace.RemoteIdentity(r.RemoteURL) != "" && workspace.RemoteIdentity(v.URL) == workspace.RemoteIdentity(r.RemoteURL) {
+				if v.ProductID == product && v.DetachedAt != nil && workspace.RemoteIdentity(r.RemoteURL) != "" && workspace.RemoteIdentity(v.URL) == workspace.RemoteIdentity(r.RemoteURL) {
+					detachedMatch = true
+				}
+				if v.ProductID == product && repositoryAttached(st, v.ID) && workspace.RemoteIdentity(r.RemoteURL) != "" && workspace.RemoteIdentity(v.URL) == workspace.RemoteIdentity(r.RemoteURL) {
 					if repoID != "" {
 						repoID = "ambiguous"
 						break
@@ -498,6 +502,10 @@ func (s *Service) scanWorkspace(ctx context.Context, product, actor string, atta
 			}
 			if repoID == "ambiguous" {
 				result.Warnings = append(result.Warnings, r.RelativePath+": ambiguous repository identity; not linked")
+				continue
+			}
+			if detachedMatch && repoID == "" {
+				result.Warnings = append(result.Warnings, r.RelativePath+": detached repository was not linked")
 				continue
 			}
 			if repoID == "" && attachedOnly {
@@ -597,7 +605,7 @@ func (s *Service) ExportWorkspace(ctx context.Context, product string) (Workspac
 		}
 	}
 	for _, r := range st.Repositories {
-		if r.ProductID == product {
+		if r.ProductID == product && repositoryAttached(&st, r.ID) {
 			if !portableURL(r.URL) {
 				return out, invalid("repository %s needs a credential-free remote URL before export", r.ID)
 			}

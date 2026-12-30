@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
@@ -29,12 +30,124 @@ func connection(st *domain.State, i string) *domain.GitHubConnection {
 	return nil
 }
 func repositoryBinding(st *domain.State, i string) *domain.RepositoryBinding {
+	if !repositoryAttached(st, i) {
+		return nil
+	}
 	for n := len(st.RepositoryBindings) - 1; n >= 0; n-- {
 		if st.RepositoryBindings[n].RepositoryID == i {
 			return &st.RepositoryBindings[n]
 		}
 	}
 	return nil
+}
+
+func validRepositoryNote(note string) bool {
+	return utf8.ValidString(note) && utf8.RuneCountInString(note) <= 500
+}
+
+func detachRepository(st *domain.State, c domain.Command, at time.Time, repository *domain.Repository) error {
+	if repository.DetachedAt != nil {
+		return nil
+	}
+	components, mappings, integrations, operations, jobs := []string{}, []string{}, []string{}, []string{}, []string{}
+	for _, app := range st.Applications {
+		if app.RepositoryID == repository.ID {
+			components = append(components, app.ID)
+		}
+	}
+	for _, binding := range st.EnvironmentBindings {
+		if binding.RepositoryID == repository.ID {
+			mappings = append(mappings, binding.ID)
+		}
+	}
+	for _, in := range st.Integrations {
+		if in.Status == "released" {
+			continue
+		}
+		if slices.Contains(integrationRepositoryReferences(in), repository.ID) {
+			integrations = append(integrations, in.ID)
+		}
+	}
+	for _, op := range st.Operations {
+		if terminalOperation(op.Status) {
+			continue
+		}
+		if operationUsesRepository(op, repository.ID) {
+			operations = append(operations, op.ID)
+		}
+	}
+	for _, job := range st.WorkerJobs {
+		usesRepository := job.Inputs.RepositoryID == repository.ID
+		if job.Inputs.Registry != nil {
+			usesRepository = usesRepository || job.Inputs.Registry.Scope.RepositoryID == repository.ID
+		}
+		if !terminalWorkerJob(job.Status) && usesRepository {
+			jobs = append(jobs, job.ID)
+		}
+	}
+	for _, ids := range [][]string{components, mappings, integrations, operations, jobs} {
+		slices.Sort(ids)
+	}
+	reasons := []string{}
+	for _, group := range []struct {
+		name string
+		ids  []string
+	}{{"components", components}, {"environment mappings", mappings}, {"unfinished integrations", integrations}, {"unfinished operations", operations}, {"unfinished worker jobs", jobs}} {
+		if len(group.ids) > 0 {
+			reasons = append(reasons, group.name+" ["+strings.Join(group.ids, ", ")+"]")
+		}
+	}
+	if len(reasons) > 0 {
+		return invalid("repository cannot be detached: %s", strings.Join(reasons, "; "))
+	}
+	repository.DetachedAt = &at
+	if registered := registeredRepositoryByID(st, historyRepositoryID(st, repository.ID)); registered != nil && registered.DefaultProductID == c.ProductID {
+		registered.DefaultProductID = ""
+	}
+	return nil
+}
+
+func operationUsesRepository(op domain.ExternalOperation, repositoryID string) bool {
+	if op.RepositoryID == repositoryID {
+		return true
+	}
+	for _, source := range op.Sources {
+		if source.RepositoryID == repositoryID {
+			return true
+		}
+	}
+	if op.MainCandidate != nil {
+		for _, source := range op.MainCandidate.Sources {
+			if source.RepositoryID == repositoryID {
+				return true
+			}
+		}
+	}
+	if op.Snapshot != nil && (op.Snapshot.Source.RepositoryID == repositoryID || op.Snapshot.GitOps.RepositoryID == repositoryID || op.Snapshot.Application.RepositoryID == repositoryID) {
+		return true
+	}
+	for _, deployment := range op.PreparedDeployments {
+		if deployment.Source.RepositoryID == repositoryID || deployment.GitOps.RepositoryID == repositoryID || deployment.Application.RepositoryID == repositoryID {
+			return true
+		}
+	}
+	if op.CompositionSnapshot != nil {
+		for _, app := range op.CompositionSnapshot.ApplicationSnapshots {
+			if app.RepositoryID == repositoryID {
+				return true
+			}
+		}
+		for _, revision := range op.CompositionSnapshot.RevisionSnapshots {
+			if revision.RepositoryID == repositoryID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func terminalWorkerJob(status string) bool {
+	return status == "SUCCEEDED" || status == "FAILED" || status == "CANCELLED" || status == "DEADLINE_EXCEEDED"
 }
 func repositoryByID(st *domain.State, id string) *domain.Repository {
 	for i := range st.Repositories {
@@ -151,6 +264,18 @@ func pendingRefresh(st *domain.State, kind, productID, integrationID, repository
 func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority *workerconfig.Authority) (any, domain.Meta, error) {
 	s := &Service{externalWorkers: authority}
 	switch c.Action {
+	case "detach_repository":
+		if len(c.Data) != 0 {
+			return nil, m, invalid("detach_repository does not accept data")
+		}
+		repository := repositoryByID(st, c.ID)
+		if repository == nil || repository.ProductID != c.ProductID {
+			return nil, m, missing("repository", c.ID)
+		}
+		if err := detachRepository(st, c, m.CreatedAt, repository); err != nil {
+			return nil, m, err
+		}
+		return *repository, m, nil
 	case "refresh_environment_runtime":
 		var input struct {
 			EnvironmentID string `json:"environment_id"`
@@ -215,13 +340,8 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 			return nil, m, invalid("valid Jenkins job_path required")
 		}
 		if input.RepositoryID != "" {
-			found := false
-			for _, r := range st.Repositories {
-				if r.ID == input.RepositoryID && r.ProductID == c.ProductID {
-					found = true
-				}
-			}
-			if !found {
+			r := repositoryByID(st, input.RepositoryID)
+			if r == nil || r.ProductID != c.ProductID || !repositoryAttached(st, r.ID) {
 				return nil, m, invalid("repository must belong to product")
 			}
 		}
@@ -364,12 +484,13 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		return v, m, nil
 	case "import_repository":
 		var input struct {
-			BaseBranch    string `json:"base_branch"`
-			ConnectionID  string `json:"connection_id"`
-			FullName      string `json:"full_name"`
-			Role          string `json:"role"`
-			DefaultBranch string `json:"default_branch"`
-			URL           string `json:"url"`
+			BaseBranch    string  `json:"base_branch"`
+			ConnectionID  string  `json:"connection_id"`
+			FullName      string  `json:"full_name"`
+			Role          string  `json:"role"`
+			DefaultBranch string  `json:"default_branch"`
+			URL           string  `json:"url"`
+			Note          *string `json:"note"`
 		}
 		if e := decode(c.Data, &input); e != nil {
 			return nil, m, e
@@ -394,8 +515,11 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		if !validRepositoryName || conn.Config.ProviderKind != "gitlab" && !strings.EqualFold(strings.Split(input.FullName, "/")[0], conn.Config.Owner) || !slices.Contains(domain.RepositoryRoles(), input.Role) || !safeBranch(input.DefaultBranch) {
 			return nil, m, invalid("repository owner, valid role and default_branch required")
 		}
-		for _, r := range st.RepositoryBindings {
-			if r.ProductID == c.ProductID && strings.EqualFold(r.FullName, input.FullName) {
+		if input.Note != nil && !validRepositoryNote(*input.Note) {
+			return nil, m, invalid("repository note must be valid text up to 500 characters")
+		}
+		for _, binding := range currentRepositoryBindings(st) {
+			if binding.ProductID == c.ProductID && strings.EqualFold(binding.FullName, input.FullName) {
 				return nil, m, invalid("repository already imported")
 			}
 		}
@@ -421,7 +545,29 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		if providerKind == "" {
 			providerKind = "github"
 		}
-		repo := domain.Repository{Role: input.Role, RegisteredRepositoryID: registered.ID, Meta: m, Name: input.FullName, URL: input.URL, Provider: providerKind}
+		var repo *domain.Repository
+		for i := range st.Repositories {
+			candidate := &st.Repositories[i]
+			if candidate.ProductID == c.ProductID && candidate.RegisteredRepositoryID == registered.ID {
+				if candidate.DetachedAt == nil {
+					return nil, m, invalid("repository already imported")
+				}
+				repo = candidate
+				break
+			}
+		}
+		if repo == nil {
+			v := domain.Repository{RegisteredRepositoryID: registered.ID, Meta: m}
+			st.Repositories = append(st.Repositories, v)
+			repo = &st.Repositories[len(st.Repositories)-1]
+		}
+		repo.Role, repo.Name, repo.URL, repo.Provider = input.Role, input.FullName, input.URL, providerKind
+		repo.RegisteredRepositoryID = registered.ID
+		repo.DetachedAt = nil
+		repo.Actor, repo.UpdatedAt = c.Actor, m.UpdatedAt
+		if input.Note != nil {
+			repo.Note = *input.Note
+		}
 		if repo.URL == "" {
 			if providerKind == "gitlab" && registered.URL != "" {
 				repo.URL = registered.URL
@@ -434,9 +580,8 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		bindingMeta := m
 		bindingMeta.ID = id()
 		binding := domain.RepositoryBinding{BaseBranch: input.BaseBranch, Meta: bindingMeta, RepositoryID: repo.ID, ConnectionID: input.ConnectionID, FullName: input.FullName, Role: input.Role, DefaultBranch: input.DefaultBranch}
-		st.Repositories = append(st.Repositories, repo)
 		st.RepositoryBindings = append(st.RepositoryBindings, binding)
-		return repo, m, nil
+		return *repo, m, nil
 	case "set_repository_default_product":
 		var repository *domain.Repository
 		for i := range st.Repositories {
@@ -445,7 +590,7 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 				break
 			}
 		}
-		if repository == nil || repository.ProductID != c.ProductID {
+		if repository == nil || repository.ProductID != c.ProductID || !repositoryAttached(st, repository.ID) {
 			return nil, m, missing("repository", c.ID)
 		}
 		registeredID := historyRepositoryID(st, repository.ID)
@@ -454,7 +599,9 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 			return nil, m, missing("repository", c.ID)
 		}
 		registered.DefaultProductID = c.ProductID
-		return registered, m, nil
+		result := *repository
+		result.Usual = true
+		return result, m, nil
 	case "configure_component":
 		var input struct {
 			Native          *domain.NativeBinding `json:"native"`

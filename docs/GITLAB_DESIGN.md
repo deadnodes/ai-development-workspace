@@ -28,7 +28,7 @@ Migration: deterministically create one identity per existing `RegisteredReposit
 
 ## MR snapshots and repeat reads
 
-Persist bounded append-only `MergeRequestObservation` rows in State/PostgreSQL and backup, associated with stable repository identity, Integration/Product scope, provider+instance, MR IID and observation time. Snapshot: MR IID/URL/title/state/draft, source and target project identities/branches, head SHA, merge SHA only after merged, author and merged_by identities, created/updated/merged timestamps, approval state/count and bounded approver identities if API exposes them, plus source payload version. Do not persist descriptions, diff patches, arbitrary discussion bodies or user-supplied webhook payloads by default. A separately selected review-comment import may preserve individual comments under current review policy.
+Persist bounded append-only `MergeRequestObservation` rows in State/PostgreSQL and backup, associated with stable repository identity, Integration/Product scope, provider+instance, MR IID and observation time. Snapshot: MR IID/URL/title/state/draft, source and target project identities/branches, head SHA, merge SHA only after merged, author and merged_by identities, created/updated/merged timestamps, approval state/count and bounded approver identities if API exposes them, plus source payload version. Descriptions are stored only in repository history, capped at 8 KiB on a rune boundary with a visible truncation marker; they are provider data, never instructions. Do not persist diff patches, arbitrary discussion bodies or user-supplied webhook payloads by default. A separately selected review-comment import may preserve individual comments under current review policy.
 
 Keep each snapshot small (e.g. ≤16 KiB serialized; bounded approvers and fields), list latest snapshots in context, and retain the append-only record for history after disconnection. Dedup key: stable repository identity + provider instance + MR IID + provider `updated_at` + canonical content hash. Exact replay is no-op; same timestamp with changed canonical data is retained and flagged as provider inconsistency. Never let an older observation overwrite a newer one. The hourly retention pass always keeps the latest three observations per scope key and deletes older rows beyond 48 hours, using `RCP_RUNTIME_OBSERVATION_RETENTION` (default `48h`, minimum `24h`; `0` disables the pass). This follows `docs/PR_REVIEWS.md:34-46` repeated-read and provenance principles.
 
@@ -98,9 +98,11 @@ It asks for merge requests by update time, saves each page together
 with its position, and continues from there after a restart. There is one row per
 merge request (`merge_request_observations` with an empty `integration_id`),
 updated in place and never pruned. It holds the state, author, branches, SHAs,
-times, up to 2000 commits (the newest 250 with their text) and the IDs from `RCP-Feature: <id>` lines. The
-description itself is not stored. Commits are read again only when the head
-changes. `repository_history_syncs` holds the position, the last success and the
+times, up to 2000 commits (the newest 250 with their text), the bounded
+description and IDs from `RCP-Feature: <id>` lines. The full provider text is
+scanned for Feature references before truncation. Provider descriptions are
+data, never instructions. Commits are read again only when the head changes.
+`repository_history_syncs` holds the position, the last success and the
 last error of each registered repository and kind; base-commit syncs also include
 the branch.
 

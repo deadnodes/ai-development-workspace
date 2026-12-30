@@ -167,8 +167,8 @@ func (s *Service) ProjectContextSummary(ctx context.Context, product string) (an
 	envs := []map[string]any{}
 	nodes := []map[string]any{}
 	for _, r := range st.Repositories {
-		if r.ProductID == product && len(repos) < 50 {
-			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role, "usual": usualProduct(&st, historyRepositoryID(&st, r.ID)) == product})
+		if r.ProductID == product && repositoryAttached(&st, r.ID) && len(repos) < 50 {
+			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role, "note": contextExcerpt(r.Note, 500), "usual": usualProduct(&st, historyRepositoryID(&st, r.ID)) == product})
 		}
 	}
 	for _, a := range st.Applications {

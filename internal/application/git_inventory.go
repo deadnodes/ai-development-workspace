@@ -77,18 +77,14 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 			mark(mr.RegisteredRepositoryID, commit.SHA)
 		}
 	}
-	linker := newHistoryLinker(&st, productID)
+	linker := newHistoryLinker(&st)
 
 	items := map[string]map[string]any{}
 	// Walk the full observation history. Compare results normally contain all
 	// commits between base and branch head, but retaining older observations
 	// also keeps commits visible after a branch is force-updated or deleted.
 	for _, observation := range st.GitObservations {
-		if observation.ProductID != productID || observation.IntegrationID != "" {
-			continue
-		}
-		registeredID := historyRepositoryID(&st, observation.RepositoryID)
-		if usual := usualProduct(&st, registeredID); usual != "" && usual != productID {
+		if observation.ProductID != productID || observation.IntegrationID != "" || !repositoryAttached(&st, observation.RepositoryID) {
 			continue
 		}
 		for _, commit := range observation.Commits {

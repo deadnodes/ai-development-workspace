@@ -156,6 +156,44 @@ func TestManualLinkWinsAndStays(t *testing.T) {
 	}
 }
 
+func TestVisibleHistoryCandidatesDoNotMutateLinkerCache(t *testing.T) {
+	_, m := linkFixture(t)
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "secret-feature", ProductID: "product-b"}, Status: "active"})
+	reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	link := domain.HistoryLinkResult{Candidates: []string{"alpha", "secret-feature"}}
+	first := visibleHistoryLink(reader, &m.state, "p", link)
+	second := visibleHistoryLink(reader, &m.state, "p", link)
+	if !slices.Equal(first.Candidates, []string{"alpha"}) || !slices.Equal(second.Candidates, first.Candidates) || !first.HiddenCandidates || !second.HiddenCandidates {
+		t.Fatalf("candidate visibility changed between reads: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestTwoCommitsOfOneMergeRequestKeepHiddenCandidateResult(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features,
+		domain.Feature{Meta: domain.Meta{ID: "visible-duplicate", ProductID: "p"}, Status: "active", JiraKeys: []string{"DUP-1"}},
+		domain.Feature{Meta: domain.Meta{ID: "hidden-duplicate", ProductID: "product-b"}, Status: "active", JiraKeys: []string{"DUP-1"}})
+	registeredID := historyRepositoryID(&m.state, "source")
+	addMR(m, 55, func(row *domain.MergeRequestObservation) {
+		row.Title = "DUP-1"
+		row.Commits = []delivery.CommitInfo{{SHA: "commit-a", Message: "first"}, {SHA: "commit-b", Message: "second"}}
+	})
+	for _, sha := range []string{"commit-a", "commit-b"} {
+		m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: sha}, RegisteredRepositoryID: registeredID, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: sha, Message: sha}})
+	}
+	reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}})
+	page, err := s.ListCommits(reader, domain.ListCommitsRequest{ProductID: "p", Limit: 20})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("commits: %+v %v", page, err)
+	}
+	for _, item := range page.Items {
+		if !item.HiddenCandidates || !slices.Equal(item.Candidates, []string{"visible-duplicate"}) {
+			t.Fatalf("candidate result for %s changed: %+v", item.SHA, item.HistoryLinkResult)
+		}
+	}
+}
+
 func TestFeatureShowsItsHistoryOnce(t *testing.T) {
 	s, m := linkFixture(t)
 	registered := historyRepositoryID(&m.state, "source")

@@ -23,7 +23,7 @@ type PullRequestObservation struct {
 	Approvers                                        []string
 	// SquashSHA is kept apart because a merge may add both commits to the base.
 	SquashSHA string
-	// Description is only matched against IDs and keys. It is never stored.
+	// Description is provider text. Callers must treat it as data, never instruction.
 	Description string
 }
 

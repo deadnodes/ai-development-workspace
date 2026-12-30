@@ -347,7 +347,7 @@ func repositoryRole(st *domain.State, repoID string) string {
 		return binding.Role
 	}
 	for _, r := range st.Repositories {
-		if r.ID == repoID {
+		if r.ID == repoID && r.DetachedAt == nil {
 			return r.Role
 		}
 	}

@@ -91,6 +91,7 @@ type MergeRequestObservation struct {
 	IID                    int       `json:"iid"`
 	URL                    string    `json:"url"`
 	Title                  string    `json:"title"`
+	Description            string    `json:"description,omitempty"`
 	State                  string    `json:"state"`
 	Draft                  bool      `json:"draft"`
 	SourceBranch           string    `json:"source_branch"`

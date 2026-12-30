@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,10 @@ func TestSharedRepositoryHistoryIsReadOnceAndUsesUsualProduct(t *testing.T) {
 		t.Fatalf("Product A could read commits with another Product's repository ID: %v", err)
 	}
 
-	exec(t, s, domain.Command{Action: "set_repository_default_product", ProductID: "product-b", ID: "repo-b"})
+	result, err := s.Execute(context.Background(), domain.Command{Action: "set_repository_default_product", Actor: "agent/test", ProductID: "product-b", ID: "repo-b"})
+	if err != nil || !result.(domain.Repository).Usual {
+		t.Fatalf("default action did not return the Product repository as usual: %+v %v", result, err)
+	}
 	pageA, _ = s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", Limit: 20})
 	pageB, _ = s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "product-b", Limit: 20})
 	if len(pageA.Items) != 0 || len(pageB.Items) != 1 {
@@ -120,7 +124,7 @@ func TestSharedRepositoryReadsDistinctBaseBranches(t *testing.T) {
 	attachSharedRepository(t, s, "product-b", "repo-b", "trunk")
 	provider.push(3, historyNow.Add(-time.Hour))
 	syncHistory(t, s, historyNow)
-	if len(provider.observedBranches) != 2 || provider.observedBranches[0] != "main" || provider.observedBranches[1] != "trunk" {
+	if len(provider.observedBranches) != 2 || provider.observedBranches[0] != "trunk" || provider.observedBranches[1] != "main" {
 		t.Fatalf("branches read: %v", provider.observedBranches)
 	}
 	branches := map[string]int{}
@@ -134,9 +138,42 @@ func TestSharedRepositoryReadsDistinctBaseBranches(t *testing.T) {
 	if err != nil || len(page.Items) != 3 {
 		t.Fatalf("main branch list: %d %v", len(page.Items), err)
 	}
-	page, err = s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "product-b", Limit: 20})
+	page, err = s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "product-b", RepositoryID: "repo-b", Limit: 20})
 	if err != nil || len(page.Items) != 3 {
-		t.Fatalf("trunk branch list: %d %v", len(page.Items), err)
+		t.Fatalf("repository-specific trunk branch list: %d %v", len(page.Items), err)
+	}
+	page, err = s.ListCommits(context.Background(), domain.ListCommitsRequest{ProductID: "product-b", Limit: 20})
+	if err != nil || len(page.Items) != 0 {
+		t.Fatalf("unlinked commits leaked outside the usual Product: %d %v", len(page.Items), err)
+	}
+}
+
+func TestCurrentRepositoryBindingWinsHistoryBranchAndConnection(t *testing.T) {
+	s, m, _, _, _ := historyFixture(t)
+	registeredID := historyRepositoryID(&m.state, "source")
+	old := *repositoryBinding(&m.state, "source")
+	old.ID, old.ConnectionID, old.BaseBranch = "old-binding", "old-connection", "legacy"
+	m.state.RepositoryBindings = append(m.state.RepositoryBindings, old)
+	current := old
+	current.ID, current.ConnectionID, current.BaseBranch, current.FullName = "current-binding", "conn", "main", "group/current"
+	m.state.RepositoryBindings = append(m.state.RepositoryBindings, current)
+	addMR(m, 88, func(*domain.MergeRequestObservation) {})
+
+	bindings := currentRepositoryBindings(&m.state)
+	if len(bindings) != 2 || !slices.ContainsFunc(bindings, func(binding domain.RepositoryBinding) bool { return binding.ID == "current-binding" }) {
+		t.Fatalf("current bindings: %+v", bindings)
+	}
+	page, err := s.ListMergeRequests(context.Background(), domain.ListMergeRequestsRequest{ProductID: "p", Limit: 20})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Repository != "group/current" {
+		t.Fatalf("history name did not use current full name: %+v %v", page.Items, err)
+	}
+	legacy, provider, err := s.historyTarget(context.Background(), registeredID, "legacy", baseCommitHistory)
+	if err != nil || provider != nil || legacy.binding.ID != "" {
+		t.Fatalf("old base branch remained active: target=%+v provider=%v err=%v", legacy, provider, err)
+	}
+	target, provider, err := s.historyTarget(context.Background(), registeredID, "main", baseCommitHistory)
+	if err != nil || provider == nil || target.binding.ID != "current-binding" || target.conn.ID != "conn" {
+		t.Fatalf("current branch/connection not selected: target=%+v provider=%v err=%v", target, provider, err)
 	}
 }
 
@@ -296,6 +333,28 @@ func TestCrossProductLinkVisibilityAndRulePrecedence(t *testing.T) {
 	for _, item := range page.Items {
 		if item.Number == 33 && (item.FeatureID != "" || item.LinkRule != "jira_key" || strings.Join(item.Candidates, ",") != "title-a,title-b") {
 			t.Fatalf("commit messages were not evaluated as one Jira place: %+v", item.HistoryLinkResult)
+		}
+	}
+}
+
+func TestHistoryLinkAuthorizationFollowsCommitMergeRequestAndDecodesJSONNumber(t *testing.T) {
+	s, m := linkFixture(t)
+	attachSharedRepository(t, s, "product-b", "repo-b", "main")
+	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "feature-b", ProductID: "product-b"}, Status: "active"})
+	registeredID := historyRepositoryID(&m.state, "source")
+	addMR(m, 42, func(row *domain.MergeRequestObservation) {
+		row.FeatureRefs = []string{"feature-b"}
+		row.Commits = []delivery.CommitInfo{{SHA: "commit-42", Message: "change"}}
+	})
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: "base-42"}, RegisteredRepositoryID: registeredID, Branch: "main", CommitInfo: delivery.CommitInfo{SHA: "commit-42", Message: "change"}})
+	caller := auth.WithPrincipal(context.Background(), auth.Principal{ID: "writer", Kind: "human", Products: []string{"p"}, Permissions: []string{"read", "write"}})
+	for _, data := range []map[string]any{
+		{"repository_id": "source", "merge_request": json.Number("42")},
+		{"repository_id": "source", "commit": "commit-42"},
+	} {
+		_, err := s.Execute(caller, domain.Command{Action: "link_repository_history", ProductID: "p", FeatureID: "alpha", Data: data})
+		if err == nil || !strings.Contains(err.Error(), "history record is linked in another Product") {
+			t.Fatalf("cross-Product merge request link was not protected: %v", err)
 		}
 	}
 }

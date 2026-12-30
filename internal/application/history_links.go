@@ -13,7 +13,7 @@ import (
 // historyLinker decides which Feature a merge request or commit belongs to. The
 // decision is made when it is read, so it follows later changes of Jira keys and
 // Integrations by itself; only manual links are stored. Provider text is matched
-// against IDs and keys of this Product and never interpreted.
+// against known Feature IDs and issue keys and is never interpreted.
 type historyLinker struct {
 	features     map[string]bool
 	products     map[string]string
@@ -33,7 +33,7 @@ func commitTarget(repositoryID, sha string) string {
 }
 func branchTarget(repositoryID, branch string) string { return repositoryID + "\x00/" + branch }
 
-func newHistoryLinker(st *domain.State, _ string) *historyLinker {
+func newHistoryLinker(st *domain.State) *historyLinker {
 	l := &historyLinker{features: map[string]bool{}, products: map[string]string{}, repoIDs: map[string]string{}, repoProducts: map[string]map[string]bool{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
 	add := func(index map[string]map[string]string, key, featureID, integrationID string) {
 		if index[key] == nil {
@@ -56,7 +56,7 @@ func newHistoryLinker(st *domain.State, _ string) *historyLinker {
 	}
 	base := map[string]string{}
 	registered := map[string]string{}
-	for _, b := range st.RepositoryBindings {
+	for _, b := range currentRepositoryBindings(st) {
 		base[b.RepositoryID] = configuredBase(b)
 		registered[b.RepositoryID] = historyRepositoryID(st, b.RepositoryID)
 		l.repoIDs[b.RepositoryID] = registered[b.RepositoryID]

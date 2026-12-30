@@ -124,6 +124,7 @@ func CommandSchema() map[string]any {
 		data[key] = map[string]any{"type": "integer", "minimum": 0, "maximum": domain.MaxExecutionIdleSeconds}
 	}
 	data["format"] = map[string]any{"type": "string", "enum": domain.PublicationFormats()}
+	data["note"] = map[string]any{"type": "string", "maxLength": 500}
 	props["data"] = map[string]any{"type": "object", "properties": data, "additionalProperties": false}
 	actions := []struct{ names, refs, required string }{
 		{"queue_intelligence_task", "product_id", "task_kind request_key"},
@@ -175,6 +176,7 @@ func CommandSchema() map[string]any {
 		{"link_repository_history", "feature_id", "repository_id"},
 		{"unlink_repository_history", "product_id", "repository_id"},
 		{"import_repository", "product_id", "connection_id full_name role default_branch"},
+		{"detach_repository", "product_id id", ""},
 		{"classify_repository", "id", "role"},
 		{"set_repository_default_product", "product_id id", ""},
 		{"configure_publication", "product_id", "application_id format registry_url package_name"},
@@ -249,6 +251,10 @@ func CommandSchema() map[string]any {
 					}
 				}
 				dataRule["properties"] = map[string]any{"status": map[string]any{"type": "string", "enum": statuses}}
+			case "classify_repository":
+				dataRule["properties"] = map[string]any{"role": enum(domain.RepositoryRoles()...), "note": map[string]any{"type": "string", "maxLength": 500}}
+			case "import_repository", "create_repository":
+				dataRule["properties"] = map[string]any{"note": map[string]any{"type": "string", "maxLength": 500}}
 			default:
 				dataRule["properties"] = map[string]any{"status": false, "assignee": false}
 			}
