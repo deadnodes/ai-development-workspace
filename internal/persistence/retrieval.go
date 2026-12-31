@@ -3,16 +3,23 @@ package persistence
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/searchwords"
 )
 
-const retrievalGuidance = "Search cards only; recorded status is not acceptance evidence. Use graph_neighbors for typed links and get_context_excerpt with this product_id and source ID for bounded text. FTS covers the first32768 text characters; exact substring fallback searches all authored text. Audit, provider payloads and credentials are not indexed."
+const retrievalGuidance = "Search cards only; recorded status is not acceptance evidence. Read decisions first when the question is why. Use graph_neighbors for typed links and get_context_excerpt with this product_id and source ID for bounded text. FTS covers the first32768 text characters; exact substring fallback searches all authored text. Audit, provider payloads and credentials are not indexed."
 const retrievalColumns = `id,kind,product_id,feature_id,left(title,128),left(recorded_status,64),char_length(body),(char_length(title)>128)`
+const postgresPhraseBranch = `SELECT id FROM retrieval_documents WHERE product_id=$1 AND search_vector @@ phraseto_tsquery('simple',$3)`
+
+func postgresWordBranch(i int, param string) string {
+	return fmt.Sprintf(`SELECT id,%d n FROM retrieval_documents WHERE product_id=$1 AND search_vector @@ to_tsquery('simple',%s)`, i, param)
+}
 
 func scanRetrievalCard(row interface{ Scan(...any) error }) (domain.ContextCard, error) {
 	var c domain.ContextCard
@@ -46,11 +53,52 @@ func (s *Store) SearchContext(ctx context.Context, q domain.ContextSearchRequest
 	if !visible {
 		return out, domain.ErrReadScopeNotFound
 	}
-	rows, err := tx.Query(ctx, `SELECT `+retrievalColumns+`,substring(body from greatest(1,strpos(lower(body),lower($3))-96) for 384),
- ts_rank_cd(search_vector,plainto_tsquery('simple',$3))::float8 + CASE WHEN strpos(lower(title),lower($3))>0 THEN 2 ELSE 0 END
- FROM retrieval_documents WHERE product_id=$1 AND ($2='' OR feature_id=$2 OR id=$2)
- AND (search_vector @@ plainto_tsquery('simple',$3) OR strpos(lower(body),lower($3))>0)
- ORDER BY 10 DESC,id COLLATE "C" LIMIT $4`, q.ProductID, q.FeatureID, q.Query, q.Limit+1)
+	words := searchwords.Parse(q.Query)
+	args := []any{q.ProductID, q.FeatureID, q.Query, q.Limit + 1}
+	branches := make([]string, 0, len(words))
+	ranks := make([]string, 0, len(words))
+	for i, word := range words {
+		args = append(args, searchwords.PostgreSQL(word))
+		p := fmt.Sprintf("$%d", len(args))
+		ranks = append(ranks, p)
+		branch := postgresWordBranch(i, p)
+		if word.Digit {
+			args = append(args, word.Text)
+			v := fmt.Sprintf("$%d", len(args))
+			branch = `SELECT h.id,h.n FROM (` + branch + `) h JOIN retrieval_documents d ON d.id=h.id WHERE strpos(lower(d.title),lower(` + v + `))>0 OR strpos(lower(d.body),lower(` + v + `))>0`
+		}
+		branches = append(branches, branch)
+	}
+	if len(branches) == 0 {
+		branches = []string{`SELECT NULL::text id,0 n WHERE false`}
+	}
+	wordHits := `SELECT id,count(*) words FROM (` + strings.Join(branches, " UNION ALL ") + `) hits GROUP BY id`
+	rank := "0::float8"
+	if len(ranks) > 0 {
+		rank = `ts_rank_cd(d.search_vector,to_tsquery('simple',` + strings.Join(ranks, ` || ' | ' || `) + `))::float8`
+	}
+	query := `WITH word_hits AS MATERIALIZED (
+ ` + wordHits + `
+), phrase_hits AS MATERIALIZED (
+ ` + postgresPhraseBranch + `
+), base AS MATERIALIZED (
+ SELECT d.id,coalesce(w.words,0) words,
+ (strpos(lower(d.title),lower($3))>0) in_title,(p.id IS NOT NULL) phrase
+ FROM retrieval_documents d LEFT JOIN word_hits w ON w.id=d.id
+ LEFT JOIN phrase_hits p ON p.id=d.id
+ WHERE d.product_id=$1 AND ($2='' OR d.feature_id=$2 OR d.id=$2)
+), scored AS MATERIALIZED (
+ SELECT b.*,` + rank + ` rank FROM base b JOIN retrieval_documents d ON d.id=b.id
+ WHERE b.words>0 OR b.phrase OR b.in_title OR strpos(lower(d.body),lower($3))>0
+), limited AS MATERIALIZED (
+ SELECT * FROM scored ORDER BY words DESC,in_title DESC,phrase DESC,rank DESC,id COLLATE "C" LIMIT $4
+)
+ SELECT d.id,d.kind,d.product_id,d.feature_id,left(d.title,128),left(d.recorded_status,64),char_length(d.body),(char_length(d.title)>128),
+ substring(d.body from greatest(1,strpos(lower(d.body),lower($3))-96) for 384),
+ (l.words+2*l.in_title::int+2*l.phrase::int+l.rank)::float8
+ FROM limited l JOIN retrieval_documents d ON d.id=l.id
+ ORDER BY l.words DESC,l.in_title DESC,l.phrase DESC,l.rank DESC,d.id COLLATE "C"`
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return out, err
 	}
