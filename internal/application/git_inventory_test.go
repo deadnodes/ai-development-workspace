@@ -16,12 +16,12 @@ func TestUnlinkedGitCommitsRemainAttentionUntilLinked(t *testing.T) {
 	state.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}
 	state.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "repo", ProductID: "p"}, Name: "service"}}
 	state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "obs", ProductID: "p"}, RepositoryID: "repo", Branch: "codex/work", HeadCommit: "head", MainCommit: "base", ObservedAt: now, Commits: []delivery.CommitInfo{{SHA: "head", Message: "Unlinked work", URL: "https://example.test/commit/head"}}}}
-	items := unlinkedGitCommits(state, "p")
+	items := unlinkedGitCommits(state, "p", usualProducts(&state))
 	if len(items) != 1 || items[0]["reason"] != "UNLINKED_GIT_COMMIT" {
 		t.Fatalf("items=%v", items)
 	}
 	state.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p"}, Commits: []domain.Commit{{RepositoryID: "repo", SHA: "head"}}}}
-	if got := unlinkedGitCommits(state, "p"); len(got) != 0 {
+	if got := unlinkedGitCommits(state, "p", usualProducts(&state)); len(got) != 0 {
 		t.Fatalf("linked commit still requires attention: %v", got)
 	}
 }
@@ -34,7 +34,7 @@ func TestAttentionSummarizesUnlinkedCommitsPerRepository(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		state.GitObservations = append(state.GitObservations, domain.GitObservation{Meta: domain.Meta{ID: fmt.Sprintf("obs-%d", i), ProductID: "p"}, RepositoryID: "repo", Branch: fmt.Sprintf("topic-%d", i), ObservedAt: now, Commits: []delivery.CommitInfo{{SHA: fmt.Sprintf("sha-%d", i), Message: "unlinked", AuthoredAt: now.Add(time.Duration(i) * time.Minute)}}})
 	}
-	items := unlinkedGitCommitAttention(unlinkedGitCommits(state, "p"))
+	items := unlinkedGitCommitAttention(unlinkedGitCommits(state, "p", usualProducts(&state)))
 	if len(items) != 1 || items[0]["reason"] != "UNLINKED_GIT_COMMITS" || items[0]["count"] != 8 || len(items[0]["examples"].([]map[string]any)) != 5 || items[0]["suggested_action"] != "Call get_unlinked_git_commits for the full list." {
 		t.Fatalf("repository attention=%v", items)
 	}
@@ -81,7 +81,7 @@ func BenchmarkUnlinkedGitCommitsRepeatedObservations(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		unlinkedGitCommits(state, "p")
+		unlinkedGitCommits(state, "p", usualProducts(&state))
 	}
 }
 
@@ -94,7 +94,7 @@ func TestUnlinkedGitCommitsSkipRepositoryWithAnotherUsualProduct(t *testing.T) {
 		{Meta: domain.Meta{ID: "repo-q", ProductID: "q"}, RegisteredRepositoryID: "rr", Name: "group/app"},
 	}
 	state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "obs", ProductID: "p"}, RepositoryID: "repo-p", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "stray", Message: "Unlinked"}}}}
-	if got := unlinkedGitCommits(state, "p"); len(got) != 0 {
+	if got := unlinkedGitCommits(state, "p", usualProducts(&state)); len(got) != 0 {
 		t.Fatalf("foreign usual Product repository remained in the unlinked queue: %v", got)
 	}
 }
@@ -105,7 +105,7 @@ func TestUnlinkedGitCommitsSkipDetachedRepository(t *testing.T) {
 	state.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}}}
 	state.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "repo", ProductID: "p"}, DetachedAt: &detachedAt}}
 	state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "obs", ProductID: "p"}, RepositoryID: "repo", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "stray", Message: "Unlinked"}}}}
-	if got := unlinkedGitCommits(state, "p"); len(got) != 0 {
+	if got := unlinkedGitCommits(state, "p", usualProducts(&state)); len(got) != 0 {
 		t.Fatalf("detached repository remained in the unlinked queue: %v", got)
 	}
 }

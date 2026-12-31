@@ -21,6 +21,102 @@ func attachSharedRepository(t *testing.T, s *Service, productID, repositoryID, b
 	exec(t, s, domain.Command{Action: "import_repository", ID: repositoryID, ProductID: productID, Data: map[string]any{"connection_id": "conn", "full_name": "owner/source", "role": "APPLICATION", "default_branch": "main", "base_branch": base}})
 }
 
+func TestUsualProductInScopedGitReads(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		service := New(store)
+		reader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "reader", Kind: "human", Role: "member", Products: []string{"p", "q"}, Permissions: []string{"read"}})
+		if err := store.Update(context.Background(), func(st *domain.State) error {
+			st.Products = append(st.Products,
+				domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product P", Visibility: "shared"},
+				domain.Product{Meta: domain.Meta{ID: "q"}, Name: "Product Q", Visibility: "shared"},
+			)
+			st.Features = append(st.Features,
+				domain.Feature{Meta: domain.Meta{ID: "fp", ProductID: "p"}, Title: "Feature P", Status: "active"},
+				domain.Feature{Meta: domain.Meta{ID: "fq", ProductID: "q"}, Title: "Feature Q", Status: "active"},
+			)
+			st.RegisteredRepositories = append(st.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: "registered"}, DefaultProductID: "p"})
+			for _, product := range []string{"p", "q"} {
+				st.Repositories = append(st.Repositories, domain.Repository{Meta: domain.Meta{ID: "repo-" + product, ProductID: product}, RegisteredRepositoryID: "registered", Name: "source", Role: "APPLICATION"})
+				st.GitObservations = append(st.GitObservations, domain.GitObservation{Meta: domain.Meta{ID: "observation-" + product, ProductID: product}, RepositoryID: "repo-" + product, Branch: "work", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: "commit-" + product, Message: "unlinked change"}}})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, product := range []string{"p", "q"} {
+			items, err := service.Query(reader, "get_unlinked_git_commits", product)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if product == "q" {
+				want = 0
+			}
+			if len(items.([]map[string]any)) != want {
+				t.Fatalf("%s unlinked commits = %#v", product, items)
+			}
+			attention, err := service.Query(reader, "list_attention", product)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(unlinkedAttentionOnly(attention)); got != want {
+				t.Fatalf("%s attention unlinked count = %d, want %d", product, got, want)
+			}
+			featureID := "f" + product
+			resume, err := service.Resume(reader, featureID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resumeMap := resume.(map[string]any)
+			if got := len(resumeMap["unlinked_git_commits"].([]map[string]any)); got != want {
+				t.Fatalf("%s resume unlinked count = %d, want %d", product, got, want)
+			}
+			project, err := service.ProjectContextSummary(reader, product)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repositories := project.(map[string]any)["repositories"].([]map[string]any)
+			if len(repositories) != 1 || repositories[0]["usual"] != (product == "p") {
+				t.Fatalf("%s repository usual flag = %#v", product, repositories)
+			}
+		}
+		privateReader := auth.WithPrincipal(context.Background(), auth.Principal{ID: "private-reader", Kind: "human", Role: "member", Products: []string{"q"}, Permissions: []string{"read"}})
+		items, err := service.Query(privateReader, "get_unlinked_git_commits", "q")
+		if err != nil || len(items.([]map[string]any)) != 0 {
+			t.Fatalf("reader without usual Product access received commits: %#v %v", items, err)
+		}
+		attention, err := service.Query(privateReader, "list_attention", "q")
+		if err != nil || len(unlinkedAttentionOnly(attention)) != 0 {
+			t.Fatalf("attention leaked commits from hidden usual Product: %#v %v", attention, err)
+		}
+		resume, err := service.Resume(privateReader, "fq")
+		if err != nil || len(resume.(map[string]any)["unlinked_git_commits"].([]map[string]any)) != 0 {
+			t.Fatalf("resume leaked commits from hidden usual Product: %#v %v", resume, err)
+		}
+		project, err := service.ProjectContextSummary(privateReader, "q")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range []any{items, attention, resume, project} {
+			encoded, _ := json.Marshal(answer)
+			if strings.Contains(string(encoded), "Product P") {
+				t.Fatalf("hidden usual Product was named: %s", encoded)
+			}
+		}
+	})
+}
+
+func unlinkedAttentionOnly(value any) []map[string]any {
+	rows, _ := value.([]map[string]any)
+	out := []map[string]any{}
+	for _, row := range rows {
+		if row["reason"] == "UNLINKED_GIT_COMMITS" {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 func TestListHistoryRejectsDetachedRepository(t *testing.T) {
 	s, m, _, _, _ := historyFixture(t)
 	addMR(m, 12, func(*domain.MergeRequestObservation) {})

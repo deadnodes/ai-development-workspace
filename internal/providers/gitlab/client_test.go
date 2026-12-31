@@ -281,8 +281,8 @@ func TestAuthenticatedCompareCountsMoreThan100Commits(t *testing.T) {
 	}
 }
 
-func TestCompareCountsBackwardRangeAcrossPages(t *testing.T) {
-	const behind = 150
+func TestCompareTruncatesBackwardRangeAfterFirstPage(t *testing.T) {
+	const behind = 5955
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	rows := make([]string, behind)
 	for i := range rows {
@@ -301,16 +301,36 @@ func TestCompareCountsBackwardRangeAcrossPages(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		start := (atoiPage(r.URL.Query().Get("page")) - 1) * 100
-		end := min(start+100, behind)
-		fmt.Fprintf(w, `[%s]`, strings.Join(rows[start:end], ","))
+		if r.URL.Query().Get("page") != "1" {
+			t.Errorf("unexpected backward page %q", r.URL.Query().Get("page"))
+		}
+		end := min(100, behind)
+		fmt.Fprintf(w, `[%s]`, strings.Join(rows[:end], ","))
 	})
 	result, err := p.Compare(context.Background(), c, "group/project", base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Ahead != 1 || result.Behind != behind || len(result.Commits) != 1 || calls[base+".."+head] != 1 || calls[head+".."+base] != 2 {
+	if result.Ahead != 1 || result.Behind != 100 || !result.BehindTruncated || result.Status != "diverged" || len(result.Commits) != 1 || calls[base+".."+head] != 1 || calls[head+".."+base] != 1 {
 		t.Fatalf("comparison=%+v calls=%v", result, calls)
+	}
+}
+
+func TestCompareBackwardRangeUnderPageIsExact(t *testing.T) {
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	calls := 0
+	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ref_name") == base+".."+head {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		calls++
+		rows := strings.TrimSuffix(strings.Repeat(`{"id":"behind","message":"change"},`, 99), ",")
+		fmt.Fprintf(w, `[%s]`, rows)
+	})
+	result, err := p.Compare(context.Background(), c, "group/project", base, head)
+	if err != nil || result.Behind != 99 || result.BehindTruncated || result.Status != "behind" || calls != 1 {
+		t.Fatalf("comparison=%+v calls=%d err=%v", result, calls, err)
 	}
 }
 

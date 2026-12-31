@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"releasecontrol/internal/agentguide"
 	"releasecontrol/internal/application"
@@ -288,7 +290,76 @@ func configureMCP(mux routeRegistrar, service Service, options Options, instruct
 	registerWorkspaceTools(server, service)
 	registerLocalGitTools(server, service)
 	registerAgentGuideTools(server, service, instructions)
+	server.AddReceivingMiddleware(executeValidationMiddleware)
 	return server
+}
+
+func executeValidationMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, request)
+		if method != "tools/call" || err != nil {
+			return result, err
+		}
+		call, ok := request.(*mcp.CallToolRequest)
+		if !ok || call.Params == nil || call.Params.Name != "execute" {
+			return result, nil
+		}
+		toolResult, ok := result.(*mcp.CallToolResult)
+		if !ok || !toolResult.IsError || len(toolResult.Content) == 0 {
+			return result, nil
+		}
+		text, ok := toolResult.Content[0].(*mcp.TextContent)
+		if !ok || !strings.HasPrefix(text.Text, `validating "arguments":`) {
+			return result, nil
+		}
+		message := executeValidationMessage(call.Params.Arguments)
+		if message == "" {
+			return result, nil
+		}
+		toolResult.Content = []mcp.Content{&mcp.TextContent{Text: message}}
+		return toolResult, nil
+	}
+}
+
+// executeValidationMessage checks the arguments against the rule of their action
+// alone. The whole schema is one oneOf and never names the wrong field.
+func executeValidationMessage(raw json.RawMessage) string {
+	var input map[string]any
+	if json.Unmarshal(raw, &input) != nil {
+		return ""
+	}
+	action, _ := input["action"].(string)
+	variants, _ := CommandSchema()["oneOf"].([]any)
+	for _, variant := range variants {
+		properties := variant.(map[string]any)["properties"].(map[string]any)
+		if properties["action"].(map[string]any)["const"] != action {
+			continue
+		}
+		encoded, err := json.Marshal(variant)
+		if err != nil {
+			return ""
+		}
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(encoded, &schema); err != nil {
+			return ""
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			return ""
+		}
+		if err := resolved.Validate(input); err != nil {
+			return boundedText(action+": "+strings.TrimPrefix(err.Error(), "validating root: "), 400)
+		}
+		return ""
+	}
+	return fmt.Sprintf("unknown action %q", boundedText(action, 64))
+}
+
+func boundedText(text string, limit int) string {
+	if runes := []rune(text); len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return text
 }
 
 func respond(w http.ResponseWriter, v any, err error) {

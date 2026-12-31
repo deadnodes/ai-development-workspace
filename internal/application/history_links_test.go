@@ -484,7 +484,7 @@ func TestFeatureShowsItsHistoryOnce(t *testing.T) {
 		t.Fatalf("%+v %v", unlinked.Items, err)
 	}
 	m.state.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "o", ProductID: "p"}, RepositoryID: "source", Branch: "topic", Commits: []delivery.CommitInfo{{SHA: "loose"}, {SHA: "keyed", Message: "ABC-12"}, {SHA: "stray"}}}}
-	if items := unlinkedGitCommits(m.state, "p"); len(items) != 1 || items[0]["commit"] != "stray" {
+	if items := unlinkedGitCommits(m.state, "p", usualProducts(&m.state)); len(items) != 1 || items[0]["commit"] != "stray" {
 		t.Fatalf("%v", items)
 	}
 	for name, read := range map[string]func() (any, error){

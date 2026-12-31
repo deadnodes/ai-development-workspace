@@ -13,7 +13,7 @@ import (
 // Integration, revision, linked branch, or recorded PR provenance names it, or a
 // rule of historyLinker finds its Feature. Commits of a recorded merge request are
 // left out: list_merge_requests shows them as one item.
-func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
+func unlinkedGitCommits(st domain.State, productID string, usual map[string]string) []map[string]any {
 	linker := newHistoryLinker(&st)
 	linked := map[string]bool{}
 	mark := func(repositoryID, sha string) {
@@ -113,7 +113,7 @@ func unlinkedGitCommits(st domain.State, productID string) []map[string]any {
 		if registeredID == "" {
 			registeredID = observation.RepositoryID
 		}
-		if usual := linker.usualProduct(registeredID); usual != "" && usual != productID {
+		if usual := usual[registeredID]; usual != "" && usual != productID {
 			continue
 		}
 		for _, commit := range observation.Commits {

@@ -215,7 +215,7 @@ func TestRepositoryGitRefreshFindsUnlinkedCommit(t *testing.T) {
 	if len(m.state.GitObservations) != 1 || m.state.GitObservations[0].IntegrationID != "" {
 		t.Fatalf("observations=%+v", m.state.GitObservations)
 	}
-	items := unlinkedGitCommits(m.state, "p")
+	items := unlinkedGitCommits(m.state, "p", usualProducts(&m.state))
 	if len(items) != 1 || items[0]["reason"] != "UNLINKED_GIT_COMMIT" {
 		t.Fatalf("unlinked=%v", items)
 	}

@@ -42,12 +42,13 @@ type CommitInfo struct {
 	URL         string    `json:"url"`
 }
 type CompareResult struct {
-	Commits []CommitInfo `json:"commits"`
-	BaseSHA string       `json:"base_sha"`
-	HeadSHA string       `json:"head_sha"`
-	Ahead   int          `json:"ahead"`
-	Behind  int          `json:"behind"`
-	Status  string       `json:"status"`
+	Commits         []CommitInfo `json:"commits"`
+	BaseSHA         string       `json:"base_sha"`
+	HeadSHA         string       `json:"head_sha"`
+	Ahead           int          `json:"ahead"`
+	Behind          int          `json:"behind"`
+	BehindTruncated bool         `json:"behind_truncated,omitempty"`
+	Status          string       `json:"status"`
 }
 type BuildRequest struct {
 	WorkflowSHA string            `json:"workflow_sha,omitempty"`

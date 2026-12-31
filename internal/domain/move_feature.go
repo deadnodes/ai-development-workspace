@@ -16,11 +16,19 @@ type MoveFeatureRepository struct {
 	Status string `json:"status"`
 }
 
+type MoveFeatureMergeRequest struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	URL        string `json:"url"`
+}
+
 type MoveFeatureResult struct {
-	FromProductID string                  `json:"from_product_id,omitempty"`
-	ToProductID   string                  `json:"to_product_id,omitempty"`
-	Feature       Feature                 `json:"feature"`
-	Moves         []MoveFeatureCollection `json:"moves"`
-	BlockedBy     []MoveFeatureCollection `json:"blocked_by"`
-	Repositories  []MoveFeatureRepository `json:"repositories"`
+	FromProductID            string                    `json:"from_product_id,omitempty"`
+	ToProductID              string                    `json:"to_product_id,omitempty"`
+	Feature                  Feature                   `json:"feature"`
+	Moves                    []MoveFeatureCollection   `json:"moves"`
+	BlockedBy                []MoveFeatureCollection   `json:"blocked_by"`
+	Repositories             []MoveFeatureRepository   `json:"repositories"`
+	UnlinkedMergeRequests    []MoveFeatureMergeRequest `json:"unlinked_merge_requests"`
+	NewlyLinkedMergeRequests []MoveFeatureMergeRequest `json:"newly_linked_merge_requests"`
 }

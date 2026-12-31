@@ -495,7 +495,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if in == nil {
 			return nil, missing("integration", id)
 		}
-		featureContext, e := s.resumeFromState(ctx, st, in.FeatureID)
+		featureContext, e := s.resumeFromState(ctx, st, in.FeatureID, usualProducts(&authoritative))
 		if e != nil {
 			return nil, e
 		}
@@ -611,7 +611,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if !productExists(&st, id) {
 			return nil, missing("product", id)
 		}
-		return unlinkedGitCommits(st, id), nil
+		return unlinkedGitCommits(st, id, usualProducts(&authoritative)), nil
 	case "get_environment_state":
 		env := environmentByID(&st, id)
 		if env == nil {
@@ -764,7 +764,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			return nil, err
 		}
 		items = append(items, secretWarnings...)
-		items = append(items, unlinkedGitCommitAttention(unlinkedGitCommits(st, id))...)
+		items = append(items, unlinkedGitCommitAttention(unlinkedGitCommits(st, id, usualProducts(&authoritative)))...)
 		items = append(items, buildReconciliationAttention(st, id, time.Now().UTC())...)
 		for _, ex := range st.IntegrationExecutions {
 			if ex.ProductID == id && ex.Reconciliation.Enabled && ex.Reconciliation.ActionRequired && executionVisibleTo(ctx, integration(&st, ex.IntegrationID)) {

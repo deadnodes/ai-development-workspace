@@ -224,7 +224,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			return s.finish(ctx, op, token, "FAILED", "compare failed: "+e.Error(), nil)
 		}
 		now := time.Now().UTC()
-		observations = append(observations, domain.GitObservation{Commits: comparison.Commits, Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, Branch: b.Name, HeadCommit: head, MainCommit: main, Ahead: comparison.Ahead, Behind: comparison.Behind, Status: comparison.Status, ObservedAt: now})
+		observations = append(observations, domain.GitObservation{Commits: comparison.Commits, Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, Branch: b.Name, HeadCommit: head, MainCommit: main, Ahead: comparison.Ahead, Behind: comparison.Behind, BehindTruncated: comparison.BehindTruncated, Status: comparison.Status, ObservedAt: now})
 		if observer, ok := provider.(delivery.CommitStatusObserver); ok {
 			summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), head)
 			if err != nil {
