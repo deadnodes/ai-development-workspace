@@ -67,6 +67,35 @@ func TestSQLiteArgoSyncEventsPersistAndPrunedRowsStayDeletedAfterReopen(t *testi
 	}
 }
 
+func TestSQLiteFeatureJiraIssueRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "jira-issues.db")
+	store, err := persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 31, 10, 11, 12, 0, time.UTC)
+	if err = store.Update(ctx, func(st *domain.State) error {
+		st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Goal: "Goal", Status: "active", JiraKeys: []string{"PROJ-1"}, JiraIssues: []domain.JiraIssue{{Key: "PROJ-1", Title: "Issue", Role: "idea", Status: "Open", StatusAt: &at}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	store, err = persistence.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	got, err := store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Features) != 1 || len(got.Features[0].JiraIssues) != 1 || got.Features[0].JiraIssues[0].StatusAt == nil || !got.Features[0].JiraIssues[0].StatusAt.Equal(at) {
+		t.Fatalf("Jira issue did not round trip: %+v", got.Features)
+	}
+}
+
 func TestSQLiteRestartRollbackAndDomainValidation(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "nested", "state.db")

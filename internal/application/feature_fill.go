@@ -33,8 +33,20 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 				continue
 			}
 			keys, err := domain.NormalizeJiraKeys(item.JiraKeys)
+			if err != nil {
+				result.Error = "jira_keys must contain at least one valid issue key"
+				results[index] = result
+				continue
+			}
+			var jiraIssues []domain.JiraIssue
+			if len(item.JiraIssues) > 0 {
+				keys, jiraIssues, err = mergeJiraIssues(item.JiraIssues, keys, nil, nowUTC())
+			}
 			if err != nil || len(keys) == 0 {
 				result.Error = "jira_keys must contain at least one valid issue key"
+				if err != nil {
+					result.Error = strings.TrimPrefix(err.Error(), ErrValidation.Error()+": ")
+				}
 				results[index] = result
 				continue
 			}
@@ -100,7 +112,7 @@ func (s *Service) FillFeatures(ctx context.Context, productID, actor string, ite
 				continue
 			}
 			meta := domain.Meta{ID: id(), ProductID: productID, Actor: actor, CreatedAt: nowUTC(), UpdatedAt: nowUTC()}
-			f := domain.Feature{Meta: meta, Revision: 1, Title: strings.TrimSpace(item.Title), Problem: item.Problem, Goal: strings.TrimSpace(item.Goal), Context: item.Context, Requirements: slices.Clone(item.Requirements), JiraKeys: keys, Status: item.Status, CompletedAt: completedAt, FilledFrom: &domain.FeatureFillProvenance{JiraKeys: slices.Clone(keys), Actor: actor, At: meta.CreatedAt, MergeRequests: []domain.FeatureMergeRequestRef{}}}
+			f := domain.Feature{Meta: meta, Revision: 1, Title: strings.TrimSpace(item.Title), Problem: item.Problem, Goal: strings.TrimSpace(item.Goal), Context: item.Context, Requirements: slices.Clone(item.Requirements), JiraKeys: keys, JiraIssues: jiraIssues, Status: item.Status, CompletedAt: completedAt, FilledFrom: &domain.FeatureFillProvenance{JiraKeys: slices.Clone(keys), Actor: actor, At: meta.CreatedAt, MergeRequests: []domain.FeatureMergeRequestRef{}}}
 			st.Features = append(st.Features, f)
 			linker := newHistoryLinker(st)
 			linked := linkedMergeRequestsForFeatureWithLinker(st, linker, f.ID)

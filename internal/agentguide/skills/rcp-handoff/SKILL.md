@@ -54,6 +54,8 @@ comment on or move issues with your own Jira tools.
   with `jira_keys` before starting work.
 - **Work already exists in RCP:** add the key to a Feature with
   `update_feature` and `add_jira_keys`. One Feature can hold many issues.
+  Store each issue's Jira title, role and currently read status in the Feature's
+  `jira_issues`, and refresh the status whenever you read that issue again.
   `jira_keys` replaces the whole list, so with it, and with
   `update_integration`, read the current keys from `resume` and include them.
   Sending only keys does not change

@@ -60,6 +60,20 @@ func TestResumeSummaryBoundedAndScoped(t *testing.T) {
 	}
 }
 
+func TestResumeSummaryIncludesExcerptedJiraIssueTitles(t *testing.T) {
+	st := domain.EmptyState()
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Goal: "Goal", JiraKeys: []string{"PROJ-1"}, JiraIssues: []domain.JiraIssue{{Key: "PROJ-1", Title: strings.Repeat("界", 200), Role: "idea", Status: "Open"}}}}
+	out, err := New(&summaryContextStore{st: st}).ResumeSummary(context.Background(), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := out.(map[string]any)["feature"].(map[string]any)
+	issues := f["jira_issues"].([]map[string]any)
+	if len(issues) != 1 || len([]rune(issues[0]["title"].(string))) != 160 {
+		t.Fatalf("unexpected Jira summary: %#v", issues)
+	}
+}
+
 func TestProjectContextSummaryBoundedAndNoDocuments(t *testing.T) {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}

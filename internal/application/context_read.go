@@ -41,6 +41,10 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 		return nil, err
 	}
 	integrations := []map[string]any{}
+	jiraIssues := make([]map[string]any, 0, len(f.JiraIssues))
+	for _, issue := range f.JiraIssues {
+		jiraIssues = append(jiraIssues, map[string]any{"key": issue.Key, "title": contextExcerpt(issue.Title, 160), "role": issue.Role, "status": issue.Status, "status_at": issue.StatusAt})
+	}
 	memories := []map[string]any{}
 	questions := []map[string]any{}
 	questionsTruncated := false
@@ -71,7 +75,7 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 	if memoriesTruncated {
 		memories = memories[len(memories)-20:]
 	}
-	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "completed_at": f.CompletedAt, "goal": contextExcerpt(f.Goal, 1200), "jira_keys": f.JiraKeys, "filled_from": f.FilledFrom, "reviewed_at": f.ReviewedAt, "reviewed_by": f.ReviewedBy, "not_reviewed": f.AwaitingReview()}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. merge_requests and direct_commits show the ten newest and count all in total; read the rest with list_merge_requests or list_commits and feature_id. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
+	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "completed_at": f.CompletedAt, "goal": contextExcerpt(f.Goal, 1200), "jira_keys": f.JiraKeys, "jira_issues": jiraIssues, "filled_from": f.FilledFrom, "reviewed_at": f.ReviewedAt, "reviewed_by": f.ReviewedBy, "not_reviewed": f.AwaitingReview()}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. merge_requests and direct_commits show the ten newest and count all in total; read the rest with list_merge_requests or list_commits and feature_id. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
 	out["open_questions"], out["open_questions_truncated"] = questions, questionsTruncated
 	mergeRequests, commits, err := s.featureHistorySummary(ctx, f.ProductID, featureID)
 	if err != nil {

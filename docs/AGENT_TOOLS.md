@@ -6873,6 +6873,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned
 
 **Output:** Created Feature ID.
 
@@ -6891,7 +6892,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request, and only for an idea no Feature has yet: add further issues of the same idea with update_feature add_jira_keys. Show the first five to the person and batch the rest by up to twenty.
+**When:** Use after reading each issue and merge request, and only for an idea no Feature has yet: add further issues of the same idea with update_feature add_jira_keys and jira_issues. Show the first five to the person and batch the rest by up to twenty.
 
 **Inputs:**
 
@@ -6899,7 +6900,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
-- `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; context and requirements are optional; completed_at is required when status is completed.
+- `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; jira_issues can add issue title, role and status; context and requirements are optional; completed_at is required when status is completed.
 
 **Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await review_feature.
 
@@ -6908,7 +6909,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `FORBIDDEN`: Feature creation permission is required.
 - `VALIDATION`: Invalid items return per-item errors without rolling back valid items; unknown item fields name the rejected field.
 
-**Example:** `{"action":"fill_features","product_id":"PRODUCT","data":{"items":[{"title":"Improve setup","problem":"Setup is unclear","goal":"Make setup repeatable","jira_keys":["ABC-12"],"status":"planned"}]}}`
+**Example:** `{"action":"fill_features","product_id":"PRODUCT","data":{"items":[{"title":"Improve setup","problem":"Setup is unclear","goal":"Make setup repeatable","jira_keys":["PROJ-1"],"jira_issues":[{"key":"PROJ-1","title":"Clarify setup","role":"idea","status":"Open"}],"status":"planned"}]}}`
 
 **Related:** `list_unlinked_work`, `review_feature`
 
@@ -6943,9 +6944,9 @@ Mark a Feature reviewed or not reviewed by the acting identity.
 
 ### `update_feature` — execute_action
 
-Update a Feature's editable descriptive fields, status, or completion date.
+Update a Feature's editable descriptive fields, Jira issue details, status, or completion date.
 
-**When:** Use after reading its current scoped context.
+**When:** Use after reading its current scoped context. Supply jira_issues after reading issue data; the server timestamps each supplied status value.
 
 **Inputs:**
 
@@ -6963,15 +6964,16 @@ Update a Feature's editable descriptive fields, status, or completion date.
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 - `add_jira_keys` (array[string], optional): Keys to add; the keys already on the Feature stay. One Feature can hold many issues
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned
 
 **Output:** Updated Feature record.
 
 **Errors:**
 
 - `NOT_FOUND`: `feature not found`; refresh scoped Product context and use the current Feature ID.
-- `VALIDATION`: `invalid feature status %q`, `feature transition %s -> %s is not allowed`, `completed_at` must be a date or RFC3339 time for a completed Feature and cannot be in the future, or a repository/readiness error.
+- `VALIDATION`: `invalid feature status %q`, invalid Jira issue role/field/length, `feature transition %s -> %s is not allowed`, `completed_at` must be a date or RFC3339 time for a completed Feature and cannot be in the future, or a repository/readiness error.
 
-**Example:** `{"action":"update_feature","actor":"agent/backend","feature_id":"FEATURE","data":{"completed_at":"2026-03-14"}}`
+**Example:** `{"action":"update_feature","actor":"agent/backend","feature_id":"FEATURE","data":{"jira_issues":[{"key":"PROJ-1","title":"Clarify setup","role":"idea","status":"In Progress"}]}}`
 
 **Related:** `resume`, `get_state`
 
