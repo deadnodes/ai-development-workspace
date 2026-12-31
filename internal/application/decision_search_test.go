@@ -14,12 +14,14 @@ type decisionSearchStore struct {
 	retrievalOnlyStore
 	state domain.State
 	cards []domain.ContextCard
+	calls int
 }
 
 func (s *decisionSearchStore) View(_ context.Context, fn func(*domain.State) error) error {
 	return fn(&s.state)
 }
 func (s *decisionSearchStore) SearchContext(_ context.Context, _ domain.ContextSearchRequest) (domain.ContextSearchResult, error) {
+	s.calls++
 	items := s.cards
 	if items == nil {
 		items = []domain.ContextCard{}
@@ -41,9 +43,13 @@ func TestSearchContextDecisions(t *testing.T) {
 		}
 	}
 	for _, q := range []string{"почему redis", "почему выбрали postgres", "why this decision"} {
+		before := s.store.(*decisionSearchStore).calls
 		out, e := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: q})
 		if e != nil || len(out.Decisions) != 0 || out.DecisionsNote != noDecisionNote {
 			t.Fatalf("%q: %+v %v", q, out, e)
+		}
+		if q == "why this decision" && s.store.(*decisionSearchStore).calls != before+1 {
+			t.Fatal("service-word-only query skipped indexed search")
 		}
 	}
 	out, e := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "caddy postgres"})
@@ -73,6 +79,63 @@ func TestSearchContextDecisions(t *testing.T) {
 	pu, _ := json.Marshal(unknownFeature)
 	if string(pa) != string(pu) {
 		t.Fatalf("feature leak: %s / %s", pa, pu)
+	}
+}
+
+func TestDecisionStrongWordsAndMatchedFields(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F"}}
+	st.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "body", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Search choice", Body: "Плагины выключаются; плагины need restarting", Reason: "Reason"},
+		{Meta: domain.Meta{ID: "title", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Плагины", Reason: "Reason"},
+	}
+	s := New(&decisionSearchStore{state: st})
+	out, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "почему плагины выключаются"})
+	if err != nil || len(out.Decisions) != 2 || out.Decisions[0].ID != "title" || len(out.Decisions[0].MatchedIn) != 1 || out.Decisions[0].MatchedIn[0] != "title" || out.Decisions[1].ID != "body" || out.Decisions[1].MatchedIn[0] != "body" {
+		t.Fatalf("strong ranking: %+v %v", out, err)
+	}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "fields", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "alpha", Reason: "beta", Rejected: []domain.RejectedOption{{Option: "gamma", Reason: "also gamma"}}, ForcedBy: "delta", Paths: []string{"epsilon/file"}, Body: "zeta"}}
+	out, err = New(&decisionSearchStore{state: st}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "alpha beta gamma delta epsilon zeta"})
+	if err != nil || len(out.Decisions) != 1 || strings.Join(out.Decisions[0].MatchedIn, ",") != "title,reason,rejected,forced_by,paths,body" || len(out.Decisions[0].MatchedWords) != 6 {
+		t.Fatalf("matched fields: %+v %v", out, err)
+	}
+
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "weak", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Gateway", Body: "nginx setup", Reason: "Reason"}}
+	s = New(&decisionSearchStore{state: st})
+	weak, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "почему не nginx"})
+	const warning = "The words appear only in the text or paths of these decisions; they may be about something else."
+	if err != nil || len(weak.Decisions) != 1 || !strings.Contains(weak.DecisionsNote, warning) {
+		t.Fatalf("weak warning: %+v %v", weak, err)
+	}
+	st.Memories[0].Rejected = []domain.RejectedOption{{Option: "nginx", Reason: "Needs extra setup"}}
+	strong, err := New(&decisionSearchStore{state: st}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "почему не nginx"})
+	if err != nil || len(strong.Decisions) != 1 || strings.Contains(strong.DecisionsNote, warning) || strings.Join(strong.Decisions[0].MatchedIn, ",") != "rejected,body" {
+		t.Fatalf("rejected is strong: %+v %v", strong, err)
+	}
+}
+
+func TestDecisionLimitAndUntitledFallback(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F"}}
+	st.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "a", ProductID: "p", FeatureID: "f"}, Kind: "decision", Reason: "fallbacktoken\nsecond line", Paths: []string{"deploy"}},
+		{Meta: domain.Meta{ID: "b", ProductID: "p", FeatureID: "f"}, Kind: "decision", Body: strings.Repeat("x", 130) + "\nsecond", Paths: []string{"deploy"}},
+		{Meta: domain.Meta{ID: "c", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Named", Paths: []string{"deploy"}},
+	}
+	s := New(&decisionSearchStore{state: st})
+	all, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Path: "deploy"})
+	if err != nil || len(all.Decisions) != 3 || all.Decisions[0].Title != "fallbacktoken" || len([]rune(all.Decisions[1].Title)) != 120 || all.Decisions[2].Title != "Named" {
+		t.Fatalf("fallback: %+v %v", all, err)
+	}
+	limited, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Path: "deploy", Limit: 1})
+	if err != nil || len(limited.Decisions) != 1 || limited.DecisionsTotal != 3 || !limited.DecisionsTruncated || !strings.Contains(limited.DecisionsNote, "Showing 1 of 3") {
+		t.Fatalf("limit: %+v %v", limited, err)
+	}
+	words, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "fallbacktoken"})
+	if err != nil || len(words.Decisions) != 1 || words.Decisions[0].Title != "fallbacktoken" || strings.Contains(strings.Join(words.Decisions[0].MatchedIn, ","), "title") {
+		t.Fatalf("fallback counted as title: %+v %v", words, err)
 	}
 }
 
@@ -106,6 +169,10 @@ func TestSearchContextDecisionBounds(t *testing.T) {
 	data, _ := json.Marshal(out)
 	if len(data) > ContextRetrievalMaxBytes {
 		t.Fatalf("budget: %d", len(data))
+	}
+	withPath, e := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Path: "src/unrecorded.go", Query: "caddy", Limit: 20})
+	if e != nil || len(withPath.Decisions) >= 10 || !withPath.DecisionsTruncated || !strings.Contains(withPath.DecisionsNote, "No decision names this path; ask again with the commit from git blame.") {
+		t.Fatalf("path budget note: %+v %v", withPath, e)
 	}
 }
 

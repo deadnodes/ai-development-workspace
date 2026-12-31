@@ -5,6 +5,8 @@ description: Use Release Control Plane as the canonical current-work context for
 
 # Release Control Plane workflow
 
+Record a non-obvious choice when it is made; ask RCP why with `search_context` before replacing a solution.
+
 If the installation or workspace enforces local persistence hooks, follow
 them; their location is described in the Product's own skills or guidance. Save both `record_progress` and `handoff` for the
 same real Feature/Integration and read their IDs back via MCP `resume` after

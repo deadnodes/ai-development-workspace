@@ -486,31 +486,34 @@ Link a Product or optional component to a registered external system with a type
 
 ### `search_context` — mcp_tool
 
-Search indexed authored Feature, Integration, Memory, and Repository text within a Product.
+Answer why a Product is built this way from recorded decisions and Feature goals; search indexed authored Feature, Integration, Memory and Repository text.
 
-**When:** Use to find relevant recorded text before following graph links or reading an excerpt; do not use it as release acceptance evidence.
+**When:** Use before changing a solution; search by path, commit, merge request, Feature or words, then follow graph_neighbors and get_context_excerpt for source text; evidence is not release acceptance.
 
 **Inputs:**
 
 - `product_id` (string, required): Product scope
 - `feature_id` (string, optional): Optional Feature scope
-- `query` (string, required): Search text, 1..256 UTF-8 characters
-- `limit` (integer, optional): 1..20, default 10
-- `include_code` (boolean, optional): Append up to five Product-wide code cards
+- `query` (string, optional): Words, 1..256 characters; optional with a reference or feature_id
+- `path` (string, optional): Repository path
+- `commit` (string, optional): 7..40 hex SHA
+- `merge_request` (string, optional): Full name and number or URL
+- `limit` (integer, optional): 1..20, default 10; decisions at most min(limit, 10)
+- `include_code` (boolean, optional): With query, append up to five Product-wide code cards
 
-**Output:** Bounded matching source cards with snippets, recorded status, scores, truncation, has_more, and guidance; up to five merge_requests whose title, source branch or group/project!12 match. With include_code, also returns bounded commit-attributed code cards.
+**Output:** Small indexed source cards with snippets, scores, truncation, has_more and guidance; up to five merge_requests matching title, source branch or group/project!12; decisions with matched_by, matched_in field names, rejected options and replacement links; features with goal and problem. Indexed items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.
 
 **Errors:**
 
-- `VALIDATION`: Messages include 'exact product_id required', 'query must contain 1..256 UTF-8 characters', 'invalid feature_id', 'search limit must be 1..20'; correct inputs.
+- `VALIDATION`: Provide query, feature_id or one reference; at most one of path, commit and merge_request. Messages include exact product_id required, invalid feature_id, query must contain 1..256 UTF-8 characters, and search limit must be 1..20.
 - `FORBIDDEN`: Product read is not permitted; use an authorized scope.
 - `NOT_FOUND`: Refresh Product/Feature context and verify IDs.
 
-**Example:** `{"product_id":"PRODUCT","query":"retry policy","limit":5}`
+**Example:** `{"product_id":"PRODUCT","path":"deploy/Caddyfile"}`
 
 **Related:** `graph_neighbors`, `get_context_excerpt`, `get_project_context`, `search_code`
 
-**Authority:** Read only. Matching text is historical evidence and grants no source-edit, shell, deployment, or release authority.
+**Authority:** Read only. Matching text is historical evidence and grants no source-edit, shell, deployment or release authority; a recorded decision is context, not execution authority.
 
 ### `get_context_excerpt` — mcp_tool
 
@@ -907,28 +910,32 @@ Traverse stored product-context relationships as a bounded graph.
 
 **Same operation:** `mcp_tool:search_context`
 
-Search indexed authored context for a Product or Feature.
+Answer why with recorded decisions and Feature goals; search indexed authored Product or Feature context.
 
-**When:** Use to find relevant source excerpts before requesting a bounded excerpt.
+**When:** Use path, commit, merge_request, feature_id or query, then follow graph_neighbors and request a bounded get_context_excerpt for relevant source text; evidence is not release acceptance.
 
 **Inputs:**
 
-- `product_id` (string, optional): Product scope
-- `feature_id` (string, optional): Optional Feature scope
-- `query` (string, required): Search terms
-- `limit` (integer, optional): Result bound
-- `include_code` (boolean, optional): Append up to five Product-wide code cards
+- `product_id` (string, required): Product scope
+- `feature_id` (string, optional): Feature scope
+- `query` (string, optional): Words
+- `path` (string, optional): Repository path
+- `commit` (string, optional): SHA
+- `merge_request` (string, optional): Number form or URL
+- `limit` (integer, optional): Result bound; decisions at most min(limit, 10)
+- `include_code` (boolean, optional): With query, append up to five Product-wide code cards
 
-**Output:** Ranked matching context sources and excerpts. With include_code, also returns bounded commit-attributed code cards.
+**Output:** Ranked small source cards and up to five merge_requests matching title, source branch or group/project!12 when query is given; decisions with matched_in field names and Features; items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.
 
 **Errors:**
 
-- `VALIDATION`: Malformed integer query values return HTTP 400; correct limit.
+- `VALIDATION`: Malformed integer query values return HTTP 400; correct limit. Missing or conflicting query, feature_id and references return validation errors; correct the query.
+- `FORBIDDEN`: Product read is not permitted.
 - `NOT_FOUND`: Invalid scope; refresh Product or Feature context.
 
-**Example:** `GET /api/context/search?product_id=P&query=deployment&limit=10`
+**Example:** `GET /api/context/search?product_id=P&path=deploy/Caddyfile`
 
-**Related:** `search_context`, `GET /api/context/excerpt`, `search_code`
+**Related:** `search_context`, `graph_neighbors`, `GET /api/context/excerpt`, `search_code`
 
 **Authority:** Read-only indexed authored context; does not retrieve credentials or raw provider documents.
 
@@ -6681,9 +6688,9 @@ Append a progress update to a Feature or Integration record.
 
 ### `record_decision` — execute_action
 
-Append a durable engineering decision to a Feature.
+Record a durable engineering choice and rejected options on a Feature.
 
-**When:** Use for a decision future work must preserve, with its rationale.
+**When:** Use when a code reader would question the choice.
 
 **Inputs:**
 
@@ -6692,20 +6699,27 @@ Append a durable engineering decision to a Feature.
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `feature_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `integration_id` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `title` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `reason` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
-- `rationale` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `body` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `rejected` (array[object], optional): Up to eight options, each with option and required reason
+- `forced_by` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `decided_by` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `replaces` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `paths` (array[string], optional): Up to 20 clean repository paths
+- `commit` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `merge_request` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 
-**Output:** Persisted decision record ID.
+**Output:** Persisted decision; replacing another decision marks the old record replaced.
 
 **Errors:**
 
-- `NOT_FOUND`: Feature does not exist; reread Product context and use its current Feature ID.
-- `VALIDATION`: Decision requires content and a reason; provide both before retrying.
+- `NOT_FOUND`: Feature or replaced decision is outside the Product or missing.
+- `VALIDATION`: Decision fields exceed bounds or the target was already replaced.
 
-**Example:** `{"action":"record_decision","actor":"agent/backend","feature_id":"FEATURE","data":{"reason":"Keep v1","rationale":"Existing clients cannot migrate atomically"}}`
+**Example:** `{"action":"record_decision","actor":"agent","feature_id":"FEATURE","data":{"title":"Use Caddy","reason":"Certificates renew automatically","rejected":[{"option":"nginx","reason":"Needs separate certificate setup"}],"paths":["deploy/Caddyfile"]}}`
 
-**Related:** `resume`, `record_progress`
+**Related:** `search_context`, `record_progress`
 
 **Authority:** Documentation is not authorization. This command does not authorize arbitrary source edits, shell/SQL execution, deployment, release, or bypass of domain policy and required approval.
 

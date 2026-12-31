@@ -283,6 +283,13 @@ type ExecutionGroup struct {
 }
 type Memory struct {
 	Meta
+	Rejected      []RejectedOption `json:"rejected,omitempty"`
+	ForcedBy      string           `json:"forced_by,omitempty"`
+	DecidedBy     string           `json:"decided_by,omitempty"`
+	Replaces      string           `json:"replaces,omitempty"`
+	ReplacedBy    string           `json:"replaced_by,omitempty"`
+	Paths         []string         `json:"paths,omitempty"`
+	MergeRequest  string           `json:"merge_request,omitempty"`
 	Owner         string           `json:"owner,omitempty"`
 	Question      *QuestionDetails `json:"question,omitempty"`
 	IntegrationID string           `json:"integration_id,omitempty"`
@@ -300,6 +307,10 @@ type Memory struct {
 	Deployment    string           `json:"deployment"`
 	Session       string           `json:"session"`
 	Resolution    string           `json:"resolution,omitempty"`
+}
+type RejectedOption struct {
+	Option string `json:"option"`
+	Reason string `json:"reason"`
 }
 type Gate struct {
 	Meta

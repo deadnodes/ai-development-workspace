@@ -28,6 +28,7 @@ func TestBoundedContextRetrievalMCPAndHTTP(t *testing.T) {
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}, {Meta: domain.Meta{ID: "q"}, Name: "Foreign"}}
 	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Поиск query", Status: "planned", Context: strings.Repeat("界 matching source ", 10000)}, {Meta: domain.Meta{ID: "foreign", ProductID: "q"}, Title: "FOREIGN_PRIVATE", Status: "planned"}}
 	st.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p", FeatureID: "f"}, Title: "Child", Objective: "Graph connection", Status: "planned"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "decision", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Ingress choice", Reason: "Certificate renewal", Paths: []string{"deploy/Caddyfile"}}}
 	st.Events = []domain.Event{{ID: "audit", ProductID: "p", Data: domain.Command{Data: map[string]any{"body": strings.Repeat("AUDIT_PRIVATE", 100000)}}}}
 	if e = store.Update(ctx, func(s *domain.State) error { *s = st; return nil }); e != nil {
 		t.Fatal(e)
@@ -45,6 +46,7 @@ func TestBoundedContextRetrievalMCPAndHTTP(t *testing.T) {
 		args  any
 		error bool
 	}{
+		{"search_context", domain.ContextSearchRequest{ProductID: "p", Path: "deploy/Caddyfile"}, false},
 		{"search_context", domain.ContextSearchRequest{ProductID: "p", Query: "поиск", Limit: 20}, false},
 		{"get_context_excerpt", domain.ContextExcerptRequest{ProductID: "p", ID: "f", Offset: 1, MaxChars: 20}, false},
 		{"graph_neighbors", domain.GraphNeighborsRequest{ProductID: "p", ID: "f", Depth: 2, Limit: 30}, false},
@@ -62,6 +64,9 @@ func TestBoundedContextRetrievalMCPAndHTTP(t *testing.T) {
 			}
 			if result.IsError != tc.error {
 				t.Fatalf("error=%v want%v %s", result.IsError, tc.error, raw)
+			}
+			if request, ok := tc.args.(domain.ContextSearchRequest); ok && request.Path != "" && !strings.Contains(string(raw), `"id":"decision"`) {
+				t.Fatalf("path-only MCP call missed decision: %s", raw)
 			}
 			if len(raw) > 128<<10 || strings.Contains(string(raw), "AUDIT_PRIVATE") || strings.Contains(string(raw), "FOREIGN_PRIVATE") {
 				t.Fatal("retrieval envelope budget/scope violation")

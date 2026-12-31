@@ -48,6 +48,12 @@ func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
 	data["orchestrator_skill"], data["worker_skill"] = str(), str()
 	data["digest"] = str()
 	data["merge_request"] = map[string]any{"type": "integer", "minimum": 1, "description": "Merge request number in the repository."}
+	data["merge_request"] = map[string]any{"anyOf": []any{data["merge_request"], str()}}
+	data["rejected"] = map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "object", "required": []string{"option", "reason"}, "properties": map[string]any{"option": str(), "reason": str()}, "additionalProperties": false}}
+	for _, field := range []string{"forced_by", "decided_by", "replaces"} {
+		data[field] = str()
+	}
+	data["paths"] = map[string]any{"type": "array", "maxItems": 20, "items": str()}
 	data["automatic"] = map[string]any{"type": "boolean", "description": "Drop the manual decision and let the rules link the record again."}
 	data["reservation_operation_id"] = str()
 	data["activation_operation_id"] = str()
@@ -62,6 +68,14 @@ func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
 	}
 	object := func(fields map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false}
+	}
+	decisionFields := func() map[string]any {
+		return map[string]any{
+			"rejected":  map[string]any{"type": "array", "maxItems": 8, "items": object(map[string]any{"option": map[string]any{"type": "string", "minLength": 1, "maxLength": 200}, "reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 400}}, "option", "reason")},
+			"forced_by": map[string]any{"type": "string", "maxLength": 1000}, "decided_by": map[string]any{"type": "string", "maxLength": 200}, "replaces": str(),
+			"paths":         map[string]any{"type": "array", "maxItems": 20, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 512}},
+			"merge_request": map[string]any{"type": "string", "maxLength": 512},
+		}
 	}
 	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
 	data["accept"] = map[string]any{"type": "boolean"}
@@ -285,6 +299,10 @@ func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
 				dataRule["properties"] = map[string]any{"note": map[string]any{"type": "string", "maxLength": 500}}
 			case "move_feature":
 				dataRule["properties"] = map[string]any{"dry_run": map[string]any{"type": "boolean"}, "attach_repositories": map[string]any{"type": "boolean"}}
+			case "record_decision":
+				dataRule["properties"] = decisionFields()
+			case "link_repository_history", "unlink_repository_history":
+				dataRule["properties"] = map[string]any{"merge_request": map[string]any{"type": "integer", "minimum": 1}}
 			default:
 				dataRule["properties"] = map[string]any{"status": false, "assignee": false}
 			}

@@ -3,14 +3,14 @@
     "name": "rcp-handoff",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-handoff/SKILL.md",
-    "sha256": "2a656d57904d362d7554055409285abde1b7695d7c83659727449848e0883e5f",
+    "sha256": "c5f73ee86bf9f1a69782877d9aa08c67d5ae4de89edc4b031bd1d74850c12749",
     "local_amendments": "Installation-neutral workflow guidance maintained in this repository."
   },
   {
     "name": "rcp-delivery",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-delivery/SKILL.md",
-    "sha256": "b2a789d466ffa35edd424f6953996a1d5be894ffcc87adaaa325dbadfe6f19db",
+    "sha256": "d7658a7019bba5ace4e88bc257d316b16f8c34bf8661bad07343775316cfd4bf",
     "local_amendments": "Provider delivery policy and configured-path guidance maintained in this repository."
   },
   {
@@ -31,7 +31,7 @@
     "name": "rcp-worker",
     "commit": "local-amendment",
     "path": "internal/agentguide/skills/rcp-worker/SKILL.md",
-    "sha256": "fd07e5a6db4007ed9f1b50b2a7cca0d42ed05a7441b6709aae7fec6dfbe00e40",
+    "sha256": "d2f05ece92d30190deaa5a5ad5b45f82720db5dcb87733c8d8df45e3f87dbaf3",
     "local_amendments": "RCP role interaction guidance maintained in this repository."
   },
   {

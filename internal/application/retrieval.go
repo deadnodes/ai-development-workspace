@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/searchwords"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,6 +19,8 @@ type contextRetrievalReader interface {
 }
 
 const ContextRetrievalMaxBytes = 64 << 10
+
+var searchCommit = regexp.MustCompile(`(?i)^[0-9a-f]{7,40}$`)
 
 func retrievalBudget(v any) error {
 	b, e := json.Marshal(v)
@@ -56,7 +60,37 @@ func (s *Service) SearchContext(ctx context.Context, q domain.ContextSearchReque
 		}
 		return r
 	}, q.Query))
-	if q.Query == "" || !utf8.ValidString(q.Query) || utf8.RuneCountInString(q.Query) > 256 {
+	if utf8.RuneCountInString(q.Query) > 256 {
+		return out, invalid("query must contain 1..256 UTF-8 characters")
+	}
+	if (q.FeatureID != "" || q.Path != "" || q.Commit != "" || q.MergeRequest != "") && len(searchwords.Parse(q.Query)) == 0 {
+		q.Query = ""
+	}
+	refs := 0
+	if q.Path != "" {
+		refs++
+		clean, ok := cleanDecisionPath(q.Path)
+		if !ok {
+			return out, invalid("path: repository path must be nonempty, at most 512 characters, without '..', controls or backslashes")
+		}
+		q.Path = clean
+	}
+	if q.Commit != "" {
+		refs++
+		if !searchCommit.MatchString(q.Commit) {
+			return out, invalid("commit must be 7..40 hex characters")
+		}
+	}
+	if q.MergeRequest != "" {
+		refs++
+		if len(q.MergeRequest) > 512 || !validDecisionMR(q.MergeRequest) {
+			return out, invalid("invalid merge_request")
+		}
+	}
+	if refs > 1 {
+		return out, invalid("at most one of path, commit and merge_request")
+	}
+	if q.Query == "" && q.FeatureID == "" && refs == 0 {
 		return out, invalid("query must contain 1..256 UTF-8 characters")
 	}
 	if q.FeatureID != "" && !stateID(q.FeatureID) {
@@ -68,7 +102,11 @@ func (s *Service) SearchContext(ctx context.Context, q domain.ContextSearchReque
 	if q.Limit < 1 || q.Limit > 20 {
 		return out, invalid("search limit must be 1..20")
 	}
-	out, e = r.SearchContext(ctx, q)
+	if q.Query != "" {
+		out, e = r.SearchContext(ctx, q)
+	} else {
+		out = domain.ContextSearchResult{Items: []domain.ContextCard{}, Guidance: "Read decisions and feature context before changing a solution."}
+	}
 	if errors.Is(e, domain.ErrReadScopeNotFound) {
 		return domain.ContextSearchResult{}, missing("product", q.ProductID)
 	}
@@ -86,20 +124,57 @@ func (s *Service) SearchContext(ctx context.Context, q domain.ContextSearchReque
 	if e = retrievalBudget(out); e != nil {
 		return domain.ContextSearchResult{}, e
 	}
-	if e = s.searchDecisions(ctx, q, &out); e != nil {
-		return domain.ContextSearchResult{}, e
+	facts, decisionErr := s.searchDecisions(ctx, q, &out)
+	if decisionErr != nil {
+		return domain.ContextSearchResult{}, decisionErr
 	}
-	for retrievalBudget(out) != nil && len(out.Decisions) > 0 {
+	for retrievalBudget(out) != nil && len(out.Decisions) > 1 {
 		out.Decisions = out.Decisions[:len(out.Decisions)-1]
 		out.DecisionsTruncated = true
-		setDecisionNote(&out)
+		setDecisionNote(&out, facts)
+	}
+	if out.DecisionsTruncated {
+		allowed := map[string]bool{}
+		if facts.knownFeature != "" {
+			allowed[facts.knownFeature] = true
+		}
+		for _, d := range out.Decisions {
+			allowed[d.FeatureID] = true
+		}
+		kept := out.Features[:0]
+		for _, f := range out.Features {
+			if allowed[f.ID] {
+				kept = append(kept, f)
+			}
+		}
+		out.Features = kept
 	}
 	for retrievalBudget(out) != nil && len(out.Items) > 0 {
 		out.Items = out.Items[:len(out.Items)-1]
 		out.HasMore = true
 	}
+	for _, limit := range []int{200, 100} {
+		if retrievalBudget(out) == nil {
+			break
+		}
+		for i := range out.Features {
+			f := &out.Features[i]
+			var cut bool
+			f.Title, cut = cutRunes(f.Title, limit)
+			f.TextTruncated = f.TextTruncated || cut
+			f.Status, cut = cutRunes(f.Status, limit)
+			f.TextTruncated = f.TextTruncated || cut
+			f.Problem, cut = cutRunes(f.Problem, limit)
+			f.TextTruncated = f.TextTruncated || cut
+			f.Goal, cut = cutRunes(f.Goal, limit)
+			f.TextTruncated = f.TextTruncated || cut
+		}
+	}
 	if retrievalBudget(out) != nil {
 		return domain.ContextSearchResult{}, invalid("context result exceeds byte budget; use a smaller limit or text window")
+	}
+	if q.Query == "" {
+		return out, nil
 	}
 	history, e := s.ListMergeRequests(ctx, domain.ListMergeRequestsRequest{ProductID: q.ProductID, FeatureID: q.FeatureID, Query: q.Query, Limit: 5})
 	if e != nil {

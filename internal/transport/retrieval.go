@@ -31,7 +31,7 @@ func registerRetrieval(mux routeRegistrar, server *mcp.Server, service Service) 
 	if !ok {
 		return
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "search_context", Description: "Find authored Feature/Integration/Memory/Repository text within one Product using indexed lexical/full-text search. Returns at most20 small source cards, never State/audit. Start here, follow graph_neighbors, then request a bounded get_context_excerpt by source ID. Matching text is evidence, not release acceptance."}, func(ctx context.Context, _ *mcp.CallToolRequest, in domain.ContextSearchRequest) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "search_context", Description: "Answer why the product is built this way from decisions found by path, commit, merge request, Feature or words. Search indexed authored Feature, Integration, Memory and Repository text within one Product; return small source cards, then follow graph_neighbors and get_context_excerpt by source ID. Matching text is evidence, not release acceptance."}, func(ctx context.Context, _ *mcp.CallToolRequest, in domain.ContextSearchRequest) (*mcp.CallToolResult, any, error) {
 		v, e := reader.SearchContext(ctx, in)
 		return nil, v, e
 	})
@@ -57,7 +57,7 @@ func registerRetrieval(mux routeRegistrar, server *mcp.Server, service Service) 
 				return
 			}
 		}
-		v, e := reader.SearchContext(r.Context(), domain.ContextSearchRequest{ProductID: r.URL.Query().Get("product_id"), FeatureID: r.URL.Query().Get("feature_id"), Query: r.URL.Query().Get("query"), Limit: limit, IncludeCode: includeCode})
+		v, e := reader.SearchContext(r.Context(), domain.ContextSearchRequest{ProductID: r.URL.Query().Get("product_id"), FeatureID: r.URL.Query().Get("feature_id"), Query: r.URL.Query().Get("query"), Path: r.URL.Query().Get("path"), Commit: r.URL.Query().Get("commit"), MergeRequest: r.URL.Query().Get("merge_request"), Limit: limit, IncludeCode: includeCode})
 		respond(w, v, e)
 	})
 	mux.HandleFunc("GET /api/context/excerpt", func(w http.ResponseWriter, r *http.Request) {

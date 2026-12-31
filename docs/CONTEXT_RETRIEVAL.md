@@ -21,6 +21,8 @@ release readiness or execution authorization.
 
 For a why question, read `decisions` before search cards or code. Search matches
 ordinary word forms, so a question need not repeat a recorded title exactly.
+`limit` bounds decisions too, to at most 10; a decision without a title shows the first line of its reason or body. Decision replacement links stay within one Product; moving a Feature clears links that would cross Products. Bounded resume includes short decision references and rejected options.
+Use `path`, `commit`, `merge_request`, or `feature_id` when known; `query` is optional with one of these references. At most one of path, commit, and merge_request may be given. Without words, indexed `items` is empty. Decision cards include rejected options, forcing requirement, decider, replacement links, and code references. `matched_in` lists the fields containing query words, in title, reason, rejected, forced_by, paths, body order. The `features` list gives bounded goals and problems even if no decision was recorded. A missing path decision suggests retrying with a commit from git blame.
 `decisions_missing_words` names terms absent from the matched decisions; a partial
 match may concern another subject. `decisions_note` says when no answer is recorded
 or text was shortened. Use `get_context_excerpt` with the decision ID for full text.
@@ -46,7 +48,7 @@ relationships. This avoids a new GPU/model dependency for ordinary navigation.
 ## Example agent workflow
 
 ```json
-{"tool":"search_context","arguments":{"product_id":"deadnodes","query":"Smart Review","limit":5}}
+{"tool":"search_context","arguments":{"product_id":"PRODUCT","query":"Smart Review","limit":5}}
 {"tool":"graph_neighbors","arguments":{"product_id":"rcp","id":"rcp-live-ui","depth":2,"limit":10}}
 {"tool":"get_context_excerpt","arguments":{"product_id":"rcp","id":"rcp-live-ui","offset":0,"max_chars":1200}}
 ```

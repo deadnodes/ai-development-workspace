@@ -13,6 +13,37 @@ func TestRegistryActionsExist(t *testing.T) {
 	}
 }
 
+func TestSearchContextGuideKeepsIndexedSearchGuidance(t *testing.T) {
+	for _, name := range []string{"search_context", "GET /api/context/search"} {
+		var entry *ToolEntry
+		for _, candidate := range Registry() {
+			if candidate.Name == name {
+				copy := candidate
+				entry = &copy
+				break
+			}
+		}
+		if entry == nil || !strings.HasPrefix(entry.Purpose, "Answer why") || !strings.Contains(entry.Purpose, "indexed authored") || !strings.Contains(entry.Output, "merge_requests") || !strings.Contains(entry.Output, "matched_in") || !strings.Contains(entry.When, "excerpt") {
+			t.Fatalf("missing search guidance for %s: %+v", name, entry)
+		}
+		limitDocumented := false
+		for _, field := range entry.Inputs {
+			if field.Name == "limit" && strings.Contains(field.Meaning, "min(limit, 10)") {
+				limitDocumented = true
+			}
+		}
+		if !limitDocumented {
+			t.Fatalf("decision limit missing for %s", name)
+		}
+		if name == "search_context" && (!strings.Contains(entry.Errors[0].Meaning, "invalid feature_id") || !strings.Contains(entry.Errors[0].Meaning, "search limit must be 1..20") || !strings.Contains(entry.Authority, "historical evidence")) {
+			t.Fatalf("MCP errors or authority lost: %+v", entry)
+		}
+		if name == "GET /api/context/search" && !strings.Contains(entry.Errors[0].Meaning, "HTTP 400") {
+			t.Fatalf("HTTP error guidance lost: %+v", entry)
+		}
+	}
+}
+
 func TestToolGuideOversizedIndexFallsBackToNamesAndKinds(t *testing.T) {
 	entries := make([]ToolEntry, 100)
 	for i := range entries {

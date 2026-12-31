@@ -1329,6 +1329,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if c.Action == "add_blocker" {
 			fields = append(fields, "owner")
 		}
+		if c.Action == "record_decision" {
+			fields = append(fields, "rejected", "forced_by", "decided_by", "replaces", "paths", "merge_request")
+		}
 		if e := decodeWritable(memoryData, &v, fields...); e != nil {
 			return nil, e
 		}
@@ -1343,6 +1346,29 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		if v.Kind == "decision" && v.Reason == "" {
 			return nil, invalid("decision reason required")
+		}
+		if v.Kind == "decision" {
+			if err := validateDecision(&v); err != nil {
+				return nil, err
+			}
+			if v.Replaces != "" {
+				old := decisionMemory(st, v.Replaces)
+				if old == nil || old.Kind != "decision" || old.ProductID != m.ProductID {
+					return nil, missing("decision", v.Replaces)
+				}
+				if old.ReplacedBy != "" {
+					current := old
+					for n := 0; n < len(st.Memories) && current.ReplacedBy != ""; n++ {
+						next := decisionMemory(st, current.ReplacedBy)
+						if next == nil || next.ProductID != m.ProductID {
+							return nil, invalid("decision %s was replaced by a decision outside this Product", v.Replaces)
+						}
+						current = next
+					}
+					return nil, invalid("decision %s is already replaced by %s", v.Replaces, current.ID)
+				}
+				old.Status, old.ReplacedBy, old.UpdatedAt = "replaced", v.ID, m.UpdatedAt
+			}
 		}
 		if c.Action == "record_progress" && c.IntegrationID != "" {
 			in := integration(st, c.IntegrationID)

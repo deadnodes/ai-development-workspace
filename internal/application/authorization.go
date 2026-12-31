@@ -237,7 +237,34 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 		}
 		dst.Set(filtered)
 	}
+	hideStaleDecisionEventLinks(&out)
 	return out, nil
+}
+
+func hideStaleDecisionEventLinks(st *domain.State) {
+	decisions := make(map[string]string, len(st.Memories))
+	for _, m := range st.Memories {
+		if m.Kind == "decision" {
+			decisions[m.ID] = m.Replaces
+		}
+	}
+	for i := range st.Events {
+		e := &st.Events[i]
+		if e.Action != "record_decision" || e.Data.Data == nil {
+			continue
+		}
+		id, _ := e.Data.Data["replaces"].(string)
+		if id == "" || decisions[e.EntityID] == id {
+			continue
+		}
+		data := make(map[string]any, len(e.Data.Data))
+		for key, value := range e.Data.Data {
+			if key != "replaces" {
+				data[key] = value
+			}
+		}
+		e.Data.Data = data
+	}
 }
 
 func eventText(event domain.Event, field string) string {
