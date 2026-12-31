@@ -181,6 +181,13 @@ func TestAddJiraKeysKeepsExistingKeys(t *testing.T) {
 	if link := linkOf(t, s, 74); link != "alpha||jira_key|" {
 		t.Fatalf("link = %s", link)
 	}
+	full := []string{}
+	for i := range 50 {
+		full = append(full, fmt.Sprintf("FULL-%d", i+1))
+	}
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"jira_keys": full}})
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"FULL-1"}}})
+	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"FULL-51"}}})
 	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"A-1"}, "jira_keys": []string{"A-2"}}})
 	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"not a key"}}})
 }

@@ -13,9 +13,6 @@ func NormalizeJiraKeys(keys []string) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	if len(keys) > 50 {
-		return nil, fmt.Errorf("too many Jira keys (%d); maximum is 50", len(keys))
-	}
 	out := make([]string, 0, len(keys))
 	seen := make(map[string]struct{}, len(keys))
 	for _, value := range keys {
@@ -31,6 +28,9 @@ func NormalizeJiraKeys(keys []string) ([]string, error) {
 	}
 	if len(out) == 0 {
 		return nil, nil
+	}
+	if len(out) > 50 {
+		return nil, fmt.Errorf("too many Jira keys (%d); maximum is 50", len(out))
 	}
 	return out, nil
 }
