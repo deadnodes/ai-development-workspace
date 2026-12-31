@@ -142,3 +142,23 @@ func TestKnowledgeSearchSummaryBoundedUTF8AndHTTPFull(t *testing.T) {
 		t.Fatal("explicit full context lost content")
 	}
 }
+
+func TestResumeDropsJiraIssuesThatDoNotFit(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}
+	f := domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Goal: "Goal"}
+	for i := range 50 {
+		key := fmt.Sprintf("PROJ-%d", i+1)
+		f.JiraKeys = append(f.JiraKeys, key)
+		f.JiraIssues = append(f.JiraIssues, domain.JiraIssue{Key: key, Title: strings.Repeat("😀", 160), Status: "Open"})
+	}
+	st.Features = []domain.Feature{f}
+	out, err := New(&memoryStore{state: st}).ResumeSummary(context.Background(), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(map[string]any)["feature"].(map[string]any)
+	if shown := len(got["jira_issues"].([]map[string]any)); shown == 0 || shown == 50 || got["jira_issues_truncated"] != true || len(got["jira_keys"].([]string)) != 50 {
+		t.Fatalf("shown %d of 50, truncated %v", shown, got["jira_issues_truncated"])
+	}
+}
