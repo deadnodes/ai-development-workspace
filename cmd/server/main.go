@@ -174,7 +174,11 @@ func run() error {
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
 	service.ConfigureGitLabProvider(gitlab.New())
+	buildsConfigured := false
+	deliveryConfigured := false
+	runBuilds := false
 	if keyPath := os.Getenv("RCP_PROD_PUBLIC_KEY_FILE"); keyPath != "" {
+		buildsConfigured = true
 		pem, e := os.ReadFile(keyPath)
 		if e != nil {
 			return fmt.Errorf("read production public key: %w", e)
@@ -194,6 +198,15 @@ func run() error {
 		forgejoProvider, registryReader := forgejo.New(), buildregistry.New()
 		if e = service.ConfigureBuilds(config, forgejoProvider, registryReader); e != nil {
 			return e
+		}
+		buildsConfigured = true
+		deliveryConfigured = len(config.GitOps)+len(config.Environments) > 0
+		for _, profile := range config.Profiles {
+			for _, target := range profile.Deployments {
+				if len(target.Files) > 0 {
+					deliveryConfigured = true
+				}
+			}
 		}
 		var runtime application.DeploymentRuntime
 		if config.Rollout.InCluster {
@@ -215,9 +228,7 @@ func run() error {
 		if e = service.ConfigureDeployments(forgejoProvider, registryReader, githubProvider, runtime); e != nil {
 			return e
 		}
-		done := make(chan struct{})
-		go func() { defer close(done); service.RunBuilds(ctx) }()
-		defer func() { stop(); <-done }()
+		runBuilds = true
 	}
 
 	service.SetWorkspaceRoot(workspaceRoot)
@@ -235,6 +246,7 @@ func run() error {
 			return fmt.Errorf("load worker authority: %w", err)
 		}
 		service.ConfigureWorkers(workers)
+		buildsConfigured = true
 	}
 	if dbURL == "" && workspaceRoot != "" {
 		if err := phase("workspace scan", bootBudget, func(c context.Context) error { return bootstrapWorkspace(c, service, workspaceRoot) }); err != nil {
@@ -262,7 +274,13 @@ func run() error {
 			return fmt.Errorf("RCP_JIRA_POLL_INTERVAL must be 0 or a duration of at least 30s")
 		}
 	}
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval})
+	deliveryConfigured = deliveryConfigured || os.Getenv("RCP_OBSERVERS_FILE") != "" || reporterToken != "" || len(promoterOptions.keys) > 0
+	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
+	if runBuilds {
+		done := make(chan struct{})
+		go func() { defer close(done); service.RunBuilds(ctx) }()
+		defer func() { stop(); <-done }()
+	}
 	operationRetention := 720 * time.Hour
 	if raw := os.Getenv("RCP_OPERATION_RETENTION"); raw != "" {
 		operationRetention, err = time.ParseDuration(raw)

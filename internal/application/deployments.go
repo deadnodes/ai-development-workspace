@@ -97,6 +97,9 @@ func (s *Service) DeployBuild(ctx context.Context, in domain.DeployBuildRequest)
 	if e := s.authorizeProductMutation(ctx, "write", in.ProductID); e != nil {
 		return out, e
 	}
+	if e := s.preflightPlugin(ctx, "delivery", in.ProductID); e != nil {
+		return out, e
+	}
 	if s.builds == nil || s.deployments == nil {
 		return out, invalid("deployments not configured")
 	}
@@ -112,6 +115,11 @@ func (s *Service) DeployBuild(ctx context.Context, in domain.DeployBuildRequest)
 	evaluate := func(st *domain.State) error {
 		if err := requireProductRead(ctx, st, in.ProductID); err != nil {
 			return err
+		}
+		if !preflight {
+			if err := s.requirePlugin(st, "delivery", in.ProductID); err != nil {
+				return err
+			}
 		}
 		for _, r := range st.DeploymentReceipts {
 			if in.RequestKey != "" && r.ProductID == in.ProductID && r.RequestKey == in.RequestKey {

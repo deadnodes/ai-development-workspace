@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -223,17 +224,30 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return binding, errors.New("invalid agent kit JSON")
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(kitJSON, &fields) != nil || !exactFields(fields, "skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "fill_features_skill", "instructions", "skills") {
+	if json.Unmarshal(kitJSON, &fields) != nil {
 		return binding, errors.New("invalid agent kit fields")
 	}
-	for _, role := range []string{"skill", "delivery_skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "fill_features_skill"} {
+	// A server without the Delivery plugin sends no delivery skill.
+	roles := []string{"skill", "execution_skill", "orchestrator_skill", "worker_skill", "owner_questions_skill", "fill_features_skill"}
+	_, hasDelivery := fields["delivery_skill"]
+	if hasDelivery {
+		roles = append(roles, "delivery_skill")
+	}
+	if !exactFields(fields, append([]string{"instructions", "skills"}, roles...)...) {
+		return binding, errors.New("invalid agent kit fields")
+	}
+	for _, role := range roles {
 		var identity map[string]json.RawMessage
 		if json.Unmarshal(fields[role], &identity) != nil || !exactFields(identity, "name", "content", "sha256") {
 			return binding, errors.New("invalid agent skill fields")
 		}
 	}
 	for index, skill := range agentKit.AllSkills() {
-		if skill.Name != agentguide.Get().AllSkills()[index].Name {
+		known := agentguide.Get().AllSkills()[index].Name
+		if known == agentguide.DeliverySkillName && !hasDelivery {
+			continue
+		}
+		if skill.Name != known {
 			return binding, errors.New("agent kit skill identity is invalid")
 		}
 		digest := sha256.Sum256([]byte(skill.Content))
@@ -336,6 +350,9 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		}
 	}
 	for _, skill := range agentKit.AllSkills() {
+		if skill.Name == "" {
+			continue
+		}
 		for _, target := range []string{path.Join(".agents", "skills", skill.Name, "SKILL.md"), path.Join(".claude", "skills", skill.Name, "SKILL.md")} {
 			pathIndex := -1
 			for i, path := range installPaths() {
@@ -381,6 +398,9 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return Binding{}, err
 	}
 	instructions := fmt.Sprintf("Control Plane: %s\nProduct ID: %s\nMCP server: %s\nBinding: `.release-control.json`.\n\n%s\n\nUse the installed `rcp-handoff` skill for checkpoints, pause and context transfer, and `rcp-delivery` for Feature delivery within existing policy and authority, and `rcp-fill-features` when reviewing unlinked Jira and GitLab work. Record work checkpoints in the Control Plane through MCP; resume the Product/Feature before changing code.\n", endpoint, o.ProductID, o.Name, agentKit.Instructions)
+	if !hasDelivery {
+		instructions = strings.Replace(instructions, ", and `rcp-delivery` for Feature delivery within existing policy and authority", "", 1)
+	}
 	instructions += "\n" + roleCalls(binding) + "\n"
 	plans[2].after = []byte(appendBlock(outside, agentsStart, agentsEnd, instructions))
 	plans[11].after = plans[11].before
@@ -407,6 +427,12 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return Binding{}, err
 	}
 	plans[3].after = append(plans[3].after, '\n')
+	if !hasDelivery {
+		// Nothing to install; a copy from an earlier connect stays as it is.
+		plans = slices.DeleteFunc(plans, func(p filePlan) bool {
+			return strings.Contains(filepath.ToSlash(p.relative), "/"+agentguide.DeliverySkillName+"/")
+		})
+	}
 	hookSnapshot, hookErr := installHookFiles(ctx, o, endpoint)
 	if hookErr != nil {
 		return Binding{}, hookErr

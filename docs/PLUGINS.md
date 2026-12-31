@@ -2,7 +2,7 @@
 
 RCP keeps the knowledge about each Feature and the decisions of people and agents, so that anyone can learn why something was done this way and not only what the code does.
 
-Status: accepted design. The lookup work in step 1 is in progress in its own session. Step 2 is done. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
+Status: accepted design. Jenkins, Builds and Delivery can be switched off on the server; the page still shows the buttons of Builds and Delivery until the next change. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
 
 ## Core, always on
 
@@ -13,14 +13,14 @@ Status: accepted design. The lookup work in step 1 is in progress in its own ses
 
 ## Parts of RCP that become plugins
 
-This table maps existing parts of RCP to the planned plugins. Jenkins and Jira are plugins today; the others move in later steps.
+This table is the target. Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
 | `github`, `gitlab` (later `forgejo`, `gitea`, `bitbucket`) | | Git interface, history, reviews |
 | `jira` (done) | | Reads issue title and status; the role stays with the agent |
 | `jenkins` | | Watched jobs and their builds |
-| `builds` | git | Build profiles, pipelines, CI triage |
+| `builds` | | Build profiles, pipelines, CI triage |
 | `delivery` | builds | Deployments, compositions, GitOps writes |
 | `candidate-dev` | delivery, workers | Reservation, baseline, restoration |
 | `releases` | delivery | Scenarios, candidates, production promotion |
@@ -31,7 +31,9 @@ This table maps existing parts of RCP to the planned plugins. Jenkins and Jira a
 | `code-index`, `intelligence` | | Code map; AI tasks |
 | `workspace`, `external-systems` | | Local checkouts; systems outside RCP |
 
-`git` in "Needs" means any git host that is on. Forgejo builds stay in `builds`: the build service and the git host are configured separately today.
+Forgejo builds stay in `builds`: the build service and the git host are configured separately today.
+
+Until the later steps, two switches cover more than their row says. Builds also covers `registry` and `workers`. Delivery also covers `candidate-dev`, `releases` and `runtime`. Components, environments and Git reading are core and stay when both are off.
 
 ## Contract
 
@@ -42,6 +44,9 @@ type Plugin struct {
     ID, Title, About string
     Page        string                       // path below web/static
     InUse       func(*domain.State) bool
+    Needs       []string                     // plugin IDs
+    Owns        Owns                         // command, tool, route, skill, status names
+    Busy        func(*domain.State, string) string // running work for Product or all
     Connections []ConnectionKind
     Actions     []Action
     Jobs        []Job
@@ -50,10 +55,8 @@ type Plugin struct {
 }
 ```
 
-These parts are agreed and come with the first plugin that needs them:
+These parts are agreed for later plugins:
 
-- needed plugins: Settings says "Delivery is stopped: needs Builds", and it returns together with Builds;
-- a busy check: if a build or deployment is running, the switch is refused with its name, because nobody would finish or check it;
 - own HTTP routes, MCP tools, skills and settings;
 - Git, build and GitOps interfaces that a connection client may implement, so a read-only host has no stub methods. An unknown connection kind then becomes an error; today it silently becomes GitHub.
 
@@ -65,7 +68,7 @@ One runner starts the plugin jobs. A job that fails, panics or times out is logg
 
 ## Switching
 
-`set_plugin` (instance administrator) stores the choice for the installation, `set_product_plugin` (whoever may change the Product's visibility) for one Product. It takes effect without a restart. A plugin works when it is on and everything it needs works.
+`set_plugin` (instance administrator) stores the choice for the installation, `set_product_plugin` (whoever may change the Product's visibility) for one Product. It takes effect without a restart; only an open `release-control mcp` session (`--data` or `--url`) lists its tools once and must be reopened. A plugin works when it is on and everything it needs works.
 
 When a plugin is off:
 
@@ -74,6 +77,8 @@ When a plugin is off:
 - its jobs do not start;
 - its commands answer `Plugin "Jenkins" is off. An administrator can switch it on in Settings.`;
 - its records, connections and grants stay and return when it is switched on. Data in core records, such as issue titles, stays visible.
+
+Switching off is refused while that plugin or an enabled dependent has work in progress. For Builds that is a build, a worker job or a publication; for Delivery a deployment, an operation that writes GitOps, a reserved candidate Dev or a promotion a worker holds. The installation switch looks at every Product, the Product switch only at its own. Signatures that wait do not block: they continue after switching on.
 
 ## Upgrade
 
@@ -102,9 +107,9 @@ The Feature page opens on Delivery graph. Work & history keeps the goal, decisio
 
 Every PR works alone. Sizes are estimates in changed lines with tests.
 
-1. **"Why" lookup and decision fields** (700, own session, in progress): rejected options, what the decision replaces, who confirmed it, link to the change.
+1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
-3. **`builds`, `delivery`** (1,500). First only described by the contract and switched; code moves to its own package when next edited. A GitLab-only installation loses the extra buttons here.
+3. **`builds`, `delivery`** (server part done, page part next). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. An installation that only reads Git has no build or delivery tools.
 4. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 

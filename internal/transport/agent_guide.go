@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"releasecontrol/internal/agentguide"
@@ -24,8 +25,8 @@ func registerAgentGuideRoutes(mux routeRegistrar, service Service) {
 			return
 		}
 		kit := agentguide.Get()
-		kit.Instructions = pluginInstructions(kit.Instructions, active)
-		write(w, 200, kit)
+		kit.Instructions = pluginInstructions(kit.Instructions, active, allPlugins(service))
+		write(w, 200, visibleKit(kit, active, allPlugins(service)))
 	})
 }
 func registerAgentGuideTools(server *mcp.Server, service Service, instructions string, active []plugin.Plugin) {
@@ -45,12 +46,15 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 			}
 		}
 		kit.Instructions = instructions
-		return nil, kit, nil
+		return nil, visibleKit(kit, active, allPlugins(service)), nil
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_agent_skill", Description: "Fetch a built-in or Product skill by exact name, including Markdown, any supporting files and checksums."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		Name      string `json:"name"`
 		ProductID string `json:"product_id,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
+		if owner, owned := pluginOwned(allPlugins(service), "skill", in.Name); owned && !pluginActive(active, owner.ID) {
+			return nil, nil, offPlugin(owner)
+		}
 		if guide != nil {
 			value, err := guide.AgentSkill(ctx, in.ProductID, in.Name)
 			return nil, value, err
@@ -93,9 +97,12 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 		Name string `json:"name,omitempty"`
 		Area string `json:"area,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
-		return nil, agentguide.ToolGuideWith(in.Name, in.Area, pluginGuides(active)), nil
+		return nil, agentguide.ToolGuideFiltered(in.Name, in.Area, pluginGuides(active), blockedGuides(allPlugins(service), active)), nil
 	})
 	for _, skill := range agentguide.Get().AllSkills() {
+		if owner, owned := pluginOwned(allPlugins(service), "skill", skill.Name); owned && !pluginActive(active, owner.ID) {
+			continue
+		}
 		resource := struct{ name, uri string }{skill.Name, "rcp://skills/" + skill.Name + "/SKILL.md"}
 		skill, _ := agentguide.Lookup(resource.name)
 		meta := mcp.Meta{"sha256": skill.SHA256}
@@ -103,4 +110,13 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: resource.uri, MIMEType: "text/markdown", Text: skill.Content, Meta: meta}}}, nil
 		})
 	}
+}
+
+func visibleKit(kit agentguide.Kit, active, all []plugin.Plugin) agentguide.Kit {
+	if !slices.ContainsFunc(all, func(p plugin.Plugin) bool { return p.ID == "delivery" }) || pluginActive(active, "delivery") {
+		return kit
+	}
+	kit.DeliverySkill = agentguide.Skill{}
+	kit.Skills = slices.DeleteFunc(kit.Skills, func(skill agentguide.SkillSummary) bool { return skill.Name == agentguide.DeliverySkillName })
+	return kit
 }

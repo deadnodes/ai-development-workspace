@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -38,8 +39,11 @@ func (r *pluginRuntime) update(key string, change func(*pluginJobStatus)) {
 
 type pluginOffMessage string
 
-func (e pluginOffMessage) Error() string { return string(e) }
-func (pluginOffMessage) Unwrap() error   { return domain.ErrValidation }
+var ErrPluginOff = errors.New("plugin is off")
+
+func (e pluginOffMessage) Error() string      { return string(e) }
+func (pluginOffMessage) Unwrap() error        { return domain.ErrValidation }
+func (pluginOffMessage) Is(target error) bool { return target == ErrPluginOff }
 
 func (s *Service) ConfigurePlugins(config plugins.Config) {
 	s.plugins = plugins.All(config)
@@ -79,21 +83,97 @@ func (s *Service) pluginForConnectionKind(kind string) (plugin.Plugin, plugin.Co
 	return plugin.Plugin{}, plugin.ConnectionKind{}, false
 }
 
-func pluginOffError(st *domain.State, p plugin.Plugin, productID string) error {
-	if !plugin.InstallationOn(st, p) {
-		return pluginOffMessage(fmt.Sprintf("Plugin %q is off. An administrator can switch it on in Settings.", p.Title))
+func (s *Service) pluginOffError(st *domain.State, p plugin.Plugin, productID string) error {
+	all := plugin.List(s.plugins)
+	if !all.On(st, p, "") {
+		return pluginOffMessage(plugin.OffText(p))
 	}
-	if productID != "" && !plugin.On(st, p, productID) {
-		return pluginOffMessage(fmt.Sprintf("Plugin %q is off for this Product. It can be switched on in Settings.", p.Title))
+	if productID != "" && !all.On(st, p, productID) {
+		return pluginOffMessage(plugin.ProductOffText(p))
 	}
 	return nil
+}
+
+func (s *Service) requirePlugin(st *domain.State, pluginID, productID string) error {
+	p, ok := s.pluginByID(pluginID)
+	if !ok {
+		return nil
+	}
+	return s.pluginOffError(st, p, productID)
+}
+
+func (s *Service) commandPluginError(st *domain.State, c domain.Command) error {
+	p, owned := s.pluginForCommand(c.Action)
+	if !owned {
+		return nil
+	}
+	productID := commandProduct(st, c)
+	if err := s.pluginOffError(st, p, productID); err != nil {
+		return err
+	}
+	if productID == "" {
+		for _, product := range st.Products {
+			if !plugin.List(s.plugins).On(st, p, product.ID) {
+				return invalid("product_id, feature_id or integration_id required")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) preflightPlugin(ctx context.Context, pluginID, productID string) error {
+	if _, ok := s.pluginByID(pluginID); !ok {
+		return nil
+	}
+	return s.view(ctx, func(st *domain.State) error {
+		if err := requireProductRead(ctx, st, productID); err != nil {
+			return err
+		}
+		return s.requirePlugin(st, pluginID, productID)
+	})
+}
+
+func (s *Service) pluginEnabledFor(ctx context.Context, pluginID, productID string) bool {
+	if _, ok := s.pluginByID(pluginID); !ok {
+		return true
+	}
+	on := false
+	_ = s.view(ctx, func(st *domain.State) error { on = s.Enabled(st, pluginID, productID); return nil })
+	return on
+}
+
+func (s *Service) pluginForCommand(name string) (plugin.Plugin, bool) {
+	for _, p := range s.plugins {
+		if slices.Contains(p.Owns.Commands, name) {
+			return p, true
+		}
+	}
+	return plugin.Plugin{}, false
+}
+
+func (s *Service) pluginForSkill(name string) (plugin.Plugin, bool) {
+	for _, p := range s.plugins {
+		if slices.Contains(p.Owns.Skills, name) {
+			return p, true
+		}
+	}
+	return plugin.Plugin{}, false
+}
+
+func (s *Service) pluginNeeds(p plugin.Plugin, id string) bool {
+	for _, need := range p.Needs {
+		if need == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) ActivePlugins(ctx context.Context) ([]plugin.Plugin, error) {
 	active := []plugin.Plugin{}
 	err := s.view(ctx, func(st *domain.State) error {
 		for _, p := range s.plugins {
-			if plugin.InstallationOn(st, p) {
+			if plugin.List(s.plugins).On(st, p, "") {
 				active = append(active, p)
 			}
 		}
@@ -136,6 +216,8 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		CanSetProduct       bool                    `json:"can_set_product"`
 		Connections         []plugin.ConnectionKind `json:"connection_kinds"`
 		Jobs                []pluginJobStatus       `json:"jobs,omitempty"`
+		Needs               []string                `json:"needs,omitempty"`
+		StoppedBy           string                  `json:"stopped_by,omitempty"`
 		ExistingConnections []connectionInfo        `json:"existing_connections,omitempty"`
 	}
 	var out []listedPlugin
@@ -155,9 +237,16 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		canProduct := product != nil && maySetProductVisibility(ctx, product)
 		out = make([]listedPlugin, 0, len(s.plugins))
 		for _, p := range s.plugins {
-			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: plugin.InstallationOn(st, p), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections}
+			all := plugin.List(s.plugins)
+			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: all.On(st, p, ""), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections}
+			for _, need := range p.Needs {
+				if dependency, ok := all.ByID(need); ok {
+					row.Needs = append(row.Needs, dependency.Title)
+				}
+			}
+			row.StoppedBy = all.StoppedBy(st, p, productID)
 			if product != nil {
-				on := plugin.On(st, p, product.ID)
+				on := all.On(st, p, product.ID)
 				row.ProductOn = &on
 			}
 			if admin {
@@ -205,7 +294,7 @@ func (s *Service) RunPluginJobs(ctx context.Context) {
 					}
 					on := false
 					err := s.view(ctx, func(st *domain.State) error {
-						on = plugin.InstallationOn(st, p)
+						on = plugin.List(s.plugins).On(st, p, "")
 						return nil
 					})
 					if err != nil {
@@ -289,7 +378,10 @@ func (s *Service) UpdateScoped(ctx context.Context, scope domain.StateMutationSc
 
 func (s *Service) Enabled(st *domain.State, pluginID, productID string) bool {
 	p, ok := s.pluginByID(pluginID)
-	return ok && plugin.On(st, p, productID)
+	if !ok {
+		return true
+	}
+	return plugin.List(s.plugins).On(st, p, productID)
 }
 
 func (s *Service) GrantedConnection(st *domain.State, id, productID string) (*domain.GitHubConnection, error) {

@@ -83,7 +83,7 @@ func (s *Service) restorationWriteNow() time.Time {
 	return time.Now().UTC()
 }
 func New(store Store) *Service {
-	s := &Service{historyPausedUntil: map[string]time.Time{}, branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1), pluginRuntime: &pluginRuntime{jobs: map[string]pluginJobStatus{}}, plugins: plugins.All(plugins.Config{})}
+	s := &Service{historyPausedUntil: map[string]time.Time{}, branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1), pluginRuntime: &pluginRuntime{jobs: map[string]pluginJobStatus{}}, plugins: plugins.Default(plugins.Config{})}
 	s.codeMemory = &memoryCodeIndexes{view: s.view, records: make(map[codeMemoryKey]codeMemoryRecord)}
 	return s
 }
@@ -213,11 +213,21 @@ func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 		}
 		request.runtimeFreshnessSnapshot = freshness
 	}
-	wrapped := commandAuthorizationStore{Store: s.store, command: c}
+	wrapped := commandAuthorizationStore{Store: s.store, owner: s, command: c}
 	if _, a, ok := s.pluginForAction(c.Action); ok {
 		wrapped.action = &a
 	}
 	request.store = wrapped
+	if _, owned := s.pluginForCommand(c.Action); owned {
+		if err := s.view(ctx, func(st *domain.State) error {
+			if err := authorizeCommand(ctx, *st, c, true); err != nil {
+				return err
+			}
+			return s.commandPluginError(st, c)
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if _, authenticated := auth.FromContext(ctx); authenticated {
 		if err := request.store.(commandAuthorizationStore).authorizePreflight(ctx); err != nil {
 			return nil, err
@@ -302,7 +312,7 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 		apply := applyPlugin
 		applyPlugin = func(st *domain.State, c domain.Command, m domain.Meta) (any, error) {
 			// Here the command has the Product of its Feature or Integration.
-			if err := pluginOffError(st, p, c.ProductID); err != nil {
+			if err := s.pluginOffError(st, p, c.ProductID); err != nil {
 				return nil, err
 			}
 			return apply(st, c, m)
@@ -313,7 +323,7 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 		authorized.checkCreationIdentity = true
 		store = authorized
 	} else {
-		wrapped := commandAuthorizationStore{Store: store, command: c, checkCreationIdentity: true}
+		wrapped := commandAuthorizationStore{Store: store, owner: s, command: c, checkCreationIdentity: true}
 		wrapped.action = pluginAction
 		store = wrapped
 	}

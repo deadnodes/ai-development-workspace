@@ -139,8 +139,9 @@ func TestBothSkillIdentitiesAndChecksumsValidatedBeforeWrites(t *testing.T) {
 		name      string
 		change    func(*agentguide.Kit)
 		duplicate bool
+		nullField bool
 	}{
-		{name: "missing delivery", change: func(k *agentguide.Kit) { k.DeliverySkill = agentguide.Skill{} }},
+		{name: "null delivery", change: func(k *agentguide.Kit) { k.DeliverySkill = agentguide.Skill{} }, nullField: true},
 		{name: "missing handoff", change: func(k *agentguide.Kit) { k.Skill = agentguide.Skill{} }},
 		{name: "duplicate identity", change: func(k *agentguide.Kit) { k.DeliverySkill = k.Skill }},
 		{name: "path identity", change: func(k *agentguide.Kit) { k.DeliverySkill.Name = "../rcp-delivery" }},
@@ -171,6 +172,8 @@ func TestBothSkillIdentitiesAndChecksumsValidatedBeforeWrites(t *testing.T) {
 				data, _ := json.Marshal(kit)
 				if tc.duplicate {
 					data = append([]byte(`{"delivery_skill":null,`), data[1:]...)
+				} else if tc.nullField {
+					data = append([]byte(`{"delivery_skill":null,`), data[1:]...)
 				}
 				w.Write(data)
 			}))
@@ -182,6 +185,61 @@ func TestBothSkillIdentitiesAndChecksumsValidatedBeforeWrites(t *testing.T) {
 			requireEmptyWorkspace(t, root)
 		})
 	}
+}
+
+func TestConnectAndDoctorWithoutDeliverySkill(t *testing.T) {
+	t.Setenv("RCP_KIT_TEST_TOKEN", "kit-token")
+	kit := agentguide.Get()
+	kit.DeliverySkill = agentguide.Skill{}
+	kit.Instructions = agentguide.VisibleInstructions(kit.Instructions, false, false)
+	server := kitServer(t, 1, "kit-token", kit)
+	root := t.TempDir()
+	const existing = "user-owned delivery skill\n"
+	writeFile(t, root, ".agents/skills/rcp-delivery/SKILL.md", existing)
+	if _, err := Install(context.Background(), Options{URL: server.URL, Workspace: root, ProductID: "p0", Harness: "both", TokenEnv: "RCP_KIT_TEST_TOKEN"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readFile(t, root, ".agents/skills/rcp-delivery/SKILL.md")); got != existing {
+		t.Fatal("existing delivery skill changed")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/skills/rcp-delivery/SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("delivery skill unexpectedly installed: %v", err)
+	}
+	for _, file := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if strings.Contains(string(readFile(t, root, file)), "rcp-delivery") {
+			t.Fatalf("%s mentions missing delivery skill", file)
+		}
+	}
+	var output bytes.Buffer
+	_ = RunDoctor(context.Background(), []string{"--url", server.URL, "--workspace", root, "--product-id", "p0", "--token-env", "RCP_KIT_TEST_TOKEN"}, &output)
+	for _, check := range []string{"OK codex installed skill checksums", "OK claude installed skill checksums"} {
+		if !strings.Contains(output.String(), check) {
+			t.Fatalf("doctor rejected kit without delivery skill: %s", output.String())
+		}
+	}
+}
+
+func TestConnectWithoutDeliveryStillRequiresOtherKitFields(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	kit := agentguide.Get()
+	kit.DeliverySkill = agentguide.Skill{}
+	fields := map[string]json.RawMessage{}
+	data, err := json.Marshal(kit)
+	if err != nil || json.Unmarshal(data, &fields) != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "worker_skill")
+	data, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	defer server.Close()
+	root := t.TempDir()
+	if _, err := Install(context.Background(), Options{URL: server.URL, Workspace: root, ProductID: "p0"}); err == nil || !strings.Contains(err.Error(), "invalid agent kit fields") {
+		t.Fatalf("missing worker skill accepted: %v", err)
+	}
+	requireEmptyWorkspace(t, root)
 }
 
 func TestAllProjectPathsRollbackAtEveryReplacement(t *testing.T) {

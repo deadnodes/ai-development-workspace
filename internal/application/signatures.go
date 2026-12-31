@@ -180,7 +180,7 @@ func (s *Service) SignBuildsOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if b.Status != "SUCCEEDED" || b.SigningStatus != "PENDING" || b.RestoreQuarantined || time.Now().Before(b.SigningNextAttemptAt) {
+		if !s.Enabled(&snapshot, "builds", b.ProductID) || b.Status != "SUCCEEDED" || b.SigningStatus != "PENDING" || b.RestoreQuarantined || time.Now().Before(b.SigningNextAttemptAt) {
 			continue
 		}
 		p, ok := a.config.Profile(b.ProfileID)
@@ -338,6 +338,9 @@ func (s *Service) SignArtifact(ctx context.Context, in domain.SignArtifactReques
 	if e := s.authorizeProductMutation(ctx, "write", in.ProductID); e != nil {
 		return out, e
 	}
+	if e := s.preflightPlugin(ctx, "builds", in.ProductID); e != nil {
+		return out, e
+	}
 	a := s.builds
 	if a == nil || a.config.Signing == nil {
 		return out, invalid("signing disabled")
@@ -399,6 +402,9 @@ func (s *Service) SignArtifact(ctx context.Context, in domain.SignArtifactReques
 		return out, invalid("artifact observation unavailable")
 	}
 	e = s.store.Update(ctx, func(st *domain.State) error {
+		if err := s.requirePlugin(st, "builds", in.ProductID); err != nil {
+			return err
+		}
 		if yes, e := replay(st); yes {
 			return e
 		}
@@ -416,14 +422,21 @@ func (s *Service) SignArtifact(ctx context.Context, in domain.SignArtifactReques
 func (s *Service) signArtifactsOnce(ctx context.Context) error {
 	a := s.builds
 	var records []domain.ArtifactSignature
-	if e := s.view(ctx, func(st *domain.State) error { records = cloneSigning(st.ArtifactSignatures); return nil }); e != nil {
+	enabled := make(map[string]bool)
+	if e := s.view(ctx, func(st *domain.State) error {
+		records = cloneSigning(st.ArtifactSignatures)
+		for _, record := range records {
+			enabled[record.ProductID] = s.Enabled(st, "builds", record.ProductID)
+		}
+		return nil
+	}); e != nil {
 		return e
 	}
 	for _, record := range records {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if record.Status != "PENDING" || time.Now().Before(record.NextAttemptAt) {
+		if !enabled[record.ProductID] || record.Status != "PENDING" || time.Now().Before(record.NextAttemptAt) {
 			continue
 		}
 		p, ok := a.config.Profile(record.Request.ProfileID)

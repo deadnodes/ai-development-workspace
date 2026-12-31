@@ -110,8 +110,9 @@ func TestFillFeaturesSkillAndServerInstruction(t *testing.T) {
 			t.Fatalf("fill features skill missing %q", rule)
 		}
 	}
-	ownerRule := workflowInstructions[:strings.Index(workflowInstructions, "wakes the orchestrator once")+len("wakes the orchestrator once")]
-	if !strings.HasPrefix(Instructions, DecisionInstructions) || !strings.Contains(Instructions[:4096], ownerRule) {
+	const ownerRuleEnd = "wakes the orchestrator once"
+	end := strings.Index(Instructions, ownerRuleEnd)
+	if !strings.HasPrefix(Instructions, DecisionInstructions) || end < 0 || end+len(ownerRuleEnd) > 4096 {
 		t.Fatal("decision and owner questions instructions must fit the client window")
 	}
 }

@@ -231,6 +231,9 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 	if e := s.authorizeProductMutation(ctx, "write", in.ProductID); e != nil {
 		return out, e
 	}
+	if e := s.preflightPlugin(ctx, "builds", in.ProductID); e != nil {
+		return out, e
+	}
 	a := s.builds
 	if a == nil {
 		return out, invalid("builds not configured")
@@ -319,6 +322,9 @@ func (s *Service) QueueBuild(ctx context.Context, in domain.QueueBuildRequest) (
 	e = s.store.Update(ctx, func(st *domain.State) error {
 		if !productExists(st, in.ProductID) {
 			return missing("product", in.ProductID)
+		}
+		if err := s.requirePlugin(st, "builds", in.ProductID); err != nil {
+			return err
 		}
 		// Recheck atomically in case another request bound the key during I/O.
 		if found, err := replay(st); found {
@@ -1160,14 +1166,25 @@ func (s *Service) RunBuilds(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := s.DispatchDeploymentsOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("deployment observation failed", "error", delivery.SafeRolloutReason(err.Error()))
+		buildsOn, deliveryOn := true, true
+		if err := s.view(ctx, func(st *domain.State) error {
+			buildsOn, deliveryOn = s.Enabled(st, "builds", ""), s.Enabled(st, "delivery", "")
+			return nil
+		}); err != nil {
+			buildsOn, deliveryOn = false, false
 		}
-		if err := s.DispatchBuildsOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("build queue observation failed")
+		if deliveryOn {
+			if err := s.DispatchDeploymentsOnce(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("deployment observation failed", "error", delivery.SafeRolloutReason(err.Error()))
+			}
 		}
-		if err := s.SignBuildsOnce(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("signing observation failed")
+		if buildsOn {
+			if err := s.DispatchBuildsOnce(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("build queue observation failed")
+			}
+			if err := s.SignBuildsOnce(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("signing observation failed")
+			}
 		}
 		select {
 		case <-ctx.Done():

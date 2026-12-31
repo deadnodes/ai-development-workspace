@@ -322,6 +322,9 @@ func (s *Service) ClaimWorker(ctx context.Context, p workerconfig.Principal, in 
 		if !s.externalWorkers.Current(p, now) || !p.Allows(in.ProductID, in.RepositoryID, in.Capability, now) {
 			return invalid("worker scope expired")
 		}
+		if err := s.requirePlugin(st, "builds", in.ProductID); err != nil {
+			return err
+		}
 		for i := range st.WorkerJobs {
 			j := &st.WorkerJobs[i]
 			if j.ProductID != in.ProductID || j.Inputs.RepositoryID != in.RepositoryID || j.Capability != in.Capability || in.RecipeID != "" && (j.Inputs.RecipeID != in.RecipeID || j.Inputs.RecipeHash != in.RecipeHash) {

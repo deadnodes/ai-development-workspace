@@ -12,6 +12,7 @@ import (
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/imagesigning"
 	"releasecontrol/internal/imagesigning/signingtest"
+	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/providers/forgejo"
 	"strings"
 	"testing"
@@ -94,6 +95,108 @@ func gatedSigningFixture(t *testing.T) (*Service, *memoryStore, *signingtest.Fix
 	}
 	return s, m, f, b
 }
+
+func twoProductSigningFixture(t *testing.T) (*Service, *memoryStore, *signingtest.Fixture, domain.Build, domain.Build) {
+	t.Helper()
+	s, m, f, provider, first := signingFixture(t)
+	cfg := cloneSigning(*s.builds.config)
+	secondProfile := cfg.Profiles[0]
+	secondProfile.ID = "app-q"
+	secondProfile.ProductID = "q"
+	cfg.Profiles = append(cfg.Profiles, secondProfile)
+	registry := s.builds.registry
+	if err := s.ConfigureBuilds(&cfg, provider, registry); err != nil {
+		t.Fatal(err)
+	}
+	s.builds.signer = imagesigning.NewWithClient(f.Client())
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true})
+	second := cloneSigning(first)
+	second.ID = "q-build"
+	second.ProductID = "q"
+	second.ProfileID = secondProfile.ID
+	second.AuthorityHash = s.builds.buildHashes[secondProfile.ID]
+	second.SourceSHA = strings.Repeat("b", 40)
+	digest := f.Image(second.SourceSHA)
+	u, _ := url.Parse(f.Registry.URL)
+	second.Images = []domain.BuildImage{{ID: "app", Digest: digest, ImageRef: u.Host + "/o/r:main-bbbbbbbb@" + digest}}
+	if err := m.Update(context.Background(), func(st *domain.State) error {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "q"}, Name: "Second"})
+		st.Builds = append(st.Builds, second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s, m, f, first, second
+}
+
+func TestSignBuildsSkipsOffProductUntilEnabled(t *testing.T) {
+	s, m, f, first, second := twoProductSigningFixture(t)
+	ctx := context.Background()
+	if err := m.Update(ctx, func(st *domain.State) error {
+		st.PluginChoices = append(st.PluginChoices, domain.PluginChoice{PluginID: "builds", Meta: domain.Meta{ProductID: "p"}, Enabled: false})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SignBuildsOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotFirst, gotSecond := getBuild(t, s, first), getBuild(t, s, second)
+	if gotFirst.SigningStatus != "PENDING" || gotFirst.SigningAttempts != 0 || len(gotFirst.Signatures) != 0 || gotSecond.SigningStatus != "SIGNED" || f.Signs == 0 {
+		t.Fatalf("off=%+v on=%+v signs=%d", gotFirst, gotSecond, f.Signs)
+	}
+	firstSigns := f.Signs
+	if err := m.Update(ctx, func(st *domain.State) error { st.PluginChoices[0].Enabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SignBuildsOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gotFirst = getBuild(t, s, first)
+	if gotFirst.SigningStatus != "SIGNED" || len(gotFirst.Signatures) != 1 || f.Signs <= firstSigns {
+		t.Fatalf("resumed=%+v signs=%d", gotFirst, f.Signs)
+	}
+}
+
+func TestSignArtifactsSkipsOffProductUntilEnabled(t *testing.T) {
+	s, m, f, first, second := twoProductSigningFixture(t)
+	ctx := context.Background()
+	var receipts []domain.ArtifactSignature
+	for _, b := range []domain.Build{first, second} {
+		u, _ := url.Parse(f.Registry.URL)
+		receipt, err := s.SignArtifact(ctx, domain.SignArtifactRequest{ProductID: b.ProductID, ProfileID: b.ProfileID, ImageID: "app", ImageRef: u.Host + "/o/r@" + b.Images[0].Digest, KeyIDs: []string{"prod"}, Reason: "explicit acceptance", RequestKey: "backfill"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipts = append(receipts, receipt)
+	}
+	if err := m.Update(ctx, func(st *domain.State) error {
+		for i := range st.Builds {
+			st.Builds[i].SigningStatus = ""
+		}
+		st.PluginChoices = append(st.PluginChoices, domain.PluginChoice{PluginID: "builds", Meta: domain.Meta{ProductID: "p"}, Enabled: false})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SignBuildsOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m.state.ArtifactSignatures[0].Status != "PENDING" || m.state.ArtifactSignatures[0].Attempts != 0 || m.state.ArtifactSignatures[1].Status != "SIGNED" || f.Signs == 0 {
+		t.Fatalf("receipts after off: %+v, signs=%d", m.state.ArtifactSignatures, f.Signs)
+	}
+	firstSigns := f.Signs
+	if err := m.Update(ctx, func(st *domain.State) error { st.PluginChoices[0].Enabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SignBuildsOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m.state.ArtifactSignatures[0].ID != receipts[0].ID || m.state.ArtifactSignatures[0].Status != "SIGNED" || f.Signs <= firstSigns {
+		t.Fatalf("receipts after on: %+v, signs=%d", m.state.ArtifactSignatures, f.Signs)
+	}
+}
+
 func TestSigningDispatcherAndDeployVerification(t *testing.T) {
 	s, _, f, _, b := signingFixture(t)
 	ctx := context.Background()

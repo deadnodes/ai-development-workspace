@@ -27,6 +27,9 @@ func (s *Service) observeBuildSecurity(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if !s.Enabled(&snap, "builds", b.ProductID) {
+			continue
+		}
 		p, ok := a.config.Profile(b.ProfileID)
 		if b.Status != "SUCCEEDED" || b.RestoreQuarantined || !ok || !p.RequireSecurityGate || (b.SecurityStatus != "" && b.SecurityStatus != "PENDING") {
 			continue

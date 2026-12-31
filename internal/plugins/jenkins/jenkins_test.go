@@ -135,7 +135,7 @@ func (h *testHost) UpdateScoped(_ context.Context, _ domain.StateMutationScope, 
 	return nil
 }
 func (h *testHost) Enabled(st *domain.State, _ string, productID string) bool {
-	return plugin.On(st, New(nil, 0, 0), productID)
+	return plugin.List{New(nil, 0, 0)}.On(st, New(nil, 0, 0), productID)
 }
 func (h *testHost) GrantedConnection(st *domain.State, id, productID string) (*domain.GitHubConnection, error) {
 	for i := range st.GitHubConnections {

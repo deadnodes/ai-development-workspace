@@ -40,8 +40,20 @@ func (s *Service) executePluginChoice(ctx context.Context, c domain.Command) (an
 			return invalid("unknown plugin %q", input.PluginID)
 		}
 		if c.Action == "set_product_plugin" {
-			if *input.Enabled && !plugin.InstallationOn(st, p) {
+			if *input.Enabled && !plugin.List(s.plugins).On(st, p, "") {
 				return invalid("Plugin %q is off for the installation. An administrator can switch it on in Settings.", p.Title)
+			}
+		}
+		if !*input.Enabled {
+			for _, candidate := range s.plugins {
+				if candidate.ID != p.ID && (!s.Enabled(st, candidate.ID, c.ProductID) || !s.pluginNeeds(candidate, p.ID)) {
+					continue
+				}
+				if candidate.Busy != nil {
+					if running := candidate.Busy(st, c.ProductID); running != "" {
+						return invalid("Plugin %q cannot be switched off: %s is running.", p.Title, running)
+					}
+				}
 			}
 		}
 		at := time.Now().UTC()

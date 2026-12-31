@@ -147,11 +147,13 @@ func (s *Service) queryAgentGuide(ctx context.Context, product string, name *str
 				return err
 			}
 			if record.AgentRoles != nil {
-				copy := *record.AgentRoles
-				roles = &copy
+				roles = record.AgentRoles
 			}
 		}
 		if name != nil {
+			if p, ok := s.pluginForSkill(*name); ok && !s.Enabled(st, p.ID, "") {
+				return missing("agent skill", *name)
+			}
 			if skill, exists := agentguide.Lookup(*name); exists {
 				result = skill
 				return nil

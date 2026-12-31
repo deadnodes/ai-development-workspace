@@ -34,6 +34,21 @@ type ErrorInfo struct {
 	Meaning string `json:"meaning"`
 }
 
+var coreDescriptionsWithoutDelivery = map[string]string{
+	"get_operation":           "Read persisted operation status, step evidence and attention needs.",
+	"get_feature_graph":       "Read a Feature graph of repository links, pull requests, source revisions and recorded checks.",
+	"get_integration_context": "Read implementation context with provider observations for one Integration.",
+}
+
+func CoreDescription(name, full string, delivery bool) string {
+	if !delivery {
+		if short := coreDescriptionsWithoutDelivery[name]; short != "" {
+			return short
+		}
+	}
+	return full
+}
+
 // These are the areas completed in Stage 5A. Fields mirror the oneOf command
 // branches in transport.CommandSchema; shared envelope fields are included.
 var documented = []ToolEntry{
@@ -503,6 +518,34 @@ func ToolGuide(name, area string) any { return ToolGuideWith(name, area, nil) }
 
 func ToolGuideWith(name, area string, pluginEntries []ToolEntry) any {
 	entries := RegistryWith(pluginEntries)
+	return toolGuideFromEntries(name, area, entries)
+}
+
+// ToolGuideFiltered omits entries owned by disabled compiled plugins.
+func ToolGuideFiltered(name, area string, pluginEntries []ToolEntry, blocked map[string]bool) any {
+	entries := RegistryWith(pluginEntries)
+	visible := entries[:0:0]
+	for _, entry := range entries {
+		if !blocked[entry.Kind+":"+entry.Name] {
+			if blocked["mcp_tool:get_environment_state"] {
+				toolName := entry.Name
+				switch toolName {
+				case "GET /api/operations/{id}":
+					toolName = "get_operation"
+				case "GET /api/features/{id}/graph":
+					toolName = "get_feature_graph"
+				case "GET /api/integrations/{id}/context":
+					toolName = "get_integration_context"
+				}
+				entry.Purpose = CoreDescription(toolName, entry.Purpose, false)
+			}
+			visible = append(visible, entry)
+		}
+	}
+	return toolGuideFromEntries(name, area, visible)
+}
+
+func toolGuideFromEntries(name, area string, entries []ToolEntry) any {
 	if name != "" {
 		for _, e := range entries {
 			if e.Name == name || e.Kind+":"+e.Name == name || contains(e.Aliases, name) {

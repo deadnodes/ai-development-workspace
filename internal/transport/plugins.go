@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"releasecontrol/internal/agentguide"
+	"releasecontrol/internal/domain"
 	"releasecontrol/internal/plugin"
 )
 
@@ -14,6 +16,15 @@ type pluginService interface {
 	PluginCatalog() []plugin.Plugin
 	ActivePlugins(context.Context) ([]plugin.Plugin, error)
 	Plugins(context.Context, string) (any, error)
+}
+
+type transportPluginOff string
+
+func (e transportPluginOff) Error() string { return string(e) }
+func (transportPluginOff) Unwrap() error   { return domain.ErrValidation }
+
+func offPlugin(p plugin.Plugin) error {
+	return transportPluginOff(plugin.OffText(p))
 }
 
 func allPlugins(service Service) []plugin.Plugin {
@@ -43,13 +54,65 @@ func pluginGuides(active []plugin.Plugin) []agentguide.ToolEntry {
 	return entries
 }
 
-func pluginInstructions(base string, active []plugin.Plugin) string {
+func pluginInstructions(base string, active, all []plugin.Plugin) string {
+	if _, configured := pluginOwned(all, "tool", "queue_build"); configured {
+		base = agentguide.VisibleInstructions(base, slices.ContainsFunc(active, func(p plugin.Plugin) bool { return p.ID == "builds" }), slices.ContainsFunc(active, func(p plugin.Plugin) bool { return p.ID == "delivery" }))
+	}
 	for _, p := range active {
 		if p.Guide != "" {
 			base += " " + p.Guide
 		}
 	}
 	return base
+}
+
+func pluginOwned(all []plugin.Plugin, kind, name string) (plugin.Plugin, bool) {
+	for _, p := range all {
+		var names []string
+		switch kind {
+		case "tool":
+			names = p.Owns.Tools
+		case "command":
+			names = p.Owns.Commands
+		case "route":
+			names = p.Owns.Routes
+		case "skill":
+			names = p.Owns.Skills
+		case "status":
+			names = p.Owns.Statuses
+		}
+		if slices.Contains(names, name) {
+			return p, true
+		}
+	}
+	return plugin.Plugin{}, false
+}
+
+func pluginActive(active []plugin.Plugin, id string) bool {
+	return slices.ContainsFunc(active, func(p plugin.Plugin) bool { return p.ID == id })
+}
+
+func blockedGuides(all, active []plugin.Plugin) map[string]bool {
+	blocked := map[string]bool{}
+	for _, p := range all {
+		if pluginActive(active, p.ID) {
+			continue
+		}
+		for _, name := range p.Owns.Tools {
+			blocked["mcp_tool:"+name] = true
+		}
+		for _, name := range p.Owns.Commands {
+			blocked["execute_action:"+name] = true
+		}
+		for _, name := range p.Owns.Routes {
+			blocked["http_route:"+name] = true
+		}
+	}
+	if _, configured := pluginOwned(all, "tool", "queue_build"); configured && !pluginActive(active, "builds") && !hasPipelineSource(active) {
+		blocked["mcp_tool:list_pipelines"] = true
+		blocked["http_route:GET /api/pipelines"] = true
+	}
+	return blocked
 }
 
 func registerPluginRoutes(mux routeRegistrar, service Service) {

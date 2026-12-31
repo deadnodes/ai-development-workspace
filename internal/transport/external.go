@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"releasecontrol/internal/agentguide"
 	"releasecontrol/internal/domain"
 )
 
@@ -126,7 +127,7 @@ func (in deployExistingInput) command() domain.Command {
 	}
 	return domain.Command{Action: "deploy_existing_artifact", Actor: defaultActor(in.Actor), IntegrationID: in.IntegrationID, Data: data}
 }
-func registerProviderTools(server *mcp.Server, service Service) {
+func registerProviderTools(server *mcp.Server, service Service, delivery bool) {
 	registerWorkTools(server, service)
 	registerBranchTools(server, service)
 	for _, action := range []string{"claim_execution", "heartbeat_execution", "report_execution", "release_execution", "takeover_execution", "set_desired_state", "create_execution_group", "add_execution_group_member", "remove_execution_group_member", "set_execution_group_harness", "set_product_stalled_timeout", "report_turn_end", "report_turn_start", "claim_execution_event_delivery", "ack_execution_event", "resolve_execution_event", "raise_unstaffed_feature_events"} {
@@ -175,7 +176,7 @@ func registerProviderTools(server *mcp.Server, service Service) {
 		v, e := service.Query(ctx, "get_intelligence_task", in.TaskID)
 		return nil, v, e
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_feature_graph", Description: "Read a feature delivery graph: repository-scoped PR source/target branches, merge evidence, source revisions, compositions, artifacts and deployment observations. Historical reports are distinct from observed runtime; missing runtime is unknown."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	mcp.AddTool(server, &mcp.Tool{Name: "get_feature_graph", Description: agentguide.CoreDescription("get_feature_graph", "Read a feature delivery graph: repository-scoped PR source/target branches, merge evidence, source revisions, compositions, artifacts and deployment observations. Historical reports are distinct from observed runtime; missing runtime is unknown.", delivery)}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		FeatureID string `json:"feature_id"`
 	}) (*mcp.CallToolResult, any, error) {
 		v, e := service.Query(ctx, "get_feature_graph", in.FeatureID)
@@ -191,7 +192,7 @@ func registerProviderTools(server *mcp.Server, service Service) {
 		v, e := service.Query(ctx, "get_product_configuration", in.ProductID)
 		return nil, v, e
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_integration_context", Description: "Read implementation context with provider observations and deployment operations for one integration."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	mcp.AddTool(server, &mcp.Tool{Name: "get_integration_context", Description: agentguide.CoreDescription("get_integration_context", "Read implementation context with provider observations and deployment operations for one integration.", delivery)}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		IntegrationID string `json:"integration_id"`
 	}) (*mcp.CallToolResult, any, error) {
 		v, e := service.Query(ctx, "get_integration_context", in.IntegrationID)
@@ -230,7 +231,7 @@ func registerProviderTools(server *mcp.Server, service Service) {
 		v, e := service.Query(ctx, "get_worker_job", in.JobID)
 		return nil, v, e
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_operation", Description: "Read persisted operation status, step evidence and attention needs. agent_action RESOLVE_CONFLICT returns exact frozen branches/commits and the existing resolution workflow for the requesting agent; RCP does not launch another agent. UNAVAILABLE requires context reconciliation, not a partial resolution. Reconcile is a separate authorized build/GitOps request. Queued or pending does not mean deployed."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	mcp.AddTool(server, &mcp.Tool{Name: "get_operation", Description: agentguide.CoreDescription("get_operation", "Read persisted operation status, step evidence and attention needs. agent_action RESOLVE_CONFLICT returns exact frozen branches/commits and the existing resolution workflow for the requesting agent; RCP does not launch another agent. UNAVAILABLE requires context reconciliation, not a partial resolution. Reconcile is a separate authorized build/GitOps request. Queued or pending does not mean deployed.", delivery)}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		OperationID string `json:"operation_id"`
 	}) (*mcp.CallToolResult, any, error) {
 		v, e := service.Query(ctx, "get_operation", in.OperationID)

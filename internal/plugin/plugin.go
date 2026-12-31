@@ -3,6 +3,7 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"releasecontrol/internal/agentguide"
@@ -14,11 +15,68 @@ type Plugin struct {
 	ID, Title, About string
 	Page             string
 	InUse            func(*domain.State) bool
+	Needs            []string
+	Owns             Owns
+	Busy             func(*domain.State, string) string
 	Connections      []ConnectionKind
 	Actions          []Action
 	Jobs             []Job
 	Pipelines        *PipelineSource
 	Guide            string
+}
+
+// Owns names code that remains in its current package until a later move.
+type Owns struct {
+	Commands []string
+	Tools    []string
+	Routes   []string
+	Skills   []string
+	Statuses []string
+}
+
+type List []Plugin
+
+func (ps List) ByID(id string) (Plugin, bool) {
+	for _, p := range ps {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Plugin{}, false
+}
+
+// On uses one dependency rule for installation and Product surfaces.
+func (ps List) On(st *domain.State, p Plugin, productID string) bool {
+	if !ownChoice(st, p) {
+		return false
+	}
+	if productID != "" {
+		for _, choice := range st.PluginChoices {
+			if choice.PluginID == p.ID && choice.ProductID == productID && !choice.Enabled {
+				return false
+			}
+		}
+	}
+	for _, id := range p.Needs {
+		needed, ok := ps.ByID(id)
+		if !ok || !ps.On(st, needed, productID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (ps List) StoppedBy(st *domain.State, p Plugin, productID string) string {
+	for _, id := range p.Needs {
+		needed, ok := ps.ByID(id)
+		if !ok || !ps.On(st, needed, productID) {
+			if ok {
+				return needed.Title
+			}
+			return id
+		}
+	}
+	return ""
 }
 
 type Field struct {
@@ -73,8 +131,7 @@ type Host interface {
 	Repository(*domain.State, string, string) bool
 }
 
-// InstallationOn returns an explicit installation choice, or the plugin default.
-func InstallationOn(st *domain.State, p Plugin) bool {
+func ownChoice(st *domain.State, p Plugin) bool {
 	for _, choice := range st.PluginChoices {
 		if choice.PluginID == p.ID && choice.ProductID == "" {
 			return choice.Enabled
@@ -83,18 +140,18 @@ func InstallationOn(st *domain.State, p Plugin) bool {
 	return p.InUse != nil && p.InUse(st)
 }
 
-// On also applies a Product's explicit off choice. Product choices cannot
-// override an installation off choice.
-func On(st *domain.State, p Plugin, productID string) bool {
-	if !InstallationOn(st, p) {
-		return false
+func OffText(p Plugin) string {
+	message := fmt.Sprintf("Plugin %q is off. An administrator can switch it on in Settings.", p.Title)
+	for _, need := range p.Needs {
+		message += fmt.Sprintf(" It needs %q.", need)
 	}
-	if productID != "" {
-		for _, choice := range st.PluginChoices {
-			if choice.PluginID == p.ID && choice.ProductID == productID && !choice.Enabled {
-				return false
-			}
-		}
+	return message
+}
+
+func ProductOffText(p Plugin) string {
+	message := fmt.Sprintf("Plugin %q is off for this Product. It can be switched on in Settings.", p.Title)
+	for _, need := range p.Needs {
+		message += fmt.Sprintf(" It needs %q.", need)
 	}
-	return true
+	return message
 }

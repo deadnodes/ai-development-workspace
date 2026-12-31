@@ -118,6 +118,9 @@ func (s *Service) RequestProdPromotion(ctx context.Context, in domain.RequestPro
 	if err := s.authorizeProductMutation(ctx, "write", in.ProductID); err != nil {
 		return out, err
 	}
+	if err := s.preflightPlugin(ctx, "delivery", in.ProductID); err != nil {
+		return out, err
+	}
 	if len(in.BuildIDs) < 1 || len(in.BuildIDs) > 20 || len(strings.TrimSpace(in.OwnerApproval)) == 0 || utf8.RuneCountInString(in.OwnerApproval) > 2000 || len(in.RequestKey) < 16 || len(in.RequestKey) > 128 {
 		return out, invalid("INVALID_REQUEST")
 	}
@@ -146,6 +149,9 @@ func (s *Service) RequestProdPromotion(ctx context.Context, in domain.RequestPro
 	created := false
 	err := s.store.Update(ctx, func(st *domain.State) error {
 		if err := requireProductRead(ctx, st, in.ProductID); err != nil {
+			return err
+		}
+		if err := s.requirePlugin(st, "delivery", in.ProductID); err != nil {
 			return err
 		}
 		for _, p := range st.ProdPromotions {
@@ -355,6 +361,9 @@ func (s *Service) ClaimProdPromotion(ctx context.Context, in domain.ClaimProdPro
 			if err := requireProductRead(ctx, st, in.ProductID); err != nil {
 				return err
 			}
+			if err := s.requirePlugin(st, "delivery", in.ProductID); err != nil {
+				return err
+			}
 			now := s.prodPromotionTime()
 			for _, p := range st.ProdPromotions {
 				if p.ProductID == in.ProductID && p.EnvironmentID == in.EnvironmentID && p.Attempts < 3 &&
@@ -371,6 +380,9 @@ func (s *Service) ClaimProdPromotion(ctx context.Context, in domain.ClaimProdPro
 		if candidate {
 			err = s.store.Update(ctx, func(st *domain.State) error {
 				if err := requireProductRead(ctx, st, in.ProductID); err != nil {
+					return err
+				}
+				if err := s.requirePlugin(st, "delivery", in.ProductID); err != nil {
 					return err
 				}
 				now := s.prodPromotionTime()

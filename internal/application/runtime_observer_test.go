@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugins"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,17 @@ type fakeRuntimeObserver struct {
 	target         delivery.RuntimeTarget
 	evidence       delivery.RuntimeEvidence
 	commit, digest string
+}
+
+type switchingRuntimeObserver struct {
+	*fakeRuntimeObserver
+	switchOff func()
+}
+
+func (o *switchingRuntimeObserver) Observe(ctx context.Context, commit, digest string) delivery.RuntimeEvidence {
+	evidence := o.fakeRuntimeObserver.Observe(ctx, commit, digest)
+	o.switchOff()
+	return evidence
 }
 
 func (f *fakeRuntimeObserver) TargetIdentity() delivery.RuntimeTarget { return f.target }
@@ -52,6 +64,61 @@ func TestRuntimeObserverScopesAndPersistsEvidence(t *testing.T) {
 	}
 	if len(m.state.RuntimeObservations) != 2 || !m.state.RuntimeObservations[1].Healthy {
 		t.Fatal("changed evidence missing")
+	}
+}
+
+func TestRuntimeObserverSkipsOffProductAndResumes(t *testing.T) {
+	st := domain.EmptyState()
+	for _, product := range []string{"p", "p2"} {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: product}})
+		st.Operations = append(st.Operations, domain.ExternalOperation{
+			Meta: domain.Meta{ID: product + "-op", ProductID: product}, EnvironmentID: product + "-env", ApplicationID: product + "-app", Status: "SUCCEEDED",
+			GitOpsResult: &delivery.GitOpsResult{CommitSHA: "commit"}, Artifact: &delivery.ArtifactResult{Digest: "digest"},
+		})
+	}
+	st.PluginChoices = append(st.PluginChoices, domain.PluginChoice{Meta: domain.Meta{ID: "off", ProductID: "p"}, PluginID: "delivery", Enabled: false})
+	store := &memoryStore{state: st}
+	s := New(store)
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
+	a := &fakeRuntimeObserver{target: delivery.RuntimeTarget{ProductID: "p", EnvironmentID: "p-env", ApplicationID: "p-app"}, evidence: delivery.RuntimeEvidence{Details: "observed"}}
+	b := &fakeRuntimeObserver{target: delivery.RuntimeTarget{ProductID: "p2", EnvironmentID: "p2-env", ApplicationID: "p2-app"}, evidence: delivery.RuntimeEvidence{Details: "observed"}}
+	observers := []delivery.RuntimeObserver{a, b}
+	if err := s.ObserveRuntimeOnce(context.Background(), observers); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 0 || b.calls != 1 || len(store.state.RuntimeObservations) != 1 || store.state.RuntimeObservations[0].ProductID != "p2" {
+		t.Fatal("off Product prevented the other observation")
+	}
+	store.state.PluginChoices[0].Enabled = true
+	if err := s.ObserveRuntimeOnce(context.Background(), observers); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 1 || len(store.state.RuntimeObservations) != 2 {
+		t.Fatal("observer did not resume for switched-on Product")
+	}
+}
+
+func TestRuntimeObserverContinuesAfterProductSwitch(t *testing.T) {
+	st := domain.EmptyState()
+	for _, product := range []string{"p", "p2"} {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: product}})
+		st.Operations = append(st.Operations, domain.ExternalOperation{
+			Meta: domain.Meta{ID: product + "-op", ProductID: product}, EnvironmentID: product + "-env", ApplicationID: product + "-app", Status: "SUCCEEDED",
+			GitOpsResult: &delivery.GitOpsResult{CommitSHA: "commit"}, Artifact: &delivery.ArtifactResult{Digest: "digest"},
+		})
+	}
+	store := &memoryStore{state: st}
+	s := New(store)
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
+	a := &switchingRuntimeObserver{fakeRuntimeObserver: &fakeRuntimeObserver{target: delivery.RuntimeTarget{ProductID: "p", EnvironmentID: "p-env", ApplicationID: "p-app"}, evidence: delivery.RuntimeEvidence{Details: "observed"}}, switchOff: func() {
+		store.state.PluginChoices = append(store.state.PluginChoices, domain.PluginChoice{Meta: domain.Meta{ID: "off", ProductID: "p"}, PluginID: "delivery", Enabled: false})
+	}}
+	b := &fakeRuntimeObserver{target: delivery.RuntimeTarget{ProductID: "p2", EnvironmentID: "p2-env", ApplicationID: "p2-app"}, evidence: delivery.RuntimeEvidence{Details: "observed"}}
+	if err := s.ObserveRuntimeOnce(context.Background(), []delivery.RuntimeObserver{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 1 || b.calls != 1 || len(store.state.RuntimeObservations) != 1 || store.state.RuntimeObservations[0].ProductID != "p2" {
+		t.Fatal("switched-off observer stopped the other Product")
 	}
 }
 

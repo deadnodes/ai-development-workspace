@@ -89,14 +89,21 @@ func newServer(service Service, options Options, register func(string)) http.Han
 	})
 	mux.HandleFunc("GET /api/state", stateSnapshot(service))
 	mux.HandleFunc("GET /api/ui-state", uiStateSnapshot(service))
-	mux.HandleFunc("GET /api/statuses", func(w http.ResponseWriter, r *http.Request) { write(w, http.StatusOK, StatusSchema()) })
+	mux.HandleFunc("GET /api/statuses", func(w http.ResponseWriter, r *http.Request) {
+		active, err := activePlugins(r.Context(), service)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		write(w, http.StatusOK, StatusSchemaWith(active, allPlugins(service)))
+	})
 	mux.HandleFunc("GET /api/schema", func(w http.ResponseWriter, r *http.Request) {
 		active, err := activePlugins(r.Context(), service)
 		if err != nil {
 			respond(w, nil, err)
 			return
 		}
-		write(w, http.StatusOK, CommandSchemaFor(active))
+		write(w, http.StatusOK, CommandSchemaWith(active, allPlugins(service)))
 	})
 	mux.HandleFunc("GET /api/features/{id}/context", func(w http.ResponseWriter, r *http.Request) {
 		v, e := service.Resume(r.Context(), r.PathValue("id"))
@@ -132,17 +139,18 @@ func newServer(service Service, options Options, register func(string)) http.Han
 	workerMux := observedMux{http.NewServeMux(), register}
 	registerWorkerRoutes(workerMux, service, options)
 	promoterMux := prodPromoterRoutes(service, options, register)
-	registerBuildRoutes(mux, service)
-	registerPipelineRoutes(mux, service)
+	owned := ownedRouteRegistrar{mux, service}
+	registerBuildRoutes(owned, service)
+	registerPipelineRoutes(owned, service)
 	registerPluginRoutes(mux, service)
-	registerMergeRequestRoutes(mux, service)
-	registerSignatureRoutes(mux, service)
-	registerDeploymentRoutes(mux, service)
-	registerWorkerHistoryRoutes(mux, service)
-	registerQueryRoutes(mux, service)
+	registerMergeRequestRoutes(owned, service)
+	registerSignatureRoutes(owned, service)
+	registerDeploymentRoutes(owned, service)
+	registerWorkerHistoryRoutes(owned, service)
+	registerQueryRoutes(owned, service)
 	registerBackupRoutes(mux, service)
 	registerReviewRoutes(mux, service)
-	registerFlowRoutes(mux, service)
+	registerFlowRoutes(owned, service)
 	registerWorkspaceRoutes(mux, service)
 	registerLocalGitRoutes(mux, service)
 	registerAgentGuideRoutes(mux, service)
@@ -150,7 +158,7 @@ func newServer(service Service, options Options, register func(string)) http.Han
 	if err != nil {
 		slog.Warn("initial plugin catalogue read failed", "error", err)
 	}
-	server := configureMCP(mux, service, options, agentguide.Instructions, initial)
+	server := configureMCP(owned, service, options, agentguide.Instructions, initial)
 	var mcpHandler http.Handler
 	mcpHandler = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return pluginServers.serverFor(r.Context()) }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 12 << 20})
 	registerCodeMode(mux, server, mcpHandler)
@@ -262,7 +270,7 @@ func (discardRoutes) Handle(string, http.Handler)                               
 func (discardRoutes) HandleFunc(string, func(http.ResponseWriter, *http.Request)) {}
 
 func configureMCP(mux routeRegistrar, service Service, options Options, instructions string, active []plugin.Plugin) *mcp.Server {
-	instructions = pluginInstructions(instructions, active)
+	instructions = pluginInstructions(instructions, active, allPlugins(service))
 	server := mcp.NewServer(&mcp.Implementation{Name: "release-control", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: instructions})
 	registerProdPromotions(mux, server, service)
 	registerRuntimeReports(mux, server, service, options)
@@ -287,7 +295,7 @@ func configureMCP(mux routeRegistrar, service Service, options Options, instruct
 		}
 		return nil, nil, errors.New("bounded feature summary reader required; full context is available through the operator HTTP endpoint")
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "execute", Description: "Record one attributed engineering action atomically. Inspect the action-specific input schema. Completion means ready, not released. Check results and handoffs are historical; resolving findings requires a passing rerun for blocking gates. Use create_application, record_integration_revision, plan_composition and select_composition for environment planning. Use assemble_environment to build all selected active revisions into a disposable DEV/TEST composition and queue its asynchronous Git/build/GitOps operation; poll get_operation and resolve persisted conflicts when required. Selecting a composition sets desired intent only; it never merges, builds or deploys. Revision commits are full SHAs supplied by the caller, not yet verified by Git. Use create_github_connection/import_repository/configure_component/configure_environment to configure explicit DEV delivery. refresh_integration_git queues observation; deploy_integration queues a real build/artifact/GitOps operation. Poll get_operation; GitOps application does not imply runtime health. IDs are optional on creates; reuse returned IDs.", InputSchema: CommandSchemaFor(active)}, func(ctx context.Context, request *mcp.CallToolRequest, in domain.Command) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "execute", Description: executeDescription(active, allPlugins(service)), InputSchema: CommandSchemaWith(active, allPlugins(service))}, func(ctx context.Context, request *mcp.CallToolRequest, in domain.Command) (*mcp.CallToolResult, any, error) {
 		// SDK schema normalization traverses generic maps via float64. Preserve
 		// the raw integer CAS before dispatching the shared command.
 		if err := json.Unmarshal(request.Params.Arguments, &in); err != nil {
@@ -303,15 +311,24 @@ func configureMCP(mux routeRegistrar, service Service, options Options, instruct
 		return nil, v, e
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_status_schema", Description: "Controlled status catalog and allowed lifecycle transitions. Server-owned statuses cannot be assigned by clients; readiness checks still apply."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
-		return nil, StatusSchema(), nil
+		return nil, StatusSchemaWith(active, allPlugins(service)), nil
 	})
-	registerProviderTools(server, service)
+	_, deliveryOwned := pluginOwned(allPlugins(service), "tool", "get_environment_state")
+	registerProviderTools(server, service, !deliveryOwned || pluginActive(active, "delivery"))
 	registerBackupTools(server, service)
 	registerReviewTools(server, service)
 	registerFlowTools(server, service)
 	registerWorkspaceTools(server, service)
 	registerLocalGitTools(server, service)
 	registerAgentGuideTools(server, service, instructions, active)
+	var removed []string
+	for _, p := range allPlugins(service) {
+		if !pluginActive(active, p.ID) {
+			removed = append(removed, p.Owns.Tools...)
+		}
+	}
+	server.RemoveTools(removed...)
+	server.AddReceivingMiddleware(removedToolMiddleware(allPlugins(service), active))
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return executeValidationMiddleware(next, allPlugins(service), active)
 	})
@@ -358,19 +375,24 @@ func executeValidationMessageFor(tool string, raw json.RawMessage, active, all [
 	} else {
 		name, _ = input["source"].(string)
 	}
+	if tool == "list_pipelines" && name == "rcp" && !pluginActive(active, "builds") {
+		if p, owned := pluginOwned(all, "tool", "queue_build"); owned {
+			return offPlugin(p).Error()
+		}
+	}
 	for _, p := range all {
 		if slices.ContainsFunc(active, func(on plugin.Plugin) bool { return on.ID == p.ID }) {
 			continue
 		}
-		if tool == "execute" && slices.ContainsFunc(p.Actions, func(a plugin.Action) bool { return a.Name == name }) || tool == "list_pipelines" && p.Pipelines != nil && p.Pipelines.Name == name {
-			return fmt.Sprintf("Plugin %q is off. An administrator can switch it on in Settings.", p.Title)
+		if tool == "execute" && (slices.Contains(p.Owns.Commands, name) || slices.ContainsFunc(p.Actions, func(a plugin.Action) bool { return a.Name == name })) || tool == "list_pipelines" && p.Pipelines != nil && p.Pipelines.Name == name {
+			return plugin.OffText(p)
 		}
 	}
 	if tool != "execute" {
 		return ""
 	}
 	action, _ := input["action"].(string)
-	variants, _ := CommandSchemaFor(active)["oneOf"].([]any)
+	variants, _ := CommandSchemaWith(active, all)["oneOf"].([]any)
 	for _, variant := range variants {
 		properties := variant.(map[string]any)["properties"].(map[string]any)
 		if properties["action"].(map[string]any)["const"] != action {

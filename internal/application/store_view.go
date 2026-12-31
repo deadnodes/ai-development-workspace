@@ -111,6 +111,7 @@ func (s *Service) buildSnapshot(ctx context.Context) (domain.State, error) {
 		for i, b := range st.Builds {
 			out.Builds[i] = copyBuild(b)
 		}
+		out.PluginChoices = slices.Clone(st.PluginChoices)
 		return nil
 	})
 	return out, err

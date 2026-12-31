@@ -278,14 +278,30 @@ func overallPipeline(build domain.Build, stages []domain.PipelineStage) string {
 func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequest) (domain.PipelinePage, error) {
 	out := domain.PipelinePage{Items: []domain.Pipeline{}, Profiles: []string{}, Environments: []string{}}
 	in.Query = strings.TrimSpace(in.Query)
-	if in.Source == "" {
-		in.Source = "rcp"
-	}
 	if in.ProductID == "" || in.Limit < 0 || in.Limit > 100 || utf8.RuneCountInString(in.Query) > 128 || in.Status != "" && !pipelineStatuses[in.Status] {
 		return out, invalid("invalid pipeline list scope or bounds")
 	}
 	if e := authorize(ctx, "read", in.ProductID); e != nil {
 		return out, e
+	}
+	if in.Source == "" {
+		in.Source = "rcp"
+		if err := s.view(ctx, func(st *domain.State) error {
+			if err := requireProductRead(ctx, st, in.ProductID); err != nil {
+				return err
+			}
+			if !s.Enabled(st, "builds", in.ProductID) {
+				for _, p := range s.plugins {
+					if p.Pipelines != nil && s.Enabled(st, p.ID, in.ProductID) {
+						in.Source = p.Pipelines.Name
+						break
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return out, err
+		}
 	}
 	if in.Limit == 0 {
 		in.Limit = 20
@@ -305,7 +321,7 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 			if err := requireProductRead(ctx, st, in.ProductID); err != nil {
 				return err
 			}
-			if err := pluginOffError(st, pluginValue, in.ProductID); err != nil {
+			if err := s.pluginOffError(st, pluginValue, in.ProductID); err != nil {
 				return err
 			}
 			var e error
@@ -325,6 +341,9 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 	}
 	err := s.view(ctx, func(st *domain.State) error {
 		if err := requireProductRead(ctx, st, in.ProductID); err != nil {
+			return err
+		}
+		if err := s.requirePlugin(st, "builds", in.ProductID); err != nil {
 			return err
 		}
 		byBuild := map[string][]domain.Deployment{}
