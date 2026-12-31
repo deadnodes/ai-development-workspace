@@ -65,6 +65,102 @@ func TestUIBudgetIncludesAppendedHistory(t *testing.T) {
 	}
 }
 
+func TestUIBudgetMarksDroppedMemoryKind(t *testing.T) {
+	groups := map[string][]json.RawMessage{
+		"products": {json.RawMessage(`{"id":"p","name":"P"}`)},
+		"memories": {json.RawMessage(`{"id":"d","kind":"decision","body":"` + strings.Repeat("x", 8<<20) + `"}`)},
+	}
+	p := uiProjection(domain.UIStateRequest{ProductID: "p"})
+	if err := budgetUIGroups(groups, &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(groups["memories"]) != 0 || !slices.Contains(p.Truncated, "memories:decision") || slices.Contains(p.Truncated, "memories") {
+		t.Fatalf("dropped decision truncation: %v", p.Truncated)
+	}
+}
+
+func TestUIStateMemoryWindowPerKind(t *testing.T) {
+	ctx := context.Background()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var read func() (domain.UIState, error)
+			if backend == "sqlite" {
+				store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "memory-window.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+				_, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES ('p','products','','','{"id":"p","name":"P"}',0),('f','features','p','','{"id":"f","product_id":"p","title":"F","status":"active"}',0),('decision','memories','p','f','{"id":"decision","product_id":"p","feature_id":"f","kind":"decision","title":"Old decision"}',1)`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 101; i++ {
+					id := fmt.Sprintf("progress-%03d", i)
+					doc := fmt.Sprintf(`{"id":%q,"product_id":"p","feature_id":"f","kind":"progress","title":%q}`, id, id)
+					if _, err = store.db.ExecContext(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES (?,'memories','p','f',?,?)`, id, doc, i+2); err != nil {
+						t.Fatal(err)
+					}
+				}
+				read = func() (domain.UIState, error) {
+					return store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p", FeatureID: "f"})
+				}
+			} else {
+				dsn := os.Getenv("TEST_DATABASE_URL")
+				if dsn == "" {
+					t.Skip("TEST_DATABASE_URL not configured")
+				}
+				u, err := url.Parse(dsn)
+				if err != nil || !strings.HasSuffix(u.Path, "_tests") {
+					t.Fatal("dedicated *_tests database required")
+				}
+				admin, err := pgx.Connect(ctx, dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer admin.Close(ctx)
+				schema := fmt.Sprintf("ui_memory_%d", time.Now().UnixNano())
+				quoted := pgx.Identifier{schema}.Sanitize()
+				if _, err = admin.Exec(ctx, "CREATE SCHEMA "+quoted); err != nil {
+					t.Fatal(err)
+				}
+				defer admin.Exec(ctx, "DROP SCHEMA "+quoted+" CASCADE")
+				q := u.Query()
+				q.Set("search_path", schema)
+				u.RawQuery = q.Encode()
+				store, err := Open(ctx, u.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+				_, err = store.pool.Exec(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES ('p','products','','','{"id":"p","name":"P"}',0),('f','features','p','','{"id":"f","product_id":"p","title":"F","status":"active"}',0),('decision','memories','p','f','{"id":"decision","product_id":"p","feature_id":"f","kind":"decision","title":"Old decision"}',1)`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 101; i++ {
+					id := fmt.Sprintf("progress-%03d", i)
+					doc := fmt.Sprintf(`{"id":%q,"product_id":"p","feature_id":"f","kind":"progress","title":%q}`, id, id)
+					if _, err = store.pool.Exec(ctx, `INSERT INTO records(id,kind,product_id,feature_id,document,position) VALUES ($1,'memories','p','f',$2,$3)`, id, doc, i+2); err != nil {
+						t.Fatal(err)
+					}
+				}
+				read = func() (domain.UIState, error) {
+					return store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p", FeatureID: "f"})
+				}
+			}
+			out, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Memories) != 101 || out.Memories[0].ID != "decision" || out.Memories[1].ID != "progress-001" || out.Memories[100].ID != "progress-100" {
+				t.Fatalf("memory window lost a kind or position order: %d memories", len(out.Memories))
+			}
+			if !slices.Contains(out.Projection.Truncated, "memories:progress") || slices.Contains(out.Projection.Truncated, "memories:decision") || slices.Contains(out.Projection.Truncated, "memories") {
+				t.Fatalf("truncation flags: %v", out.Projection.Truncated)
+			}
+		})
+	}
+}
+
 func TestUIStateOmitsGitObservationHistories(t *testing.T) {
 	for _, collection := range []string{"git_observations", "merge_request_observations", "commit_status_observations"} {
 		if !slices.Contains(uiOmitted, collection) {

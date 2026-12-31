@@ -36,7 +36,7 @@ func TestUIStateFeatureScopeAndHistoryBudget(t *testing.T) {
 	if out.Projection.ProductID != "b" || len(out.Memories) != 100 || len(out.RuntimeObservations) != 0 || len(out.Features) != 1 || len(out.Products) != 2 {
 		t.Fatalf("bad projection: scope=%s memories=%d raw=%d", out.Projection.ProductID, len(out.Memories), len(out.RuntimeObservations))
 	}
-	if len(out.Projection.Truncated) != 1 || out.Projection.Truncated[0] != "memories" {
+	if len(out.Projection.Truncated) != 1 || out.Projection.Truncated[0] != "memories:progress" {
 		t.Fatal("history truncation not disclosed")
 	}
 	full, e := store.Read(ctx)

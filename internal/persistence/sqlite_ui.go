@@ -206,6 +206,35 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 	slices.Reverse(groups["operation_steps"])
 	if q.FeatureID != "" {
 		for _, kind := range []string{"memories", "events"} {
+			if kind == "memories" {
+				rows, err = tx.Query(ctx, `SELECT `+sqliteUIMemorySQL+`,memory_kind,n FROM (SELECT document,position,coalesce(document->>'kind','') AS memory_kind,row_number() OVER(PARTITION BY coalesce(document->>'kind','') ORDER BY position DESC) AS n FROM records WHERE kind='memories' AND product_id=$1 AND feature_id=$2) ranked WHERE n<=101 ORDER BY position DESC`, q.ProductID, q.FeatureID)
+				if err != nil {
+					return out, err
+				}
+				docs := []json.RawMessage{}
+				for rows.Next() {
+					var d []byte
+					var memoryKind string
+					var n int
+					if err = rows.Scan(&d, &memoryKind, &n); err != nil {
+						rows.Close()
+						return out, err
+					}
+					if n > uiHistoryLimit {
+						markUITruncated(&out.Projection, "memories:"+memoryKind)
+						continue
+					}
+					docs = append(docs, json.RawMessage(d))
+				}
+				if err = rows.Err(); err != nil {
+					rows.Close()
+					return out, err
+				}
+				rows.Close()
+				slices.Reverse(docs)
+				groups[kind] = docs
+				continue
+			}
 			table := "records"
 			owner := "kind='memories' AND product_id=$1"
 			args := []any{q.ProductID, q.FeatureID}
@@ -238,7 +267,7 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 			}
 			rows.Close()
 			if len(docs) > uiHistoryLimit {
-				out.Projection.Truncated = append(out.Projection.Truncated, kind)
+				markUITruncated(&out.Projection, kind)
 				docs = docs[:uiHistoryLimit]
 			}
 			slices.Reverse(docs)

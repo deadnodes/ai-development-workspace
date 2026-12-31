@@ -139,6 +139,7 @@ function render(preserve=false){
  if(document.activeElement!==$('#product')){paint($('#product'),list(state.products).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')||'<option>No products yet</option>');$('#product').value=productID;}
  paint($('#feature-nav'),sortedFeatures().map(f=>`<a href="#${encodeURIComponent(f.id)}" class="${f.id===featureID()?'active':''}">${esc(f.title)}</a>`).join(''));
  const f=selectedFeature(), route=featureID();$('#breadcrumb').textContent=route==='questions'?'Questions':route==='configuration'?'Product configuration':route==='operations'?'Operations':route==='delivery'?'Environments & delivery':route==='pipelines'?'Pipelines':f?.title||'Overview';$('.nav-overview').classList.toggle('active',!f&&!['operations','delivery','configuration','pipelines','questions'].includes(route));$('.nav-pipelines')?.classList.toggle('active',route==='pipelines');$('.nav-delivery').classList.toggle('active',route==='delivery');$('.nav-operations').classList.toggle('active',route==='operations');$('.nav-questions')?.classList.toggle('active',route==='questions');
+ if(typeof graphOpening==='function')graphOpening(f?.id||'');
  if(route!=='pipelines'&&typeof stopPipelines==='function')stopPipelines();
  $('.nav-configuration')?.classList.toggle('active',route==='configuration');
  paint($('#main'),route==='questions'&&typeof questionsView==='function'?questionsView():route==='pipelines'&&typeof pipelineView==='function'?pipelineView():route==='configuration'?productConfiguration():route==='delivery'&&typeof deliveryView==='function'?deliveryView():featureID()==='operations'&&typeof operationsView==='function'?operationsView():f?featureView(f):overview());
@@ -184,7 +185,7 @@ function repositoryView(xs){
  const groups=['APPLICATION','LIBRARY','MIXED','GITOPS'].map(role=>({role,items:xs.filter(r=>(r.role||'APPLICATION')===role)})).filter(group=>group.items.length);
  return `<div class="repository-catalog">${groups.map(group=>`<section class="repository-group"><div class="section-heading"><div><h3>${group.role}</h3><p class="meta">${descriptions[group.role]}</p></div><span class="meta">${group.items.length}</span></div>${group.items.map(r=>`<div class="repository-entry"><div><strong>${esc(r.name)}</strong><p class="meta">${esc(r.provider||'git')} · ${esc(r.url||r.id)}</p>${r.note?`<p>${esc(r.note)}</p>`:''}</div><div class="actions">${button('classify_repository','Change purpose',{id:r.id})}${button('detach_repository','Detach',{id:r.id})}</div></div>`).join('')}</section>`).join('')}</div>`;
 }
-function featureView(f){return (typeof featureOwnerWork==='function'?featureOwnerWork(f):'')+(typeof featureGraphView==='function'?featureGraphView(f):featureRecordView(f))+(typeof workerHistoryPanel==='function'?workerHistoryPanel(): '');}
+function featureView(f){return (typeof featureOwnerWork==='function'?featureOwnerWork(f):'')+(typeof featureGraphView==='function'?featureGraphView(f):featureRecordView(f))+(typeof workerHistoryPanel==='function'&&!(typeof graphChoice==='function'&&graphChoice(f.id).tab==='why')?workerHistoryPanel(): '');}
 // The Feature list carries only short records. Until the open Feature arrives in
 // full, its missing fields must not look empty.
 function featureLoading(f){return !!state.projection&&state.projection.feature_id!==f.id;}

@@ -2,7 +2,7 @@
 
 RCP keeps the knowledge about each Feature and the decisions of people and agents, so that anyone can learn why something was done this way and not only what the code does.
 
-Status: design accepted by the coordinator, not implemented. Every part below is judged by that sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off.
+Status: accepted design. Done: step 1. The rest is not implemented. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off.
 
 ## Core, always on
 
@@ -88,7 +88,7 @@ The shell reads `GET /api/plugins` and imports the modules that are on. A module
 
 Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
 
-**Feature page.** The first tab is "Why": goal and problem, decisions with reason, author and date, constraints and discoveries, open questions, then linked merge requests and commits. Handoff and issues follow. Plugin tabs, such as Delivery graph and Workers, come after it. A Feature without decisions says so: "No decision is recorded for this Feature", never an empty block. Today the page opens on Delivery graph and the decisions are on the last tab.
+**Feature page (done).** The first tab is "Why": goal and problem, decisions with reason, author and date, constraints and discoveries, open questions, then linked merge requests and commits and the latest handoff. Issues and the work history follow. Plugin tabs, such as Delivery graph and Workers, come after it. A Feature without decisions says so: "No decision is recorded for this Feature", never an empty block.
 
 ## Can RCP answer "why is this code like this" today?
 
@@ -103,7 +103,7 @@ Each tab loads its own data when opened. A plugin's collections leave `/api/ui-s
 
 Every PR works alone; steps 1 to 4 are one PR each. Sizes are estimates in changed lines with tests.
 
-1. **Feature page opens on "Why"** (300), including the plain message when no decision is recorded. It needs no plugin.
+1. **Feature page opens on "Why"** (done), including the plain message when no decision is recorded. It needs no plugin.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (1,500). First only described by the contract and switched; code moves to its own package when next edited. A GitLab-only installation loses the extra buttons here.
 4. **"Why" lookup and decision fields** (700): rejected options, what the decision replaces, who confirmed it, link to the change.

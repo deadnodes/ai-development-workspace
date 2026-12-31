@@ -16,7 +16,7 @@ const uiHistoryLimit = 100
 var uiOmitted = []string{"runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "git_observations", "merge_request_observations", "commit_status_observations", "repository_history_syncs", "base_commits", "history_links", "jenkins_build_observations", "argocd_sync_events", "runtime_snapshots"}
 
 func uiProjection(q domain.UIStateRequest) domain.UIProjection {
-	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; selected feature history shows at most 100. Background refresh history and raw runtime/audit payloads are omitted. Full history remains in operator snapshots/backups and scoped context queries."}
+	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; selected feature memories show at most 100 per kind and events show at most 100. Background refresh history and raw runtime/audit payloads are omitted. Full history remains in operator snapshots/backups and scoped context queries."}
 }
 func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domain.UIState, error) {
 	out := domain.UIState{State: domain.EmptyState()}
@@ -210,6 +210,35 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 	slices.Reverse(groups["operation_steps"])
 	if q.FeatureID != "" {
 		for _, kind := range []string{"memories", "events"} {
+			if kind == "memories" {
+				rows, err = tx.Query(ctx, `SELECT `+uiMemorySQL+`,memory_kind,n FROM (SELECT document,position,coalesce(document->>'kind','') AS memory_kind,row_number() OVER(PARTITION BY coalesce(document->>'kind','') ORDER BY position DESC) AS n FROM records WHERE kind='memories' AND product_id=$1 AND feature_id=$2) ranked WHERE n<=101 ORDER BY position DESC`, q.ProductID, q.FeatureID)
+				if err != nil {
+					return out, err
+				}
+				docs := []json.RawMessage{}
+				for rows.Next() {
+					var d []byte
+					var memoryKind string
+					var n int
+					if err = rows.Scan(&d, &memoryKind, &n); err != nil {
+						rows.Close()
+						return out, err
+					}
+					if n > uiHistoryLimit {
+						markUITruncated(&out.Projection, "memories:"+memoryKind)
+						continue
+					}
+					docs = append(docs, json.RawMessage(d))
+				}
+				if err = rows.Err(); err != nil {
+					rows.Close()
+					return out, err
+				}
+				rows.Close()
+				slices.Reverse(docs)
+				groups[kind] = docs
+				continue
+			}
 			table := "records"
 			owner := "kind='memories' AND product_id=$1"
 			args := []any{q.ProductID, q.FeatureID}
@@ -242,7 +271,7 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 			}
 			rows.Close()
 			if len(docs) > uiHistoryLimit {
-				out.Projection.Truncated = append(out.Projection.Truncated, kind)
+				markUITruncated(&out.Projection, kind)
 				docs = docs[:uiHistoryLimit]
 			}
 			slices.Reverse(docs)
@@ -300,8 +329,16 @@ func budgetUIGroups(groups map[string][]json.RawMessage, p *domain.UIProjection)
 			d := groups[kind][0]
 			groups[kind] = groups[kind][1:]
 			total -= len(d)
-			if !slices.Contains(p.Truncated, kind) {
-				p.Truncated = append(p.Truncated, kind)
+			if kind == "memories" {
+				var m struct {
+					Kind string `json:"kind"`
+				}
+				if err := json.Unmarshal(d, &m); err != nil {
+					return err
+				}
+				markUITruncated(p, "memories:"+m.Kind)
+			} else {
+				markUITruncated(p, kind)
 			}
 		}
 	}
@@ -309,4 +346,10 @@ func budgetUIGroups(groups map[string][]json.RawMessage, p *domain.UIProjection)
 		return fmt.Errorf("editable browser records exceed response budget; select a narrower feature scope")
 	}
 	return nil
+}
+
+func markUITruncated(p *domain.UIProjection, kind string) {
+	if !slices.Contains(p.Truncated, kind) {
+		p.Truncated = append(p.Truncated, kind)
+	}
 }
