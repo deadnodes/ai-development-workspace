@@ -60,6 +60,20 @@ func TestResumeSummaryBoundedAndScoped(t *testing.T) {
 	}
 }
 
+func TestResumeSummaryIncludesExcerptedJiraIssueTitles(t *testing.T) {
+	st := domain.EmptyState()
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Goal: "Goal", JiraKeys: []string{"PROJ-1"}, JiraIssues: []domain.JiraIssue{{Key: "PROJ-1", Title: strings.Repeat("界", 200), Role: "idea", Status: "Open"}}}}
+	out, err := New(&summaryContextStore{st: st}).ResumeSummary(context.Background(), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := out.(map[string]any)["feature"].(map[string]any)
+	issues := f["jira_issues"].([]map[string]any)
+	if len(issues) != 1 || len([]rune(issues[0]["title"].(string))) != 160 {
+		t.Fatalf("unexpected Jira summary: %#v", issues)
+	}
+}
+
 func TestProjectContextSummaryBoundedAndNoDocuments(t *testing.T) {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}
@@ -126,5 +140,25 @@ func TestKnowledgeSearchSummaryBoundedUTF8AndHTTPFull(t *testing.T) {
 	}
 	if len(full.(map[string]any)["nodes"].([]domain.KnowledgeNode)[0].Content) <= 20000 {
 		t.Fatal("explicit full context lost content")
+	}
+}
+
+func TestResumeDropsJiraIssuesThatDoNotFit(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}
+	f := domain.Feature{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature", Goal: "Goal"}
+	for i := range 50 {
+		key := fmt.Sprintf("PROJ-%d", i+1)
+		f.JiraKeys = append(f.JiraKeys, key)
+		f.JiraIssues = append(f.JiraIssues, domain.JiraIssue{Key: key, Title: strings.Repeat("😀", 160), Status: "Open"})
+	}
+	st.Features = []domain.Feature{f}
+	out, err := New(&memoryStore{state: st}).ResumeSummary(context.Background(), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(map[string]any)["feature"].(map[string]any)
+	if shown := len(got["jira_issues"].([]map[string]any)); shown == 0 || shown == 50 || got["jira_issues_truncated"] != true || len(got["jira_keys"].([]string)) != 50 {
+		t.Fatalf("shown %d of 50, truncated %v", shown, got["jira_issues_truncated"])
 	}
 }

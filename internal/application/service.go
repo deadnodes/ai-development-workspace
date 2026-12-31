@@ -991,8 +991,34 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			copyData["jira_keys"] = append(slices.Clone(old.JiraKeys), in.Keys...)
 			featureData = copyData
 		}
-		if e := decodeWritable(featureData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority", "jira_keys"); e != nil {
+		jiraIssuesRaw, jiraIssuesSupplied := featureData["jira_issues"]
+		jiraOnly := old != nil && len(featureData) > 0
+		for key := range featureData {
+			if key != "jira_keys" && key != "jira_issues" {
+				jiraOnly = false
+			}
+		}
+		jiraData := make(map[string]any, len(featureData))
+		for key, value := range featureData {
+			if key != "jira_issues" {
+				jiraData[key] = value
+			}
+		}
+		if e := decodeWritable(jiraData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority", "jira_keys"); e != nil {
 			return nil, e
+		}
+		jiraKeys, err := domain.NormalizeJiraKeys(v.JiraKeys)
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		v.JiraKeys = jiraKeys
+		if jiraIssuesSupplied {
+			v.JiraKeys, v.JiraIssues, err = mergeJiraIssues(jiraIssuesRaw, v.JiraKeys, v.JiraIssues, m.UpdatedAt)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			v.JiraIssues = jiraIssuesInKeyOrder(v.JiraKeys, v.JiraIssues)
 		}
 		completedAtOnly := old != nil && completedAtSupplied && len(c.Data) == 1
 		var requestedCompletedAt *time.Time
@@ -1010,12 +1036,6 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			}
 			requestedCompletedAt = &at
 		}
-		jiraKeys, err := domain.NormalizeJiraKeys(v.JiraKeys)
-		if err != nil {
-			return nil, invalid("%v", err)
-		}
-		v.JiraKeys = jiraKeys
-		jiraOnly := old != nil && len(featureData) == 1 && func() bool { _, ok := featureData["jira_keys"]; return ok }()
 		v.Meta = m
 		v.FeatureID = ""
 		if old == nil {

@@ -60,7 +60,9 @@ func CommandSchema() map[string]any {
 	data["answers"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "items": object(map[string]any{"question_id": str(), "text": str(), "option_id": str(), "override": map[string]any{"type": "boolean"}, "validation": object(map[string]any{"verdict": enum("consistent", "contradicts", "unclear"), "note": str()}, "verdict", "note")}, "question_id", "text", "validation")}
 	data["jira_keys"] = map[string]any{"type": "array", "items": str(), "maxItems": 50, "description": "Jira issue keys used to match work; keys only, not links."}
 	data["add_jira_keys"] = map[string]any{"type": "array", "items": str(), "minItems": 1, "maxItems": 50, "description": "update_feature only: Jira issue keys to add to the keys the Feature already has."}
-	fillItem := object(map[string]any{"title": str(), "problem": str(), "goal": str(), "context": str(), "requirements": map[string]any{"type": "array", "items": str()}, "jira_keys": map[string]any{"type": "array", "minItems": 1, "items": str()}, "status": enum("active", "planned", "completed"), "completed_at": str()}, "title", "problem", "goal", "jira_keys", "status")
+	jiraIssue := object(map[string]any{"key": str(), "title": str(), "role": enum("", "idea", "part", "fix", "test"), "status": str()}, "key")
+	data["jira_issues"] = map[string]any{"type": "array", "maxItems": 50, "items": jiraIssue, "description": "Feature issue details. Status is text read from Jira; status_at is set by the server."}
+	fillItem := object(map[string]any{"title": str(), "problem": str(), "goal": str(), "context": str(), "requirements": map[string]any{"type": "array", "items": str()}, "jira_keys": map[string]any{"type": "array", "minItems": 1, "items": str()}, "jira_issues": map[string]any{"type": "array", "maxItems": 50, "items": jiraIssue}, "status": enum("active", "planned", "completed"), "completed_at": str()}, "title", "problem", "goal", "jira_keys", "status")
 	// Unknown fields reach the per-item check, which names them.
 	fillItem["additionalProperties"] = true
 	data["items"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": fillItem}

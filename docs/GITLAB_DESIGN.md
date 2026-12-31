@@ -96,10 +96,14 @@ linked and no other Feature of the group can. Groups without Features sort first
 groups with `known_prefix=false` sort last. Pagination uses this same order.
 
 `fill_features` item fields are `title`, `problem`, `goal`, `jira_keys`, and
-`status` (required); `context` and `requirements` are optional; `completed_at`
-is required when status is `completed`. Unknown item fields are named in the
+`status` (required); `jira_issues` can include `{key, title?, role?, status?}`
+for each issue; `context` and `requirements` are optional; `completed_at` is
+required when status is `completed`. Issue keys are added to `jira_keys` before
+checking whether they already exist. Unknown item fields are named in the
 per-item error. `filled_from.actor` is the signed-in identity, not the supplied
-actor. The embedded `rcp-fill-features` skill reports rejected issues whose
+actor. Feature `jira_issues` stores the title, role, free-text Jira status and
+server timestamp for each supplied status; `resume` excerpts titles to 160
+characters. RCP never calls Jira. The embedded `rcp-fill-features` skill reports rejected issues whose
 merge requests closed without merging and creates a Feature for a merge request
 without an issue key only when the person asks. `resume` includes a completed
 Feature's `completed_at`.

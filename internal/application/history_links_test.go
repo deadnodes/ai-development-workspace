@@ -606,3 +606,26 @@ func TestHistoryLinkPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeSaysWhereTheOtherMergeRequestsAre(t *testing.T) {
+	s, m := linkFixture(t)
+	rest := func() (any, bool) {
+		t.Helper()
+		out, err := s.ResumeSummary(context.Background(), "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, found := out.(map[string]any)["merge_requests"].(map[string]any)["rest"]
+		return value, found
+	}
+	for i := range 10 {
+		addMR(m, 200+i, func(r *domain.MergeRequestObservation) { r.Title = "ABC-12" })
+	}
+	if value, found := rest(); found {
+		t.Fatalf("all merge requests are shown, got %v", value)
+	}
+	addMR(m, 210, func(r *domain.MergeRequestObservation) { r.Title = "ABC-12" })
+	if value, _ := rest(); value != "newest 10 shown; read all with list_merge_requests and feature_id" {
+		t.Fatalf("rest = %v", value)
+	}
+}

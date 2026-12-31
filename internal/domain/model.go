@@ -34,6 +34,7 @@ type Feature struct {
 	Context      string                 `json:"context"`
 	Repositories []string               `json:"repositories"`
 	JiraKeys     []string               `json:"jira_keys,omitempty"`
+	JiraIssues   []JiraIssue            `json:"jira_issues,omitempty"`
 	Owner        string                 `json:"owner"`
 	Status       string                 `json:"status"`
 	ArchivedFrom string                 `json:"archived_from,omitempty"`
@@ -42,6 +43,21 @@ type Feature struct {
 	FilledFrom   *FeatureFillProvenance `json:"filled_from,omitempty"`
 	ReviewedAt   *time.Time             `json:"reviewed_at,omitempty"`
 	ReviewedBy   string                 `json:"reviewed_by,omitempty"`
+}
+
+type JiraIssue struct {
+	Key      string     `json:"key"`
+	Title    string     `json:"title,omitempty"`
+	Role     string     `json:"role,omitempty"`
+	Status   string     `json:"status,omitempty"`
+	StatusAt *time.Time `json:"status_at,omitempty"`
+}
+
+type JiraIssueInput struct {
+	Key    string  `json:"key"`
+	Title  *string `json:"title,omitempty"`
+	Role   *string `json:"role,omitempty"`
+	Status *string `json:"status,omitempty"`
 }
 
 func (f Feature) AwaitingReview() bool { return f.FilledFrom != nil && f.ReviewedAt == nil }
@@ -60,14 +76,15 @@ type FeatureMergeRequestRef struct {
 }
 
 type FillFeatureItem struct {
-	Title        string   `json:"title"`
-	Problem      string   `json:"problem"`
-	Goal         string   `json:"goal"`
-	Context      string   `json:"context,omitempty"`
-	Requirements []string `json:"requirements,omitempty"`
-	JiraKeys     []string `json:"jira_keys"`
-	Status       string   `json:"status"`
-	CompletedAt  string   `json:"completed_at,omitempty"`
+	Title        string           `json:"title"`
+	Problem      string           `json:"problem"`
+	Goal         string           `json:"goal"`
+	Context      string           `json:"context,omitempty"`
+	Requirements []string         `json:"requirements,omitempty"`
+	JiraKeys     []string         `json:"jira_keys"`
+	JiraIssues   []JiraIssueInput `json:"jira_issues,omitempty"`
+	Status       string           `json:"status"`
+	CompletedAt  string           `json:"completed_at,omitempty"`
 	// DecodeError is set when the item could not be read; it becomes its result.
 	DecodeError string `json:"-"`
 }
