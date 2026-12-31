@@ -75,7 +75,7 @@ func (m *Manager) agentPrincipal(st *authState, a agentRecord, now time.Time) (P
 		}
 		if !now.Before(deadline.Add(-window)) {
 			link := m.config.PublicURL + "/auth/login"
-			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: a.Owner, SignInURL: link, Message: fmt.Sprintf("This agent and all agents of %s stop at %s unless the person opens %s and signs in; ask them now.", a.Owner, deadline.Format(time.RFC3339), link)}
+			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: a.Owner, SignInURL: link, Message: fmt.Sprintf("This agent and all other agents of the same person stop at %s. Ask the person who connected this agent to open %s and sign in before that.", deadline.Format(time.RFC3339), link)}
 		}
 	}
 	return p, ""

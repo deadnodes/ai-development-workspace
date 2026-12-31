@@ -136,7 +136,8 @@ deadline is the later of their last sign-in and their idle start, plus the
 limit. Starting the limit gives people a fresh full interval. Within the
 smaller of seven days or one quarter of the limit before the deadline, MCP
 `get_project_context` and `resume` include `agent_access_warning` with the
-deadline, owner ID, sign-in URL, and a prompt to ask the owner to sign in now.
+deadline, owner ID, sign-in URL, and a prompt to ask the owner to sign in before
+that deadline.
 No warning is added for humans, service principals, or a disabled limit.
 
 `GET /auth/users` lists people for an administrator. In OIDC mode, this requires

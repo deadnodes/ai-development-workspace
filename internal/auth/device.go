@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -192,7 +193,7 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"access_token": token, "token_type": "Bearer", "scope": strings.Join(scopes, " ")})
 }
 
-var approvalPage = template.Must(template.New("device").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize agent · Release Control Plane</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}button,input{font:inherit;padding:10px}button{cursor:pointer}code{overflow-wrap:anywhere}</style><h1>Authorize an agent</h1>{{if .Device}}<p>Only approve a code displayed by an agent you started.</p><dl><dt>Code</dt><dd><code>{{.Code}}</code></dd><dt>Agent name (supplied by agent)</dt><dd>{{.Device.Name}}</dd><dt>Permissions</dt><dd>{{range .Device.Permissions}}<code>{{.}}</code> {{end}}</dd><dt>Products</dt><dd>{{range .Device.Products}}<code>{{.}}</code> {{end}}</dd></dl><p>The agent receives its own permanent credential. Signing out does not revoke it. Revoke it from your agent list when it is no longer needed.</p><form method="post" action="/auth/device/approve"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="user_code" value="{{.Code}}"><button type="submit">Approve this agent</button><button type="submit" formaction="/auth/device/deny">Deny</button></form>{{else}}<form method="get" action="/auth/device"><label>Agent verification code <input name="user_code" required maxlength="24" autocomplete="off"></label><button>Continue</button></form>{{end}}</html>`))
+var approvalPage = template.Must(template.New("device").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize agent · Release Control Plane</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}button,input{font:inherit;padding:10px}button{cursor:pointer}code{overflow-wrap:anywhere}</style><h1>Authorize an agent</h1>{{if .Device}}<p>Only approve a code displayed by an agent you started.</p><dl><dt>Code</dt><dd><code>{{.Code}}</code></dd><dt>Agent name (supplied by agent)</dt><dd>{{.Device.Name}}</dd><dt>Permissions</dt><dd>{{range .Device.Permissions}}<code>{{.}}</code> {{end}}</dd><dt>Products</dt><dd>{{range .Device.Products}}<code>{{.}}</code> {{end}}</dd></dl><p>The agent gets its own key and at most your current rights. It stops when you are disabled or lose access{{if .IdleLimit}}, or when you do not sign in for {{.IdleLimit}}{{end}}. Signing out does not stop it. Revoke it in your account when it is no longer needed.</p><form method="post" action="/auth/device/approve"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="user_code" value="{{.Code}}"><button type="submit">Approve this agent</button><button type="submit" formaction="/auth/device/deny">Deny</button></form>{{else}}<form method="get" action="/auth/device"><label>Agent verification code <input name="user_code" required maxlength="24" autocomplete="off"></label><button>Continue</button></form>{{end}}</html>`))
 
 func human(w http.ResponseWriter, p Principal, mode ...string) bool {
 	if p.Kind != "human" {
@@ -236,10 +237,20 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	idleLimit := ""
+	if m.config.Mode == "oidc" && m.config.OwnerMaxIdle != nil && *m.config.OwnerMaxIdle > 0 {
+		limit := *m.config.OwnerMaxIdle
+		if limit%(24*time.Hour) == 0 {
+			idleLimit = fmt.Sprintf("%d days", limit/(24*time.Hour))
+		} else {
+			idleLimit = fmt.Sprintf("%g hours", limit.Hours())
+		}
+	}
 	_ = approvalPage.Execute(w, struct {
 		Device     *device
 		Code, CSRF string
-	}{d, code, m.mac("csrf", raw)})
+		IdleLimit  string
+	}{d, code, m.mac("csrf", raw), idleLimit})
 }
 func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Principal) {
 	if !method(w, r, "POST", m.Mode()) || !human(w, p, m.Mode()) || m.limited(w, r) {

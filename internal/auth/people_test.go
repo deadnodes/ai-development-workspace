@@ -254,6 +254,12 @@ func TestAgentWarningWindow(t *testing.T) {
 			if tc.warning && (p.AgentAccessWarning.Owner != "human/owner" || !p.AgentAccessWarning.StopsAt.Equal(deadline) || p.AgentAccessWarning.SignInURL != "https://rcp.example/auth/login") {
 				t.Fatalf("wrong warning: %#v", p.AgentAccessWarning)
 			}
+			if tc.warning {
+				want := "This agent and all other agents of the same person stop at " + deadline.Format(time.RFC3339) + ". Ask the person who connected this agent to open https://rcp.example/auth/login and sign in before that."
+				if p.AgentAccessWarning.Message != want {
+					t.Fatalf("warning message %q, want %q", p.AgentAccessWarning.Message, want)
+				}
+			}
 		})
 	}
 	m.now = func() time.Time { return now }
@@ -268,6 +274,43 @@ func TestAgentWarningWindow(t *testing.T) {
 	p, _, _, err = m.authenticate(request)
 	if err != nil || p.ID == "" || p.AgentAccessWarning != nil {
 		t.Fatalf("zero-limit warning: %#v %v", p, err)
+	}
+}
+
+func TestDeviceApprovalPageExplainsCurrentRightsAndOwnerLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, limitText string
+		limit                 time.Duration
+	}{
+		{"oidc_days", "oidc", ", or when you do not sign in for 2 days", 48 * time.Hour},
+		{"oidc_hours", "oidc", ", or when you do not sign in for 36 hours", 36 * time.Hour},
+		{"oidc_zero", "oidc", "", 0},
+		{"builtin", "builtin", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, now := peopleManager(t, tc.mode, tc.limit)
+			code := "ABCDE-FGHIJ"
+			if err := m.store.update(context.Background(), func(st *authState) error {
+				st.Devices["pending"] = device{Name: "test agent", UserHash: m.mac("user-code", normalizeCode(code)), Status: "pending", Products: []string{"p"}, Permissions: []string{"read"}, Expires: now.Add(time.Hour)}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := Principal{ID: "human/owner", Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}}
+			r := httptest.NewRequest(http.MethodGet, "https://rcp.example/auth/device?user_code="+code, nil)
+			w := httptest.NewRecorder()
+			m.devicePage(w, r, p, "session")
+			if w.Code != http.StatusOK {
+				t.Fatalf("device page: %d %s", w.Code, w.Body.String())
+			}
+			want := "The agent gets its own key and at most your current rights. It stops when you are disabled or lose access" + tc.limitText + ". Signing out does not stop it. Revoke it in your account when it is no longer needed."
+			if !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("approval page missing %q: %s", want, w.Body.String())
+			}
+			if tc.limitText == "" && strings.Contains(w.Body.String(), "when you do not sign in") {
+				t.Fatalf("unexpected owner limit on approval page: %s", w.Body.String())
+			}
+		})
 	}
 }
 

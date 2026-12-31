@@ -58,6 +58,10 @@ it from **Your account → Independent agents** when access should end. Add `dep
 to the requested scope only when the agent needs deployment permission and your
 account is allowed to grant it.
 
+If the server rejects a local program request with 401, the program shows the
+server's sign-in or access reason and command when available. After the owner
+signs in again, the same saved agent key can work on the next MCP call.
+
 Login and connect never print or write the token to project configuration. The
 local `token` subcommand emits the saved credential on stdout for the hook process;
 it does not log or persist that value. The token is encrypted

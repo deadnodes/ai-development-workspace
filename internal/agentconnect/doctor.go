@@ -149,9 +149,13 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 			e = fmt.Errorf("credential unavailable: %w", e)
 		}
 		if e == nil { // MCP client verifies initialize and tools/list through the same SDK path as discovery.
-			_, e = discoverProduct(ctx, endpoint, token)
-			if product != "" {
-				_, e = productContextCheck(ctx, endpoint, token, product)
+			requestProfile := profile
+			if tokenEnv != "" {
+				requestProfile = ""
+			}
+			_, e = discoverProduct(ctx, endpoint, token, requestProfile)
+			if e == nil && product != "" {
+				_, e = productContextCheck(ctx, endpoint, token, requestProfile, product)
 			}
 		}
 		add("MCP initialize + tools/list", "./bin/release-control login --url "+endpoint+" --profile "+profile, e)
@@ -161,10 +165,14 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 		if product != "" {
-			_, pe := productContextCheck(ctx, endpoint, token, product)
+			requestProfile := profile
+			if tokenEnv != "" {
+				requestProfile = ""
+			}
+			_, pe := productContextCheck(ctx, endpoint, token, requestProfile, product)
 			add("Product exists", "./bin/release-control doctor --url "+endpoint+" --product-id "+product, pe)
 			if token != "" {
-				reportCodeFreshness(ctx, remoteIndex{endpoint, token}, product, out)
+				reportCodeFreshness(ctx, remoteIndex{endpoint: endpoint, token: token, profile: requestProfile}, product, out)
 			}
 		} else {
 			add("Product exists", "./bin/release-control doctor --url "+endpoint+" --product-id PRODUCT_ID", errors.New("--product-id is required"))
@@ -339,7 +347,7 @@ func bindingServerName(root string) string {
 	return "release-control"
 }
 
-func productContextCheck(ctx context.Context, endpoint, token, id string) (bool, error) {
+func productContextCheck(ctx context.Context, endpoint, token, profile, id string) (bool, error) {
 	// The scoped endpoint is authenticated and its identity must match exactly.
 	client := noRedirectClient(8 * time.Second)
 	req, e := http.NewRequestWithContext(ctx, "GET", endpoint+"/api/products/"+id+"/context", nil)
@@ -355,6 +363,9 @@ func productContextCheck(ctx context.Context, endpoint, token, id string) (bool,
 	}
 	defer r.Body.Close()
 	if r.StatusCode != 200 {
+		if message := unauthorizedMessage(r, profile, token); message != "" {
+			return false, errors.New(message)
+		}
 		return false, fmt.Errorf("HTTP %d", r.StatusCode)
 	}
 	return true, nil
