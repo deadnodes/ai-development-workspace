@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
@@ -148,7 +150,7 @@ func TestDecisionContextReferencesAndFeatures(t *testing.T) {
 	if _, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", FeatureID: "f", Query: strings.Repeat("why ", 70)}); err == nil || !strings.Contains(err.Error(), "256") {
 		t.Fatalf("long stop-word query: %v", err)
 	}
-	for _, q := range []domain.ContextSearchRequest{{ProductID: "p", Query: "почему не nginx"}, {ProductID: "p", FeatureID: "f"}, {ProductID: "p", Path: "deploy/Caddyfile"}, {ProductID: "p", Path: "deploy"}, {ProductID: "p", Commit: "abcdef1"}, {ProductID: "p", Commit: "abcdef1234567890"}, {ProductID: "p", Commit: "feedabc"}, {ProductID: "p", Commit: "beefabc"}, {ProductID: "p", MergeRequest: "group/project#12"}, {ProductID: "p", MergeRequest: "https://example.com/group/project/-/merge_requests/12"}} {
+	for _, q := range []domain.ContextSearchRequest{{ProductID: "p", Query: "почему не nginx"}, {ProductID: "p", FeatureID: "f"}, {ProductID: "p", Path: "deploy/Caddyfile"}, {ProductID: "p", Path: "deploy"}, {ProductID: "p", Commit: "abcdef1"}, {ProductID: "p", Commit: "abcdef1234567890"}, {ProductID: "p", MergeRequest: "group/project#12"}, {ProductID: "p", MergeRequest: "https://example.com/group/project/-/merge_requests/12"}} {
 		out, err := s.SearchContext(context.Background(), q)
 		if err != nil || len(out.Decisions) != 1 || out.Decisions[0].ID != "d" || len(out.Features) != 1 || out.Features[0].Goal != "Renew certificates" {
 			t.Fatalf("%+v: %+v %v", q, out, err)
@@ -156,8 +158,11 @@ func TestDecisionContextReferencesAndFeatures(t *testing.T) {
 		if q.Query == "" && len(out.Items) != 0 {
 			t.Fatalf("reference searched database: %+v", out)
 		}
-		if (q.Commit == "feedabc" || q.Commit == "beefabc") && out.Decisions[0].MatchedBy != "feature" {
-			t.Fatalf("linked commit: %+v", out.Decisions[0])
+	}
+	for _, sha := range []string{"feedabc", "beefabc"} {
+		out, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
+		if err != nil || len(out.Decisions) != 0 || len(out.Features) != 1 || !strings.Contains(out.DecisionsNote, "1 other decisions") {
+			t.Fatalf("linked commit without decision: %+v %v", out, err)
 		}
 	}
 	store.state.Products = append(store.state.Products, domain.Product{Meta: domain.Meta{ID: "q"}, Name: "Q"})
@@ -336,7 +341,7 @@ func TestDecisionContextUsesMergeRequestHistoryLink(t *testing.T) {
 	name := historyRepositoryNames(&m.state, "p")["source"]
 	for _, q := range []domain.ContextSearchRequest{{ProductID: "p", MergeRequest: name + "!9"}, {ProductID: "p", MergeRequest: "https://example.com/owner/source/-/merge_requests/9"}, {ProductID: "p", Commit: "acacaca"}} {
 		out, err := search.SearchContext(context.Background(), q)
-		if err != nil || len(out.Decisions) != 1 || out.Decisions[0].ID != "history-decision" || out.Decisions[0].MatchedBy != "feature" {
+		if err != nil || len(out.Decisions) != 0 || len(out.Features) != 1 || !strings.Contains(out.DecisionsNote, "1 other decisions") {
 			t.Fatalf("history %+v: %+v %v", q, out, err)
 		}
 	}
@@ -346,7 +351,7 @@ func TestDecisionContextUsesMergeRequestHistoryLink(t *testing.T) {
 	}
 	m.state.MergeRequestObservations[0].URL = ""
 	withoutURL, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: "https://other.example/owner/source/-/merge_requests/9"})
-	if err != nil || len(withoutURL.Decisions) != 1 {
+	if err != nil || len(withoutURL.Decisions) != 0 || len(withoutURL.Features) != 1 {
 		t.Fatalf("URL-free observation lost name fallback: %+v %v", withoutURL, err)
 	}
 }
@@ -369,13 +374,13 @@ func TestDecisionCommitManualLinkWinsOverMergeRequest(t *testing.T) {
 	})
 	m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: "beta-work", ProductID: "p", FeatureID: "beta"}, Commits: []domain.Commit{{RepositoryID: "source", SHA: sha}}})
 	named, err := New(&historySearchStore{memoryStore: m}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
-	if err != nil || len(named.Decisions) != 1 || named.Decisions[0].ID != "alpha-decision" {
+	if err != nil || len(named.Decisions) != 0 || len(named.Features) != 1 || named.Features[0].ID != "alpha" {
 		t.Fatalf("merge request over Integration commit: %+v %v", named, err)
 	}
 	m.state.HistoryLinks = []domain.HistoryLink{{Meta: domain.Meta{ID: "manual", ProductID: "p", FeatureID: "beta"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Commit: sha}}
 	search := New(&historySearchStore{memoryStore: m})
 	got, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
-	if err != nil || len(got.Decisions) != 1 || got.Decisions[0].ID != "beta-decision" {
+	if err != nil || len(got.Decisions) != 0 || len(got.Features) != 1 || got.Features[0].ID != "beta" {
 		t.Fatalf("manual link: %+v %v", got, err)
 	}
 	m.state.HistoryLinks[0].FeatureID = ""
@@ -527,5 +532,164 @@ func TestDecisionTruncationKeepsResolvedFeature(t *testing.T) {
 	out, err := New(&decisionSearchStore{state: st}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
 	if err != nil || !out.DecisionsTruncated || len(out.Decisions) != 10 || len(out.Features) == 0 || out.Features[0].ID != "resolved" {
 		t.Fatalf("resolved feature: %+v %v", out, err)
+	}
+}
+
+func TestDecisionChangeOrderAndOtherNames(t *testing.T) {
+	_, m := linkFixture(t)
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const merged = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const member = "cccccccccccccccccccccccccccccccccccccccc"
+	const url = "https://example.com/owner/source/-/merge_requests/93"
+	addMR(m, 93, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs, r.URL, r.Title = []string{"alpha"}, url, "Rotate gateway certificates"
+		r.HeadSHA, r.MergeSHA = head, merged
+		r.Commits = []delivery.CommitInfo{{SHA: member, Message: "Rotate gateway certificates\nDetails"}}
+	})
+	m.state.Memories = append(m.state.Memories,
+		domain.Memory{Meta: domain.Meta{ID: "named", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Direct choice", MergeRequest: url},
+		domain.Memory{Meta: domain.Meta{ID: "two-words", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Gateway certificates", Reason: "Because"},
+		domain.Memory{Meta: domain.Meta{ID: "one-word", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Different subject", Rejected: []domain.RejectedOption{{Option: "gateway", Reason: "Reason"}}},
+	)
+	for i := 0; i < 9; i++ {
+		m.state.Memories = append(m.state.Memories, domain.Memory{Meta: domain.Meta{ID: fmt.Sprintf("unrelated-%02d", i), ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Unrelated subject", Reason: "Separate rationale"})
+	}
+	s := New(&historySearchStore{memoryStore: m})
+	for _, q := range []domain.ContextSearchRequest{
+		{ProductID: "p", MergeRequest: url}, {ProductID: "p", Commit: head},
+		{ProductID: "p", Commit: merged}, {ProductID: "p", Commit: member},
+		{ProductID: "p", FeatureID: "alpha", MergeRequest: url},
+	} {
+		out, err := s.SearchContext(context.Background(), q)
+		if err != nil || out.DecisionsTotal != 3 || len(out.Decisions) != 3 || out.Decisions[0].ID != "named" || out.Decisions[0].MatchedBy != "merge_request" || out.Decisions[1].ID != "two-words" || out.Decisions[1].MatchedBy != "change_title" || out.Decisions[2].ID != "one-word" || !strings.Contains(out.DecisionsNote, "9 other decisions belong to Feature alpha") {
+			t.Fatalf("change order %+v: %+v %v", q, out, err)
+		}
+		if !slices.Equal(out.Decisions[1].MatchedWords, []string{"gateway", "certificates"}) || !slices.Equal(out.Decisions[1].MatchedIn, []string{"title"}) || !slices.Equal(out.Decisions[2].MatchedIn, []string{"rejected"}) {
+			t.Fatalf("title evidence: %+v", out.Decisions)
+		}
+	}
+	limited, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url, Limit: 1, Query: "absent"})
+	if err != nil || limited.DecisionsTotal != 3 || len(limited.Decisions) != 1 || !limited.DecisionsTruncated || !slices.Equal(limited.DecisionsMissingWords, []string{"absent"}) || !strings.Contains(limited.DecisionsNote, "9 other decisions") {
+		t.Fatalf("limit and query words: %+v %v", limited, err)
+	}
+	byFeature, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", FeatureID: "alpha"})
+	if err != nil || byFeature.DecisionsTotal != 12 {
+		t.Fatalf("feature-only changed: %+v %v", byFeature, err)
+	}
+	m.state.Memories = m.state.Memories[:1]
+	onlyOtherName, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: member})
+	if err != nil || onlyOtherName.DecisionsTotal != 1 || onlyOtherName.Decisions[0].ID != "named" || onlyOtherName.Decisions[0].MatchedBy != "merge_request" {
+		t.Fatalf("only MR name: %+v %v", onlyOtherName, err)
+	}
+}
+
+func TestDecisionChangeCommitNameAndTitleOnly(t *testing.T) {
+	_, m := linkFixture(t)
+	const head = "dddddddddddddddddddddddddddddddddddddddd"
+	const url = "https://example.com/owner/source/-/merge_requests/94"
+	addMR(m, 94, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs, r.URL, r.Title, r.HeadSHA = []string{"alpha"}, url, "Fix gateway", head
+	})
+	m.state.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "commit-name", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Direct", Commit: head},
+		{Meta: domain.Meta{ID: "title-only", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Gateway rationale"},
+		{Meta: domain.Meta{ID: "noise-only", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Fixes update"},
+	}
+	s := New(&historySearchStore{memoryStore: m})
+	out, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url})
+	if err != nil || out.DecisionsTotal != 2 || out.Decisions[0].ID != "commit-name" || out.Decisions[0].MatchedBy != "commit" || out.Decisions[1].ID != "title-only" || out.Decisions[1].MatchedBy != "change_title" || !strings.Contains(out.DecisionsNote, "1 other decisions") {
+		t.Fatalf("MR finds commit name: %+v %v", out, err)
+	}
+	m.state.HistoryLinks = append(m.state.HistoryLinks, domain.HistoryLink{Meta: domain.Meta{ID: "unlink-head", ProductID: "p"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Commit: head})
+	unlinked, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url})
+	if err != nil || unlinked.DecisionsTotal != 1 || unlinked.Decisions[0].ID != "title-only" || unlinked.Decisions[0].MatchedBy != "change_title" {
+		t.Fatalf("unlinked commit counted as MR name: %+v %v", unlinked, err)
+	}
+	m.state.HistoryLinks = nil
+	m.state.Memories = m.state.Memories[:1]
+	onlyCommitName, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url})
+	if err != nil || onlyCommitName.DecisionsTotal != 1 || onlyCommitName.Decisions[0].MatchedBy != "commit" {
+		t.Fatalf("only commit name: %+v %v", onlyCommitName, err)
+	}
+	m.state.Memories = append(m.state.Memories,
+		domain.Memory{Meta: domain.Meta{ID: "title-only", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Gateway rationale"},
+		domain.Memory{Meta: domain.Meta{ID: "noise-only", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Fixes update"},
+	)
+	m.state.Memories = m.state.Memories[1:]
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: head})
+	if err != nil || out.DecisionsTotal != 1 || out.Decisions[0].MatchedBy != "change_title" || !strings.Contains(out.DecisionsNote, "None of these decisions names the change") {
+		t.Fatalf("title only: %+v %v", out, err)
+	}
+	m.state.MergeRequestObservations[0].Title = "Fixes updates refactor docs"
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: head, Query: "rationale"})
+	if err != nil || out.DecisionsTotal != 1 || out.Decisions[0].MatchedBy != "words" || !strings.Contains(out.DecisionsNote, "None of these decisions names the change") {
+		t.Fatalf("query words only: %+v %v", out, err)
+	}
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: head})
+	if err != nil || out.DecisionsTotal != 0 || !strings.Contains(out.DecisionsNote, "No recorded decision explains this change") || !strings.Contains(out.DecisionsNote, "2 other decisions") {
+		t.Fatalf("change words only: %+v %v", out, err)
+	}
+	m.state.Memories = nil
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: head})
+	if err != nil || out.DecisionsTotal != 0 || out.DecisionsNote != "No decision is recorded for this Feature; its goal and problem are in features."+askDecisionReason {
+		t.Fatalf("zero decisions: %+v %v", out, err)
+	}
+}
+
+func TestDecisionChangeRussianReplacementAndVisibility(t *testing.T) {
+	_, m := linkFixture(t)
+	const head = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	const url = "https://example.com/owner/source/-/merge_requests/95"
+	addMR(m, 95, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs, r.URL, r.Title, r.HeadSHA = []string{"alpha"}, url, "Обновить сертификаты шлюза", head
+	})
+	m.state.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "old", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Сертификаты", Status: "replaced", ReplacedBy: "current"},
+		{Meta: domain.Meta{ID: "current", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Другое", Replaces: "old"},
+		{Meta: domain.Meta{ID: "unrelated", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Иное"},
+	}
+	s := New(&historySearchStore{memoryStore: m})
+	out, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url})
+	if err != nil || out.DecisionsTotal != 2 || out.Decisions[0].ID != "current" || out.Decisions[0].MatchedBy != "replaces" || out.Decisions[1].ID != "old" || out.Decisions[1].MatchedBy != "change_title" || !strings.Contains(out.DecisionsNote, "1 other decisions") {
+		t.Fatalf("Russian replacement: %+v %v", out, err)
+	}
+	m.state.MergeRequestObservations[0].FeatureRefs = []string{"foreign"}
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: url})
+	if err != nil || out.DecisionsTotal != 0 || len(out.Features) != 0 || strings.Contains(out.DecisionsNote, "other decisions") {
+		t.Fatalf("foreign link leaked: %+v %v", out, err)
+	}
+	m.state.MergeRequestObservations[0].FeatureRefs = []string{"alpha"}
+	out, err = s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: "https://other.example/owner/source/-/merge_requests/95"})
+	if err != nil || out.DecisionsTotal != 0 || len(out.Features) != 0 {
+		t.Fatalf("foreign host leaked: %+v %v", out, err)
+	}
+}
+
+func TestDecisionChangeUsesCommitMessageWithoutMergeRequest(t *testing.T) {
+	_, m := linkFixture(t)
+	const sha = "ffffffffffffffffffffffffffffffffffffffff"
+	m.state.BaseCommits = append(m.state.BaseCommits, domain.BaseCommit{
+		Meta: domain.Meta{ID: "base-only"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Branch: "main",
+		CommitInfo: delivery.CommitInfo{SHA: sha, Message: "Update gateway certificates\nLonger details"}, FeatureRefs: []string{"alpha"},
+	})
+	m.state.Memories = append(m.state.Memories, domain.Memory{Meta: domain.Meta{ID: "choice", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Gateway choice"})
+	out, err := New(&historySearchStore{memoryStore: m}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
+	if err != nil || out.DecisionsTotal != 1 || out.Decisions[0].MatchedBy != "change_title" || !slices.Equal(out.Decisions[0].MatchedWords, []string{"gateway"}) {
+		t.Fatalf("commit message title: %+v %v", out, err)
+	}
+}
+
+func TestDecisionChangeTitleTieBreak(t *testing.T) {
+	_, m := linkFixture(t)
+	addMR(m, 96, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs, r.URL, r.Title = []string{"alpha"}, "https://example.com/owner/source/-/merge_requests/96", "Gateway certificates"
+	})
+	m.state.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "split", ProductID: "p", FeatureID: "alpha", CreatedAt: historyNow}, Kind: "decision", Title: "Gateway", Reason: "Certificates"},
+		{Meta: domain.Meta{ID: "title", ProductID: "p", FeatureID: "alpha", CreatedAt: historyNow.Add(-time.Hour)}, Kind: "decision", Title: "Gateway certificates"},
+	}
+	out, err := New(&historySearchStore{memoryStore: m}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: "https://example.com/owner/source/-/merge_requests/96"})
+	if err != nil || out.DecisionsTotal != 2 || out.Decisions[0].ID != "title" || out.Decisions[1].ID != "split" {
+		t.Fatalf("title tie-break: %+v %v", out, err)
 	}
 }

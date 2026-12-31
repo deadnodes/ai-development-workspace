@@ -42,6 +42,9 @@ type decisionSource struct {
 type decisionSearchFacts struct {
 	knownFeature, noMatch                 string
 	pathMissing, ambiguous, linkedSeveral bool
+	changeReference                       bool
+	otherDecisions                        int
+	named, sharesTitle                    bool
 }
 
 func decisionCard(m decisionSource, featureTitle, matchedBy string, matchedWords, matchedIn []string) domain.ContextDecision {
@@ -73,17 +76,16 @@ type decisionSearchData struct {
 	allSources                     map[string]decisionSource
 	features                       map[string]struct{ Title, Status, Problem, Goal string }
 	knownFeature, referenceFeature string
-	ambiguous, linkedSeveral       bool
 	otherDecisions                 int
-	historyCommits                 map[string]map[string]bool
+	history                        decisionHistory
 }
 
 func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRequest) (decisionSearchData, error) {
 	sources := []decisionSource{}
 	allSources := map[string]decisionSource{}
 	features := map[string]struct{ Title, Status, Problem, Goal string }{}
-	knownFeature, referenceFeature, ambiguous, linkedSeveral, otherDecisions := "", "", false, false, 0
-	var historyCommits map[string]map[string]bool
+	knownFeature, referenceFeature, otherDecisions := "", "", 0
+	var history decisionHistory
 	err := s.view(ctx, func(st *domain.State) error {
 		if err := requireProductRead(ctx, st, q.ProductID); err != nil {
 			return err
@@ -92,13 +94,10 @@ func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRe
 			knownFeature = f.ID
 		}
 		if q.Commit != "" || q.MergeRequest != "" {
-			resolved, ambiguousSHA, several, candidates := historyFeatureForDecision(ctx, st, q)
-			historyCommits = candidates
-			referenceFeature = resolved
-			ambiguous = ambiguousSHA
-			linkedSeveral = several
+			history = historyFeatureForDecision(ctx, st, q)
+			referenceFeature = history.featureID
 			if q.FeatureID == "" {
-				knownFeature = resolved
+				knownFeature = referenceFeature
 			}
 		}
 		byID := make(map[string]*domain.Memory, len(st.Memories))
@@ -135,7 +134,27 @@ func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRe
 	if err != nil {
 		return decisionSearchData{}, err
 	}
-	return decisionSearchData{sources, allSources, features, knownFeature, referenceFeature, ambiguous, linkedSeveral, otherDecisions, historyCommits}, nil
+	return decisionSearchData{sources, allSources, features, knownFeature, referenceFeature, otherDecisions, history}, nil
+}
+
+// These words describe the act of changing code, not the subject of the change.
+var changeTitleNoise = func() map[string]bool {
+	m := map[string]bool{}
+	for _, word := range strings.Fields("add adds added fix fixes fixed update updates updated remove removes removed change changes changed improve improves improved feat chore refactor refactors refactored docs doc test tests tested merge merges merged branch bump bumps bumped implement implements implemented create creates created delete deletes deleted rename renames renamed добавили добавить добавлен исправить исправили исправление обновить обновили обновление удалить удалили удаление изменить изменили изменение улучшить улучшили улучшение рефакторинг документация документы тест тесты тестирование слияние слить ветка поднять повысить") {
+		m[word] = true
+	}
+	return m
+}()
+
+func decisionChangeWords(title string) []searchwords.Word {
+	words := searchwords.Parse(title)
+	out := words[:0]
+	for _, word := range words {
+		if !changeTitleNoise[strings.ToLower(word.Text)] {
+			out = append(out, word)
+		}
+	}
+	return out
 }
 
 func rejectedText(options []domain.RejectedOption) string {
@@ -148,12 +167,13 @@ func rejectedText(options []domain.RejectedOption) string {
 
 func matchDecisions(q domain.ContextSearchRequest, data decisionSearchData, words []searchwords.Word) ([]matchedDecision, []bool, bool) {
 	sources, features := data.sources, data.features
-	knownFeature, referenceFeature, ambiguous := data.knownFeature, data.referenceFeature, data.ambiguous
+	knownFeature, referenceFeature, ambiguous := data.knownFeature, data.referenceFeature, data.history.ambiguous
+	changeWords := decisionChangeWords(data.history.title)
 	matched := []matchedDecision{}
 	found := make([]bool, len(words))
 	if q.Commit != "" {
 		matches := map[string]map[string]bool{}
-		for sha, ids := range data.historyCommits {
+		for sha, ids := range data.history.commits {
 			matches[sha] = map[string]bool{}
 			for id := range ids {
 				matches[sha][id] = true
@@ -220,11 +240,60 @@ func matchDecisions(q domain.ContextSearchRequest, data decisionSearchData, word
 		if step == 0 && q.Commit != "" && !ambiguous && sameCommit(q.Commit, m.Commit) {
 			step = 4
 		}
+		if step == 0 && q.MergeRequest != "" && !ambiguous {
+			for _, sha := range data.history.changeCommits {
+				if sameCommit(sha, m.Commit) {
+					step = 4
+					break
+				}
+			}
+		}
 		if step == 0 && q.MergeRequest != "" && sameDecisionMR(q.MergeRequest, m.MergeRequest) {
 			step = 3
 		}
-		if step == 0 && knownFeature != "" && !ambiguous && m.FeatureID == knownFeature && (q.Query == "" && q.Commit == "" && q.MergeRequest == "" || referenceFeature == knownFeature) {
-			step = 2
+		if step == 0 && q.Commit != "" && !ambiguous {
+			for _, mr := range data.history.mergeRequests {
+				if sameDecisionMR(mr, m.MergeRequest) {
+					step = 3
+					break
+				}
+			}
+		}
+		if step == 0 && knownFeature != "" && !ambiguous && m.FeatureID == knownFeature {
+			if q.Commit == "" && q.MergeRequest == "" {
+				if q.Query == "" {
+					step = 2
+				}
+			} else if referenceFeature == knownFeature {
+				changeIn := []string{}
+				changeMatches := make([]bool, len(changeWords))
+				changeTitleCount := 0
+				for _, field := range fields[:3] {
+					hits := searchwords.Match(changeWords, field.text)
+					any := false
+					for i, hit := range hits {
+						changeMatches[i] = changeMatches[i] || hit
+						any = any || hit
+						if field.name == "title" && hit {
+							changeTitleCount++
+						}
+					}
+					if any {
+						changeIn = append(changeIn, field.name)
+					}
+				}
+				changeMatchedWords := []string{}
+				for i, hit := range changeMatches {
+					if hit {
+						changeMatchedWords = append(changeMatchedWords, changeWords[i].Text)
+					}
+				}
+				if len(changeIn) > 0 {
+					step, matchedIn = 2, changeIn
+					matchedWords = changeMatchedWords
+					strongCount, titleCount = len(matchedWords), changeTitleCount
+				}
+			}
 		}
 		if step == 0 && len(matchedWords) > 0 {
 			step = 1
@@ -233,6 +302,9 @@ func matchDecisions(q domain.ContextSearchRequest, data decisionSearchData, word
 			continue
 		}
 		matchedBy := map[int]string{1: "words", 2: "feature", 3: "merge_request", 4: "commit", 5: "path"}[step]
+		if step == 2 && (q.Commit != "" || q.MergeRequest != "") {
+			matchedBy = "change_title"
+		}
 		matched = append(matched, matchedDecision{card: decisionCard(m, features[m.FeatureID].Title, matchedBy, matchedWords, matchedIn), step: step, exact: exact, count: len(matchedWords), strongCount: strongCount, titleCount: titleCount})
 	}
 	return matched, found, ambiguous
@@ -308,8 +380,9 @@ func (s *Service) searchDecisions(ctx context.Context, q domain.ContextSearchReq
 		return facts, err
 	}
 	allSources, features := data.allSources, data.features
-	knownFeature, linkedSeveral, otherDecisions := data.knownFeature, data.linkedSeveral, data.otherDecisions
+	knownFeature, linkedSeveral, otherDecisions := data.knownFeature, data.history.several, data.otherDecisions
 	matched, found, ambiguous := matchDecisions(q, data, words)
+	facts.changeReference = (q.Commit != "" || q.MergeRequest != "") && knownFeature != "" && data.referenceFeature == knownFeature && !ambiguous
 	seen := map[string]bool{}
 	addFeature := func(id string) {
 		if seen[id] || len(out.Features) == 5 {
@@ -335,7 +408,10 @@ func (s *Service) searchDecisions(ctx context.Context, q domain.ContextSearchReq
 			facts.noMatch = "No decision names this path; ask again with the commit from git blame." + askDecisionReason
 		} else if knownFeature != "" {
 			facts.noMatch = "No decision is recorded for this Feature; its goal and problem are in features." + askDecisionReason
-			if q.FeatureID != "" && q.Query != "" && otherDecisions > 0 {
+			if facts.changeReference && otherDecisions > 0 {
+				facts.noMatch = "No recorded decision explains this change." + askDecisionReason
+				facts.otherDecisions = otherDecisions
+			} else if q.FeatureID != "" && q.Query != "" && otherDecisions > 0 {
 				facts.noMatch = fmt.Sprintf("No decision matched this query; this Feature has %d other decisions. Ask again without query; its goal and problem are in features.", otherDecisions)
 			}
 		}
@@ -344,6 +420,19 @@ func (s *Service) searchDecisions(ctx context.Context, q domain.ContextSearchReq
 		return facts, nil
 	}
 	ordered := orderDecisions(matched, allSources, features)
+	if facts.changeReference {
+		inResult := map[string]bool{}
+		for _, m := range ordered {
+			inResult[m.card.ID] = true
+			facts.named = facts.named || m.step == 3 || m.step == 4
+			facts.sharesTitle = facts.sharesTitle || m.card.MatchedBy == "change_title"
+		}
+		for _, source := range data.sources {
+			if source.FeatureID == knownFeature && !inResult[source.ID] {
+				facts.otherDecisions++
+			}
+		}
+	}
 	out.DecisionsTotal = len(ordered)
 	for i, ok := range found {
 		if !ok {
@@ -403,6 +492,16 @@ func setDecisionNote(out *domain.ContextSearchResult, facts decisionSearchFacts)
 			out.DecisionsNote = "Recorded decisions matched this question."
 		} else {
 			out.DecisionsNote = strings.Join(notes, " ")
+		}
+	}
+	if facts.changeReference {
+		if out.DecisionsTotal > 0 && !facts.named {
+			out.DecisionsNote += " None of these decisions names the change; they only share words and may be about something else. If none explains it, ask the person and record the answer."
+		} else if facts.sharesTitle {
+			out.DecisionsNote += " Decisions matched by change_title only share words with the change title and may be about something else."
+		}
+		if facts.otherDecisions > 0 {
+			out.DecisionsNote += fmt.Sprintf(" %d other decisions belong to Feature %s; none names this change. Read them with search_context(feature_id=%s), with words to narrow.", facts.otherDecisions, facts.knownFeature, facts.knownFeature)
 		}
 	}
 	if facts.pathMissing {
