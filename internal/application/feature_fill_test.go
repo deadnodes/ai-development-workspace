@@ -117,31 +117,44 @@ func TestFillFeaturesMalformedItemFailsAlone(t *testing.T) {
 }
 
 func TestResumeIncludesCompletedAt(t *testing.T) {
-	s, m := linkFixture(t)
-	completedAt := historyNow
-	m.state.Features = append(m.state.Features, domain.Feature{Meta: domain.Meta{ID: "done", ProductID: "p"}, Title: "Done", Status: "completed", CompletedAt: &completedAt})
-	// HTTP serves the full context, MCP the summary.
-	for name, resume := range map[string]func(context.Context, string) (any, error){"full": s.Resume, "summary": s.ResumeSummary} {
-		result, err := resume(context.Background(), "done")
-		if err != nil {
-			t.Fatal(name, err)
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		ctx, completedAt := context.Background(), historyNow
+		s := New(store)
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "p"}, Name: "Product"})
+			st.Features = append(st.Features,
+				domain.Feature{Meta: domain.Meta{ID: "done", ProductID: "p"}, Title: "Done", Goal: "Goal", Status: "completed", CompletedAt: &completedAt},
+				domain.Feature{Meta: domain.Meta{ID: "open", ProductID: "p"}, Title: "Open", Goal: "Goal", Status: "active"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		raw, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(name, err)
+		// HTTP serves the full context, MCP the summary; each reads the store its own way.
+		for name, resume := range map[string]func(context.Context, string) (any, error){"full": s.Resume, "summary": s.ResumeSummary} {
+			for id, want := range map[string]*time.Time{"done": &completedAt, "open": nil} {
+				result, err := resume(ctx, id)
+				if err != nil {
+					t.Fatal(name, id, err)
+				}
+				raw, err := json.Marshal(result)
+				if err != nil {
+					t.Fatal(name, id, err)
+				}
+				var projected struct {
+					Feature struct {
+						CompletedAt *time.Time `json:"completed_at"`
+					} `json:"feature"`
+				}
+				if err := json.Unmarshal(raw, &projected); err != nil {
+					t.Fatal(name, id, err)
+				}
+				got := projected.Feature.CompletedAt
+				if (got == nil) != (want == nil) || got != nil && !got.Equal(*want) {
+					t.Fatalf("%s resume of %s: completed_at=%v want %v", name, id, got, want)
+				}
+			}
 		}
-		var projected struct {
-			Feature struct {
-				CompletedAt string `json:"completed_at"`
-			} `json:"feature"`
-		}
-		if err := json.Unmarshal(raw, &projected); err != nil {
-			t.Fatal(name, err)
-		}
-		if projected.Feature.CompletedAt != completedAt.Format(time.RFC3339Nano) {
-			t.Fatalf("%s resume completed_at=%q want %s", name, projected.Feature.CompletedAt, completedAt.Format(time.RFC3339Nano))
-		}
-	}
+	})
 }
 
 func TestFailedCompletedFillLeavesNoFeatureEventOrLinkerEntry(t *testing.T) {
