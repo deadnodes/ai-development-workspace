@@ -44,7 +44,28 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 	integrations := []map[string]any{}
 	jiraIssues := make([]map[string]any, 0, len(f.JiraIssues))
 	for _, issue := range f.JiraIssues {
-		jiraIssues = append(jiraIssues, map[string]any{"key": issue.Key, "title": contextExcerpt(issue.Title, 160), "role": issue.Role, "status": issue.Status, "status_at": issue.StatusAt})
+		// Read details make a row longer; shorter text keeps 50 issues in the budget.
+		titleLimit, statusLimit := 160, 100
+		if issue.TitleSource != "" || issue.StatusSource != "" || issue.StatusCategory != "" || issue.ReadAt != nil || issue.ReadError != "" {
+			titleLimit, statusLimit = 80, 80
+		}
+		row := map[string]any{"key": issue.Key, "title": contextExcerpt(issue.Title, titleLimit), "role": issue.Role, "status": contextExcerpt(issue.Status, statusLimit), "status_at": issue.StatusAt}
+		if issue.TitleSource != "" {
+			row["title_source"] = issue.TitleSource
+		}
+		if issue.StatusSource != "" {
+			row["status_source"] = issue.StatusSource
+		}
+		if issue.StatusCategory != "" {
+			row["status_category"] = issue.StatusCategory
+		}
+		if issue.ReadAt != nil {
+			row["read_at"] = issue.ReadAt
+		}
+		if issue.ReadError != "" {
+			row["read_error"] = issue.ReadError
+		}
+		jiraIssues = append(jiraIssues, row)
 	}
 	memories := []map[string]any{}
 	questions := []map[string]any{}
