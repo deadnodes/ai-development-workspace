@@ -340,7 +340,7 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 		if optionIndex >= 0 {
 			optionText = fmt.Sprintf("\nSelected option: %s (%s)", details.Options[optionIndex].Label, answer.OptionID)
 		}
-		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
+		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, DecidedBy: workUser(ctx), Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
 		workAudit(st, snapshot.Meta, "answer_question", c.Actor, now)
 		if details.DecisionFor == "idea_promotion" && answer.OptionID == "approve" {
 			supersedeIdeaDecisions(st, feature(st, snapshot.FeatureID), c.Actor, now)

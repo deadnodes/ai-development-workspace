@@ -5,6 +5,8 @@ description: Deliver or inspect a tracked RCP Feature through its configured bui
 
 # RCP Feature delivery
 
+Record a non-obvious choice when it is made; ask RCP why with `search_context` before replacing a solution.
+
 RCP stores intent, frozen source inputs, operations and evidence. Agents resolve
 code conflicts externally; configured executors build and publish. A successful
 operation, build, PR or healthy pod is not verified delivery.

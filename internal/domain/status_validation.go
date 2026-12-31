@@ -104,7 +104,7 @@ func ValidateStateStatuses(st State) error {
 			if err := check(v.Kind, v.ID, v.Status, false); err != nil {
 				return err
 			}
-		} else if v.Status != "" {
+		} else if v.Status != "" && !(v.Kind == "decision" && v.Status == "replaced") {
 			return fmt.Errorf("memory entity %q cannot carry status %q", v.ID, v.Status)
 		}
 		if v.Kind == "question" && (v.Question == nil || v.Question.AddressedTo == "" || v.Question.AskedBy == "" || (v.Status == "answered") != (v.Question.Answer != nil)) || v.Kind != "question" && v.Question != nil {

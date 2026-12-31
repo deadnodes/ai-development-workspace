@@ -148,6 +148,12 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 		}
 	case "record_decision", "record_discovery", "add_blocker", "handoff":
 		scope = &domain.StateMutationScope{MutableCollections: []string{"gates"}, AppendCollections: []string{"memories"}}
+		if s.command.Action == "record_decision" {
+			if replaces, _ := s.command.Data["replaces"].(string); replaces != "" {
+				scope.MutableCollections = append(scope.MutableCollections, "memories")
+				scope.AppendCollections = nil
+			}
+		}
 	case "create_integration", "update_integration", "start_integration", "complete_integration", "transition_integration":
 		// Creating or reopening an integration can reactivate its parent.
 		if _, fenced := s.command.Data["execution_fence"]; fenced {

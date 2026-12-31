@@ -87,7 +87,7 @@ func (s *Service) ListMergeRequests(ctx context.Context, in domain.ListMergeRequ
 			if in.Cursor != "" && !mergeRequestBefore(r.ProviderUpdatedAt, r.ID, after.UpdatedAt, after.ID) {
 				continue
 			}
-			link := visibleHistoryLink(ctx, st, in.ProductID, linker.mergeRequest(r), linker.products)
+			link := visibleMergeRequestHistoryLink(ctx, st, in.ProductID, linker, r)
 			if selectedRegistered == "" && !historyVisibleInProduct(linker, in.ProductID, r.RegisteredRepositoryID, link) {
 				continue
 			}
@@ -220,7 +220,7 @@ func (s *Service) ListCommits(ctx context.Context, in domain.ListCommitsRequest)
 				in.Cursor != "" && !mergeRequestBefore(item.LandedAt, item.ID, after.LandedAt, after.ID) {
 				continue
 			}
-			item.HistoryLinkResult = visibleHistoryLink(ctx, st, in.ProductID, linker.commit(r.RegisteredRepositoryID, r.SHA, r.Message, r.FeatureRefs, mr), linker.products)
+			item.HistoryLinkResult = visibleCommitHistoryLink(ctx, st, in.ProductID, linker, r, mr)
 			if selectedRegistered == "" && !historyVisibleInProduct(linker, in.ProductID, r.RegisteredRepositoryID, item.HistoryLinkResult) {
 				continue
 			}
@@ -259,6 +259,14 @@ func historyVisibleInProduct(linker *historyLinker, productID, registeredID stri
 		return usual == productID
 	}
 	return slices.Contains(linker.attachedProducts(registeredID), productID)
+}
+
+func visibleMergeRequestHistoryLink(ctx context.Context, st *domain.State, productID string, linker *historyLinker, r *domain.MergeRequestObservation) domain.HistoryLinkResult {
+	return visibleHistoryLink(ctx, st, productID, linker.mergeRequest(r), linker.products)
+}
+
+func visibleCommitHistoryLink(ctx context.Context, st *domain.State, productID string, linker *historyLinker, r *domain.BaseCommit, mr *domain.MergeRequestObservation) domain.HistoryLinkResult {
+	return visibleHistoryLink(ctx, st, productID, linker.commit(r.RegisteredRepositoryID, r.SHA, r.Message, r.FeatureRefs, mr), linker.products)
 }
 
 func baseCommitKey(registeredID, branch, sha string) string {

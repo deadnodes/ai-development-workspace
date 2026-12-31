@@ -110,8 +110,9 @@ func TestFillFeaturesSkillAndServerInstruction(t *testing.T) {
 			t.Fatalf("fill features skill missing %q", rule)
 		}
 	}
-	if !strings.HasPrefix(Instructions, `Call get_agent_skill(name="rcp-fill-features")`) {
-		t.Fatal("server instructions do not name the skill near the start")
+	ownerRule := workflowInstructions[:strings.Index(workflowInstructions, "wakes the orchestrator once")+len("wakes the orchestrator once")]
+	if !strings.HasPrefix(Instructions, DecisionInstructions) || !strings.Contains(Instructions[:4096], ownerRule) {
+		t.Fatal("decision and owner questions instructions must fit the client window")
 	}
 }
 
