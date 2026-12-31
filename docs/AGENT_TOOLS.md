@@ -6891,7 +6891,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty. Give the person the created Feature list to confirm in the web UI.
+**When:** Use after reading each issue and merge request; check the first five, then batch the rest by up to twenty.
 
 **Inputs:**
 
@@ -6901,7 +6901,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; context and requirements are optional; completed_at is required when status is completed.
 
-**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await confirmation by a person in the web UI.
+**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await review_feature.
 
 **Errors:**
 
@@ -6918,7 +6918,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use reviewed:false to put an earlier Feature into review. The person confirms filled Features by pressing Confirm on each Feature page in the web UI; the agent never confirms, including after agreement in chat.
+**When:** Use after checking a filled Feature against its issue and merge requests, or with reviewed:false to put an earlier Feature into review.
 
 **Inputs:**
 
@@ -6926,7 +6926,7 @@ Mark a Feature reviewed or not reviewed by the acting identity.
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `feature_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
-- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed; only the person confirms it in the web UI.
+- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed.
 
 **Output:** Review time and identity; repeated calls leave the current review state unchanged.
 
