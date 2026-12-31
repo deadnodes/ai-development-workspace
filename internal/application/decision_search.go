@@ -75,6 +75,7 @@ type decisionSearchData struct {
 	knownFeature, referenceFeature string
 	ambiguous, linkedSeveral       bool
 	otherDecisions                 int
+	historyCommits                 map[string]map[string]bool
 }
 
 func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRequest) (decisionSearchData, error) {
@@ -82,6 +83,7 @@ func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRe
 	allSources := map[string]decisionSource{}
 	features := map[string]struct{ Title, Status, Problem, Goal string }{}
 	knownFeature, referenceFeature, ambiguous, linkedSeveral, otherDecisions := "", "", false, false, 0
+	var historyCommits map[string]map[string]bool
 	err := s.view(ctx, func(st *domain.State) error {
 		if err := requireProductRead(ctx, st, q.ProductID); err != nil {
 			return err
@@ -90,7 +92,8 @@ func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRe
 			knownFeature = f.ID
 		}
 		if q.Commit != "" || q.MergeRequest != "" {
-			resolved, ambiguousSHA, several := historyFeatureForDecision(ctx, st, q)
+			resolved, ambiguousSHA, several, candidates := historyFeatureForDecision(ctx, st, q)
+			historyCommits = candidates
 			referenceFeature = resolved
 			ambiguous = ambiguousSHA
 			linkedSeveral = several
@@ -132,7 +135,7 @@ func (s *Service) collectDecisions(ctx context.Context, q domain.ContextSearchRe
 	if err != nil {
 		return decisionSearchData{}, err
 	}
-	return decisionSearchData{sources, allSources, features, knownFeature, referenceFeature, ambiguous, linkedSeveral, otherDecisions}, nil
+	return decisionSearchData{sources, allSources, features, knownFeature, referenceFeature, ambiguous, linkedSeveral, otherDecisions, historyCommits}, nil
 }
 
 func rejectedText(options []domain.RejectedOption) string {
@@ -150,6 +153,12 @@ func matchDecisions(q domain.ContextSearchRequest, data decisionSearchData, word
 	found := make([]bool, len(words))
 	if q.Commit != "" {
 		matches := map[string]map[string]bool{}
+		for sha, ids := range data.historyCommits {
+			matches[sha] = map[string]bool{}
+			for id := range ids {
+				matches[sha][id] = true
+			}
+		}
 		for _, m := range sources {
 			if sameCommit(q.Commit, m.Commit) {
 				sha := strings.ToLower(m.Commit)

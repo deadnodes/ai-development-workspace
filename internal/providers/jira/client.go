@@ -25,6 +25,9 @@ import (
 
 type Config struct{ Kind, BaseURL, Email, TokenRef, CARef string }
 type Issue struct{ Title, Status, Category string }
+type Reader interface {
+	ReadIssues(context.Context, []string) (map[string]Issue, error)
+}
 type Client struct {
 	config Config
 	http   *http.Client

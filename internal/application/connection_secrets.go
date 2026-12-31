@@ -65,7 +65,7 @@ func connectionSecretWarnings(st *domain.State, product string) []map[string]any
 			continue
 		}
 		paths := []string{}
-		for _, ref := range []string{c.Config.PrivateKeyRef, c.Config.RegistryCredentialRef, c.Config.TokenRef, c.Config.CARef} {
+		for _, ref := range []string{c.Config.PrivateKeyRef, c.Config.RegistryCredentialRef, c.Config.TokenRef, c.Config.CARef, c.Config.EmailRef} {
 			if connectionSecretOutsideDir(ref) {
 				path := strings.TrimPrefix(ref, "file:")
 				if len(paths) == 0 || paths[0] != path {

@@ -93,7 +93,7 @@ func commitLinkState(matches map[string]map[string]bool) (ambiguous, multiple bo
 	return false, true
 }
 
-func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.ContextSearchRequest) (string, bool, bool) {
+func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.ContextSearchRequest) (string, bool, bool, map[string]map[string]bool) {
 	linker := newHistoryLinker(st)
 	attachments := historyRepositoryAttachments(st, q.ProductID)
 	byCommit := mergeRequestsByCommit(st)
@@ -183,7 +183,7 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 			}
 		}
 		if ambiguous, multiple := commitLinkState(commits); ambiguous || multiple {
-			return "", ambiguous, multiple
+			return "", ambiguous, multiple, commits
 		}
 	} else if q.MergeRequest != "" {
 		names := historyRepositoryNames(st, q.ProductID)
@@ -211,10 +211,10 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 		}
 	}
 	if len(features) != 1 {
-		return "", false, false
+		return "", false, false, commits
 	}
 	for id := range features {
-		return id, false, false
+		return id, false, false, commits
 	}
-	return "", false, false
+	return "", false, false, commits
 }
