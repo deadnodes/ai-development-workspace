@@ -261,7 +261,7 @@ func env(fields ...string) []Field {
 			meaning = "Jira issue keys for matching tracked work; keys only, not links"
 		}
 		if n == "jira_issues" {
-			meaning = "Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned"
+			meaning = "Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned; title_source or status_source \"jira\" without the value hands the stored value over to RCP"
 		}
 		if n == "add_jira_keys" {
 			typeName = "array[string]"

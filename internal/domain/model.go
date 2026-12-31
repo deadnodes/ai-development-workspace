@@ -46,18 +46,25 @@ type Feature struct {
 }
 
 type JiraIssue struct {
-	Key      string     `json:"key"`
-	Title    string     `json:"title,omitempty"`
-	Role     string     `json:"role,omitempty"`
-	Status   string     `json:"status,omitempty"`
-	StatusAt *time.Time `json:"status_at,omitempty"`
+	Key            string     `json:"key"`
+	Title          string     `json:"title,omitempty"`
+	TitleSource    string     `json:"title_source,omitempty"`
+	Role           string     `json:"role,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	StatusSource   string     `json:"status_source,omitempty"`
+	StatusCategory string     `json:"status_category,omitempty"`
+	StatusAt       *time.Time `json:"status_at,omitempty"`
+	ReadAt         *time.Time `json:"read_at,omitempty"`
+	ReadError      string     `json:"read_error,omitempty"`
 }
 
 type JiraIssueInput struct {
-	Key    string  `json:"key"`
-	Title  *string `json:"title,omitempty"`
-	Role   *string `json:"role,omitempty"`
-	Status *string `json:"status,omitempty"`
+	Key          string  `json:"key"`
+	Title        *string `json:"title,omitempty"`
+	TitleSource  *string `json:"title_source,omitempty"`
+	Role         *string `json:"role,omitempty"`
+	Status       *string `json:"status,omitempty"`
+	StatusSource *string `json:"status_source,omitempty"`
 }
 
 func (f Feature) AwaitingReview() bool { return f.FilledFrom != nil && f.ReviewedAt == nil }

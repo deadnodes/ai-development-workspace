@@ -6873,7 +6873,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
-- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
 
 **Output:** Created Feature ID.
 
@@ -6964,7 +6964,7 @@ Update a Feature's editable descriptive fields, Jira issue details, status, or c
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 - `add_jira_keys` (array[string], optional): Keys to add; the keys already on the Feature stay. One Feature can hold many issues
-- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
 
 **Output:** Updated Feature record.
 
