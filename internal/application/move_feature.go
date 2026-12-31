@@ -2,6 +2,7 @@ package application
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -245,8 +246,7 @@ func planMoveFeature(st domain.State, featureID, targetID string, attach bool) (
 	linker := newHistoryLinker(&st)
 	before := linkedMergeRequestObservations(&st, linker, source.ID)
 	planRepositories(&plan, &st, linker, before, attach)
-	planMergeRequestLinks(&plan, &st, linker, before)
-	return plan, nil
+	return plan, planMergeRequestLinks(&plan, &st, before)
 }
 
 // linkedMergeRequestObservations maps the shared merge request records of a
@@ -268,17 +268,17 @@ func linkedMergeRequestObservations(st *domain.State, linker *historyLinker, fea
 // planMergeRequestLinks compares the links before and after the move. They are
 // decided when read, among the repositories of the Feature's Product, so a move
 // changes them although no record does.
-func planMergeRequestLinks(plan *moveFeaturePlan, st *domain.State, linker *historyLinker, before map[*domain.MergeRequestObservation]string) {
-	attached := make([]string, 0, len(plan.attach))
-	for _, repository := range plan.attach {
-		attached = append(attached, linker.repoIDs[repository.ID])
+func planMergeRequestLinks(plan *moveFeaturePlan, st *domain.State, before map[*domain.MergeRequestObservation]string) error {
+	moved, err := movedLinkState(plan, st)
+	if err != nil {
+		return err
 	}
-	linker.moveFeature(plan.feature.ID, plan.target.ID, attached)
-	after := linkedMergeRequestObservations(st, linker, plan.feature.ID)
+	after := linkedMergeRequestObservations(&moved, newHistoryLinker(&moved), plan.feature.ID)
+	registered := historyRepositoryIDs(st)
 	names := map[string]string{}
 	for _, repository := range st.Repositories {
 		if repository.ProductID == plan.source.ID || repository.ProductID == plan.target.ID {
-			names[linker.repoIDs[repository.ID]] = repository.Name
+			names[registered[repository.ID]] = repository.Name
 		}
 	}
 	changed := func(from, to map[*domain.MergeRequestObservation]string) []domain.MoveFeatureMergeRequest {
@@ -295,6 +295,41 @@ func planMergeRequestLinks(plan *moveFeaturePlan, st *domain.State, linker *hist
 	}
 	plan.result.UnlinkedMergeRequests = changed(before, after)
 	plan.result.NewlyLinkedMergeRequests = changed(after, before)
+	return nil
+}
+
+// movedLinkState is the State after the move as far as links depend on it. Only
+// the changed rows are copied: the whole State may be hundreds of megabytes.
+func movedLinkState(plan *moveFeaturePlan, st *domain.State) (domain.State, error) {
+	moved := *st
+	moved.Features, moved.Integrations = slices.Clone(st.Features), slices.Clone(st.Integrations)
+	moved.Repositories, moved.RepositoryBindings = slices.Clone(st.Repositories), slices.Clone(st.RepositoryBindings)
+	for i := range moved.Features {
+		if moved.Features[i].ID == plan.feature.ID {
+			moved.Features[i].ProductID = plan.target.ID
+		}
+	}
+	for i := range plan.owned["Integrations"] {
+		encoded, err := json.Marshal(st.Integrations[i])
+		if err != nil {
+			return moved, err
+		}
+		var copied domain.Integration
+		if err := json.Unmarshal(encoded, &copied); err != nil {
+			return moved, err
+		}
+		rewriteMoveFields(reflect.ValueOf(&copied).Elem(), plan.source.ID, plan.target.ID, plan.repoMap)
+		moved.Integrations[i] = copied
+	}
+	// An attached repository gets the base branch of its source.
+	for _, repository := range plan.attach {
+		binding := *repositoryBinding(st, repository.ID)
+		repository.ID, repository.ProductID = "attached:"+repository.ID, plan.target.ID
+		binding.ID, binding.RepositoryID, binding.ProductID = "attached:"+binding.ID, repository.ID, plan.target.ID
+		moved.Repositories = append(moved.Repositories, repository)
+		moved.RepositoryBindings = append(moved.RepositoryBindings, binding)
+	}
+	return moved, nil
 }
 
 func integrationExecutionFinished(st *domain.State, execution domain.IntegrationExecution) bool {

@@ -151,19 +151,6 @@ func usualProducts(st *domain.State) map[string]string {
 	return usual
 }
 
-// moveFeature makes the linker answer as if the Feature were in another Product
-// with these repositories attached there.
-func (l *historyLinker) moveFeature(featureID, productID string, registeredIDs []string) {
-	l.products[featureID] = productID
-	for _, registeredID := range registeredIDs {
-		if l.repoProducts[registeredID] == nil {
-			l.repoProducts[registeredID] = map[string]bool{}
-		}
-		l.repoProducts[registeredID][productID] = true
-	}
-	l.resolved = map[string]domain.HistoryLinkResult{}
-}
-
 func (l *historyLinker) attachedProducts(registeredID string) []string {
 	return l.attachments[registeredID]
 }

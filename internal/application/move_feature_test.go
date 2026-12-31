@@ -713,3 +713,34 @@ func TestMoveFeatureEventScopeAndPrivateProductVisibilityAcrossStores(t *testing
 		}
 	})
 }
+
+// The branch of an Integration is no evidence where it is the base branch.
+func TestMoveFeaturePreviewUsesTargetBaseBranch(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		if err := store.Update(context.Background(), func(st *domain.State) error {
+			st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "source"}, Name: "Source", Visibility: "shared"}, domain.Product{Meta: domain.Meta{ID: "target"}, Name: "Target", Visibility: "shared"})
+			st.Features = append(st.Features, domain.Feature{Meta: domain.Meta{ID: "moving", ProductID: "source"}, Title: "Moving", Status: "active"})
+			st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: "work", ProductID: "source", FeatureID: "moving"}, Title: "Work", Status: "planned", Branches: []domain.Branch{{RepositoryID: "repo-source", Name: "release"}}})
+			st.RegisteredRepositories = append(st.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: "registered"}, FullName: "group/app"})
+			for product, base := range map[string]string{"source": "main", "target": "release"} {
+				st.Repositories = append(st.Repositories, domain.Repository{Meta: domain.Meta{ID: "repo-" + product, ProductID: product}, RegisteredRepositoryID: "registered", Name: "group/app", Role: "APPLICATION"})
+				st.RepositoryBindings = append(st.RepositoryBindings, domain.RepositoryBinding{Meta: domain.Meta{ID: "binding-" + product, ProductID: product}, RepositoryID: "repo-" + product, FullName: "group/app", Role: "APPLICATION", BaseBranch: base, DefaultBranch: "main"})
+			}
+			st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: "mr"}, RegisteredRepositoryID: "registered", IID: 1, SourceBranch: "release"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		preview := exec(t, New(store), domain.Command{Action: "move_feature", FeatureID: "moving", ProductID: "target", Data: map[string]any{"dry_run": true}}).(domain.MoveFeatureResult)
+		if !containsMergeRequestNumber(preview.UnlinkedMergeRequests, 1) {
+			t.Fatalf("lost branch link is not in the preview: %+v", preview)
+		}
+		state, err := store.Read(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in := integration(&state, "work"); in.ProductID != "source" || in.Branches[0].RepositoryID != "repo-source" {
+			t.Fatalf("preview changed the Integration: %+v", in)
+		}
+	})
+}
