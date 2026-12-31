@@ -32,6 +32,7 @@ func retrievalFixture() domain.State {
 		{Meta: domain.Meta{ID: "gitentry", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Git entry point"},
 		{Meta: domain.Meta{ID: "sha", ProductID: "p", FeatureID: "f"}, Kind: "progress", Title: "abcdef1234567890"}}
 	st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: "accounting", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Учёт ресурсов"})
+	st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: "next-key", ProductID: "p", FeatureID: "f"}, Kind: "progress", Title: "RCP-1234"}, domain.Memory{Meta: domain.Meta{ID: "certificate", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Сертификата"}, domain.Memory{Meta: domain.Meta{ID: "channel", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Каналов"})
 	st.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "r", ProductID: "p"}, Name: "Source repository", Role: "APPLICATION", URL: "https://example.invalid/r", Provider: "git"}}
 	st.Events = []domain.Event{{ID: "audit", ProductID: "p", Data: domain.Command{Data: map[string]any{"body": strings.Repeat("AUDIT_ONLY_SECRET", 100000)}}}}
 	return st
@@ -85,7 +86,7 @@ func TestContextRetrievalStores(t *testing.T) {
 				t.Fatal(e)
 			}
 			jiraResult, jiraErr := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "RCP-123", Limit: 20})
-			if jiraErr != nil || len(jiraResult.Items) != 1 || jiraResult.Items[0].ID != "f" {
+			if jiraErr != nil || len(jiraResult.Items) < 2 || jiraResult.Items[0].ID != "f" || jiraResult.Items[1].ID != "next-key" || jiraResult.Items[0].Score <= jiraResult.Items[1].Score {
 				t.Fatalf("Jira key search: %+v %v", jiraResult, jiraErr)
 			}
 			intResult, intErr := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "RCP-456", Limit: 20})
@@ -96,6 +97,7 @@ func TestContextRetrievalStores(t *testing.T) {
 				{"почему плагины выключаются", "plugins"}, {"why git entry point", "gitentry"},
 				{"RCP-123", "f"}, {"abcdef1", "sha"}, {"why this decision", ""},
 				{"учёт", "accounting"},
+				{"сертификат", "certificate"}, {"канал", "channel"},
 			} {
 				got, e := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: tc.query, Limit: 20})
 				if e != nil {
@@ -173,6 +175,27 @@ func TestContextRetrievalStores(t *testing.T) {
 				t.Fatal("graph payload budget/audit leak")
 			}
 		})
+	}
+}
+
+func TestPostgresSearchWordBranchesStayInProduct(t *testing.T) {
+	store := retrievalPostgres(t)
+	ctx := context.Background()
+	st := retrievalFixture()
+	st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: "other-key", ProductID: "q", FeatureID: "foreign"}, Kind: "decision", Title: "RCP-123"}, domain.Memory{Meta: domain.Meta{ID: "other-plugin", ProductID: "q", FeatureID: "foreign"}, Kind: "decision", Title: "Плагины"})
+	if err := store.Update(ctx, func(dst *domain.State) error { *dst = st; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"RCP-123", "плагины"} {
+		got, err := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: query, Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, card := range got.Items {
+			if card.ProductID != "p" {
+				t.Fatalf("%q returned foreign card: %+v", query, card)
+			}
+		}
 	}
 }
 func TestPostgresRetrievalIndexTracksUpdatesWithoutStateRead(t *testing.T) {

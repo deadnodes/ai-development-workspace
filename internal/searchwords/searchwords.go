@@ -72,7 +72,7 @@ func makeWord(s string) Word {
 	for _, r := range s {
 		if unicode.IsDigit(r) {
 			w.Digit = true
-			if len([]rune(s)) >= 7 {
+			if len(s) >= 7 && len(s) <= 40 && strings.IndexFunc(s, func(r rune) bool { return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') }) < 0 {
 				w.Forms = append(w.Forms, Form{s, true})
 			}
 			return w
@@ -86,6 +86,9 @@ func makeWord(s string) Word {
 		}
 	}
 	if cyr {
+		if len([]rune(s)) >= 3 {
+			w.Forms = append(w.Forms, Form{s, true})
+		}
 		for _, e := range endings {
 			if !strings.HasSuffix(s, e) {
 				continue

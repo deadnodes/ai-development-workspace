@@ -15,6 +15,11 @@ import (
 
 const retrievalGuidance = "Search cards only; recorded status is not acceptance evidence. Read decisions first when the question is why. Use graph_neighbors for typed links and get_context_excerpt with this product_id and source ID for bounded text. FTS covers the first32768 text characters; exact substring fallback searches all authored text. Audit, provider payloads and credentials are not indexed."
 const retrievalColumns = `id,kind,product_id,feature_id,left(title,128),left(recorded_status,64),char_length(body),(char_length(title)>128)`
+const postgresPhraseBranch = `SELECT id FROM retrieval_documents WHERE product_id=$1 AND search_vector @@ phraseto_tsquery('simple',$3)`
+
+func postgresWordBranch(i int, param string) string {
+	return fmt.Sprintf(`SELECT id,%d n FROM retrieval_documents WHERE product_id=$1 AND search_vector @@ to_tsquery('simple',%s)`, i, param)
+}
 
 func scanRetrievalCard(row interface{ Scan(...any) error }) (domain.ContextCard, error) {
 	var c domain.ContextCard
@@ -56,7 +61,7 @@ func (s *Store) SearchContext(ctx context.Context, q domain.ContextSearchRequest
 		args = append(args, searchwords.PostgreSQL(word))
 		p := fmt.Sprintf("$%d", len(args))
 		ranks = append(ranks, p)
-		branch := fmt.Sprintf(`SELECT id,%d n FROM retrieval_documents WHERE search_vector @@ to_tsquery('simple',%s)`, i, p)
+		branch := postgresWordBranch(i, p)
 		if word.Digit {
 			args = append(args, word.Text)
 			v := fmt.Sprintf("$%d", len(args))
@@ -75,7 +80,7 @@ func (s *Store) SearchContext(ctx context.Context, q domain.ContextSearchRequest
 	query := `WITH word_hits AS MATERIALIZED (
  ` + wordHits + `
 ), phrase_hits AS MATERIALIZED (
- SELECT id FROM retrieval_documents WHERE search_vector @@ phraseto_tsquery('simple',$3)
+ ` + postgresPhraseBranch + `
 ), base AS MATERIALIZED (
  SELECT d.id,coalesce(w.words,0) words,
  (strpos(lower(d.title),lower($3))>0) in_title,(p.id IS NOT NULL) phrase

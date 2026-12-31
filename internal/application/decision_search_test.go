@@ -120,3 +120,39 @@ func TestSearchContextDecisionCountNote(t *testing.T) {
 		t.Fatalf("note: %+v %v", out, e)
 	}
 }
+
+func TestSearchContextDecisionExactKey(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "later", ProductID: "p"}, Kind: "decision", Title: "RCP-1234"}}
+	out, err := New(&decisionSearchStore{state: st}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "RCP-123"})
+	if err != nil || len(out.Decisions) != 0 || out.DecisionsNote != noDecisionNote {
+		t.Fatalf("key prefix: %+v %v", out, err)
+	}
+}
+
+type releasingDecisionStore struct {
+	decisionSearchStore
+	released bool
+}
+
+func (s *releasingDecisionStore) View(_ context.Context, fn func(*domain.State) error) error {
+	err := fn(&s.state)
+	if !s.released {
+		s.state.Memories = nil
+		s.state.Features = nil
+		s.released = true
+	}
+	return err
+}
+func TestSearchContextDecisionCopiesSnapshot(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Gateway"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "d", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Caddy", Reason: "Automatic certificate"}}
+	store := &releasingDecisionStore{decisionSearchStore: decisionSearchStore{state: st}}
+	out, err := New(store).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "certificate"})
+	if err != nil || len(out.Decisions) != 1 || out.Decisions[0].FeatureTitle != "Gateway" || !store.released {
+		t.Fatalf("snapshot copy: %+v %v", out, err)
+	}
+}

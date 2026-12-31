@@ -11,10 +11,13 @@ func TestParseAndMatch(t *testing.T) {
 		want        bool
 	}{
 		{"redis", "redirect", false}, {"redis", "redis", true},
-		{"канал", "канал", true}, {"канал", "каналов", false},
+		{"канал", "канал", true}, {"канал", "каналов", true},
+		{"канал", "кандидат", false}, {"пакет", "пакость", false}, {"редис", "редирект", false},
+		{"сертификат", "сертификата", true},
 		{"плагины", "плагин", true}, {"плагины", "плагинов", true},
 		{"builds", "build", true}, {"RCP-123", "RCP-123", true},
 		{"RCP-123", "see:RCP-123", true}, {"s3", "see:s33", false},
+		{"RCP-123", "RCP-1234", false}, {"20261231", "202612311", true},
 		{"ab1cd", `ab"1cd`, true},
 		{"caddy", "nginx!12;caddy", true},
 		{"abcdef1", "abcdef123456", true}, {"abc123", "abc1234", false},
@@ -47,6 +50,12 @@ func TestParseAndMatch(t *testing.T) {
 	}
 	if got := Parse("учёт учет"); len(got) != 1 || got[0].Text != "учёт" {
 		t.Fatalf("yo form: %+v", got)
+	}
+	if got := Parse("RCP-123")[0].Forms; len(got) != 1 || got[0].Prefix {
+		t.Fatalf("key forms: %+v", got)
+	}
+	if got := Parse("abcdef1")[0].Forms; len(got) != 2 || !got[1].Prefix {
+		t.Fatalf("sha forms: %+v", got)
 	}
 	if got := PostgreSQL(Parse("учёт")[0]); !strings.Contains(got, "учёт") || !strings.Contains(got, "учет") {
 		t.Fatalf("pg yo forms: %s", got)

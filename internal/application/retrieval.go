@@ -6,6 +6,7 @@ import (
 	"errors"
 	"releasecontrol/internal/domain"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -46,7 +47,15 @@ func (s *Service) SearchContext(ctx context.Context, q domain.ContextSearchReque
 	if e != nil {
 		return out, e
 	}
-	q.Query = strings.TrimSpace(q.Query)
+	if !utf8.ValidString(q.Query) {
+		return out, invalid("query must contain 1..256 UTF-8 characters")
+	}
+	q.Query = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, q.Query))
 	if q.Query == "" || !utf8.ValidString(q.Query) || utf8.RuneCountInString(q.Query) > 256 {
 		return out, invalid("query must contain 1..256 UTF-8 characters")
 	}
