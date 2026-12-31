@@ -17,7 +17,7 @@ function libraryOptionsFor(f){
  return null;
 }
 function libraryFormValues(action,attrs){
- if(action==='classify_repository'){const repo=productItems('repositories').find(r=>r.id===attrs.id);return {role:repo?.role||'APPLICATION',note:repo?.note||''};}
+ if(action==='classify_repository'){const repo=productItems('repositories').find(r=>r.id===attrs.id);return {role:repo?repositoryPurpose(repo):'APPLICATION',note:repo?.note||''};}
  if(action==='create_repository')return {role:'APPLICATION'};
  if(action==='create_application')return {kind:'APPLICATION'};
  if(action==='configure_publication'||action==='record_package_artifact')return {application_id:attrs.application,publication_target_id:attrs.publication};
@@ -36,6 +36,7 @@ function transformLibraryCommand(command){
  if(command.action==='record_package_artifact'&&!command.data.build_url)delete command.data.build_url;
 }
 function libraryComponentPanel(app){
+ if(!pluginOn('builds'))return '';
  const targets=productItems('publication_targets').filter(p=>p.application_id===app.id),artifacts=productItems('package_artifacts').filter(p=>p.application_id===app.id);
  return `<p class="muted">Library package publication. No environment deployment is configured for this component.</p><div class="actions">${button('configure_publication','Configure publication',{application:app.id})}${targets.length?button('record_package_artifact','Record package artifact',{application:app.id}):''}</div>${targets.map(p=>`<dl>${detail('Package',p.package_name)}${detail('Format',p.format)}${detail('Registry',p.registry_url)}${detail('Publication target',p.id)}</dl>`).join('')}<h4>Recorded package artifacts</h4><p class="muted">External publisher evidence; registry availability is not verified.</p>${artifacts.map(a=>`<article data-live-key="package-${esc(a.id)}" class="row"><h4>${esc(a.version)}</h4><dl>${detail('Source commit',a.source_commit)}${detail('Checksum',a.checksum)}${detail('Artifact URI',a.uri)}${detail('Build',a.build_url)}${detail('Integration',a.integration_id)}</dl><p class="meta">${esc(a.actor)} · ${esc(date(a.created_at))}</p></article>`).join('')||'<p class="muted">No package artifacts recorded.</p>'}`;
 }

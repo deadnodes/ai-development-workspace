@@ -72,6 +72,46 @@ func TestBuildDeliverySwitchBusyAndNeeds(t *testing.T) {
 	}
 }
 
+func TestPluginAttentionRespectsProductSwitches(t *testing.T) {
+	s, store, _, _ := buildFixture(t)
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
+	old := time.Now().UTC().Add(-time.Hour)
+	store.state.Builds = append(store.state.Builds, domain.Build{Meta: domain.Meta{ID: "failed-build", ProductID: "p"}, Status: "RECONCILIATION_REQUIRED", StatusChangedAt: old})
+	store.state.Deployments = append(store.state.Deployments, domain.Deployment{Meta: domain.Meta{ID: "stale-deployment", ProductID: "p"}, Status: "RECONCILIATION_REQUIRED", StatusChangedAt: old})
+	store.state.Operations = append(store.state.Operations,
+		domain.ExternalOperation{Meta: domain.Meta{ID: "failed-delivery", ProductID: "p", CreatedAt: old}, Kind: "COMPOSE", Status: "FAILED"},
+		domain.ExternalOperation{Meta: domain.Meta{ID: "failed-git", ProductID: "p", CreatedAt: old}, Kind: "REFRESH_REPOSITORY_GIT", RepositoryID: "repo", Status: "FAILED"},
+	)
+	store.state.Memories = append(store.state.Memories, domain.Memory{Meta: domain.Meta{ID: "open-question", ProductID: "p"}, Kind: "question", Status: "open", Title: "Decision needed", Question: &domain.QuestionDetails{AddressedTo: "local"}})
+	check := func(want, absent []string) {
+		t.Helper()
+		value, err := s.Query(context.Background(), "list_attention", "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, item := range value.([]map[string]any) {
+			seen[item["id"].(string)] = true
+		}
+		for _, id := range want {
+			if !seen[id] {
+				t.Fatalf("missing %s: %v", id, value)
+			}
+		}
+		for _, id := range absent {
+			if seen[id] {
+				t.Fatalf("unexpected %s: %v", id, value)
+			}
+		}
+	}
+	check([]string{"failed-build", "stale-deployment", "failed-delivery", "failed-git", "question:open-question"}, nil)
+	store.state.PluginChoices = append(store.state.PluginChoices,
+		domain.PluginChoice{Meta: domain.Meta{ProductID: "p"}, PluginID: "builds", Enabled: false},
+		domain.PluginChoice{Meta: domain.Meta{ProductID: "p"}, PluginID: "delivery", Enabled: false},
+	)
+	check([]string{"failed-git", "question:open-question"}, []string{"failed-build", "stale-deployment", "failed-delivery"})
+}
+
 func TestProductOffChecksDerivedCommandScope(t *testing.T) {
 	s, store, _, _ := buildFixture(t)
 	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})

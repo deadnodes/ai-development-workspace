@@ -35,7 +35,8 @@ function browser(){
 }
 const b=browser();
 try{
- await tick();assert.equal(b.pending.length,1);assert.equal(b.pending[0].path,'/api/features/feature-one/graph');assert.match(b.text(),/Loading repositories/);
+ await tick();assert.equal(b.w.document.querySelector('[data-graph-tab="work"]').getAttribute('aria-pressed'),'true','a Feature opens on its work and history');
+ b.click('[data-graph-tab="map"]');assert.equal(b.pending.length,1);assert.equal(b.pending[0].path,'/api/features/feature-one/graph');assert.match(b.text(),/Loading repositories/);
  assert.equal(b.w.document.querySelector('[data-graph-tab="map"]').getAttribute('aria-pressed'),'true');
  assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['map','slices','deployments','work']);
  assert.equal(b.w.document.querySelector('[data-graph-tab="why"]'),null);
@@ -61,23 +62,23 @@ try{
  assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['map','slices','deployments','work','jira']);
  b.click('[data-graph-tab="jira"]');assert.match(b.text(),/Issue title/);
  b.run("state.features[0].jira_keys=[];render()");
- assert.equal(b.w.document.querySelector('[data-graph-tab="map"]').getAttribute('aria-pressed'),'true');
+ assert.equal(b.w.document.querySelector('[data-graph-tab="work"]').getAttribute('aria-pressed'),'true');
  // A failed refresh retains its prior snapshot and exposes an explicit retry.
  b.click('[data-graph-tab="map"]');b.click('[data-graph-refresh]');assert.equal(b.pending.length,1);b.pending.shift().reject(new Error('Graph offline'));await tick();
  assert.match(b.text(),/Graph offline/);assert.match(b.text(),/last successful snapshot/);
  b.click('[data-graph-refresh]');b.pending.shift().resolve({ok:true,json:async()=>fixture});await tick();assert.doesNotMatch(b.text(),/Graph offline/);
  // A slow response from the previous feature must not repaint the new route.
  b.click('[data-graph-refresh]');const stale=b.pending.shift();
- b.w.history.replaceState(null,'','/?product=p#feature-two');b.run('render()');await tick();
+ b.w.history.replaceState(null,'','/?product=p#feature-two');b.run('render()');await tick();b.click('[data-graph-tab="map"]');
  assert.equal(b.pending.length,1);stale.resolve({ok:true,json:async()=>fixture});await tick();assert.match(b.text(),/Feature two/);assert.doesNotMatch(b.text(),/Feature one/);
  b.pending.shift().resolve({ok:true,json:async()=>({...fixture,feature:{...feature,id:'feature-two',title:'Feature two'},repositories:[],deployments:[],reported_snapshots:[]})});await tick();assert.match(b.text(),/Feature two/);assert.doesNotMatch(b.text(),/org\/api/);
 }finally{b.dom.window.close();}
 const offline=browser();
-try{await tick();offline.pending.shift().resolve({ok:false,json:async()=>({error:'No graph'})});await tick();assert.match(offline.text(),/Graph unavailable/);offline.click('[data-graph-refresh]');offline.pending.shift().resolve({ok:true,json:async()=>fixture});await tick();assert.match(offline.text(),/Repositories/);assert.doesNotMatch(offline.text(),/Graph unavailable/);}finally{offline.dom.window.close();}
+try{await tick();offline.click('[data-graph-tab="map"]');offline.pending.shift().resolve({ok:false,json:async()=>({error:'No graph'})});await tick();assert.match(offline.text(),/Graph unavailable/);offline.click('[data-graph-refresh]');offline.pending.shift().resolve({ok:true,json:async()=>fixture});await tick();assert.match(offline.text(),/Repositories/);assert.doesNotMatch(offline.text(),/Graph unavailable/);}finally{offline.dom.window.close();}
 console.log('Feature graph: API loading/retry, navigation races, repository/PR filters, evidence separation, slices and safe links passed.');
 const runtimeBrowser=browser();
 try{
- await tick();
+ await tick();runtimeBrowser.click('[data-graph-tab="map"]');
  const enriched=structuredClone(fixture);
  enriched.repositories[0].runtime=[{environment:'DEV',component:'api',context:'cluster',workload:'ns/app',health:'HEALTHY',observed_at:'2026-09-16T12:00:00Z',images:['ghcr.io/org/api:dev-12345678'],matches:[{branch:'dev (build commit) <img src=x onerror=alert(1)>',commit:sha,evidence:'tag_sha_hint',pod:'pod'}]}];
  runtimeBrowser.pending.shift().resolve({ok:true,json:async()=>enriched});await tick();
@@ -93,7 +94,7 @@ console.log('Runtime graph matches distinguish tag hints from provenance and esc
 
 const bounded=browser();
 try{
- bounded.run("state.projection={kind:'bounded_browser'};render()");await tick();assert.equal(bounded.pending.length,0,'bounded route must not automatically read a full graph');assert.match(bounded.text(),/loaded on request/);
+ bounded.run("graphChoice('feature-one').tab='map';state.projection={kind:'bounded_browser'};render()");await tick();assert.equal(bounded.pending.length,0,'bounded route must not automatically read a full graph');assert.match(bounded.text(),/loaded on request/);
  bounded.click('[data-graph-refresh]');assert.equal(bounded.pending.length,1);bounded.run('state={...state};render()');await tick();assert.equal(bounded.pending.length,1,'poll rendering must not start another graph read');
  bounded.pending.shift().reject(new Error('Explicit graph unavailable'));await tick();bounded.run('state={...state};render()');await tick();assert.equal(bounded.pending.length,0,'failed graph reads require explicit retry');
  let attentionReads=0,rejectAttention;
