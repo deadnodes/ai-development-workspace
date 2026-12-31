@@ -2,10 +2,12 @@
 let pluginCatalog=[], pluginCatalogProduct=null, pluginRead=0, settingsOpened=null, settingsEpoch=0, settingsSaveRead=0, settingsSaving='';
 const pluginModules=new Map();
 function resetPluginPages(){pluginRead++;settingsEpoch++;settingsSaveRead++;settingsSaving='';pluginCatalog=[];pluginCatalogProduct=null;settingsOpened=null;}
-function loadedPipelineSources(){
- if(pluginCatalogProduct!==productID||!productID)return [];
- return pluginCatalog.filter(p=>p.product_on&&p.page&&pluginModules.has(p.id)).map(p=>pluginModules.get(p.id).pipelineSource).filter(Boolean);
+function loadedPluginExport(id,name){
+ if(pluginCatalogProduct!==productID||!productID)return null;
+ const p=pluginCatalog.find(p=>p.id===id);
+ return p?.product_on&&p.page?pluginModules.get(id)?.[name]||null:null;
 }
+function loadedPipelineSources(){return pluginCatalog.map(p=>loadedPluginExport(p.id,'pipelineSource')).filter(Boolean);}
 function importPluginPage(path){return import('/'+path);}
 async function refreshPlugins(){
  const scope=productID,route=featureID(),ticket=++pluginRead;
@@ -14,11 +16,11 @@ async function refreshPlugins(){
   const rows=await request('/api/plugins'+(q.size?'?'+q:''));
   if(ticket!==pluginRead||scope!==productID||route==='settings'&&featureID()!=='settings')return;
   pluginCatalog=list(rows);pluginCatalogProduct=scope;
-  if(featureID()==='settings')render(true);
+  if(featureID()==='settings'||selectedFeature())render(true);
   for(const p of pluginCatalog){
    if(!scope||!p.product_on||!p.page||pluginModules.has(p.id))continue;
    if(!/^plugins\/[a-z0-9_-]+\.js$/.test(p.page)){notice(`Invalid page path for ${p.title}.`,true);continue;}
-   try{const module=await importPluginPage(p.page);if(ticket!==pluginRead||scope!==productID)continue;pluginModules.set(p.id,module);if(featureID()==='pipelines')render(true);}
+   try{const module=await importPluginPage(p.page);if(ticket!==pluginRead||scope!==productID)continue;pluginModules.set(p.id,module);if(featureID()==='pipelines'||selectedFeature())render(true);}
    catch(error){if(ticket===pluginRead&&scope===productID)notice(`Could not load ${p.title}: ${error.message}`,true);}
   }
   if(featureID()==='pipelines'&&route!=='settings')render(true);

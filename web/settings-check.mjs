@@ -5,29 +5,31 @@ import {JSDOM} from 'jsdom';
 
 const html=fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8');
 const module=await import('./static/plugins/jenkins.js');
+const jiraModule=await import('./static/plugins/jira.js');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
 const product={id:'p',name:'Product <one>'};
 const plugin=(admin=true,on=false,productOn=on)=>({id:'jenkins',title:'Jenkins <img src=x onerror=alert(1)>',about:'Builds <script>bad()</script>',page:'plugins/jenkins.js',installation_on:on,product_on:productOn,can_set_installation:admin,can_set_product:admin,connection_kinds:[{title:'Jenkins',action:'create_jenkins_connection',fields:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true,hint:'HTTPS <only>'}]}],jobs:admin?[{name:'jenkins_poll',last_error:'Bad <token>'}]:[],existing_connections:admin?[{name:'Saved <connection>',url:'https://example.test/?x=<bad>',last_error:'Failed <test>'}]:[]});
+const jiraPlugin=(on=true)=>({id:'jira',title:'Jira',about:'Reads issues.',page:'plugins/jira.js',installation_on:on,product_on:on,can_set_installation:true,can_set_product:true,connection_kinds:[{title:'Jira',action:'create_jira_connection',fields:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true},{name:'kind',label:'Kind',required:true},{name:'email_ref',label:'Email reference'},{name:'token_ref',label:'Token reference',required:true},{name:'ca_ref',label:'CA reference'}]}],jobs:[],existing_connections:[]});
 function browser(mode='none',admin=true,url='http://localhost/?product=p#settings'){
  const dom=new JSDOM(html,{url,runScripts:'outside-only'}),w=dom.window;
- const calls=[],imports=[];let rows=[plugin(admin)],reply=null,delayed=null,commandDelay=null,pipelinePage={items:[],jenkins_builds:[],jenkins_jobs:[]};
+ const calls=[],imports=[];let rows=[plugin(admin)],reply=null,delayed=null,commandDelay=null,pipelinePage={items:[],jenkins_builds:[],jenkins_jobs:[]},uiState={products:[product,{id:'q',name:'Second'}],features:[]};
  if(mode==='token')w.sessionStorage.setItem('rc-token','test-token');
  w.fetch=(path,options={})=>{
   calls.push({path:String(path),options});
   if(path==='/auth/me')return Promise.resolve(mode==='none'||mode==='token'?response({},404):response({auth_mode:mode,principal:{id:admin?'admin':'member',role:admin?'admin':'member',products:['p'],permissions:['read']},csrf_token:'csrf'}));
-  if(String(path).startsWith('/api/ui-state?'))return Promise.resolve(response({products:[product,{id:'q',name:'Second'}],features:[]}));
+  if(String(path).startsWith('/api/ui-state?'))return Promise.resolve(response(uiState));
   if(path==='/api/statuses')return Promise.resolve(response({}));
   if(String(path).startsWith('/api/plugins'))return delayed?.(path)||Promise.resolve(response(rows));
   if(path==='/api/commands')return commandDelay?.(options)||Promise.resolve(reply?response({error:'Switch refused by server'},403):response({}));
   if(String(path).startsWith('/api/pipelines?'))return Promise.resolve(response(pipelinePage));
   return Promise.resolve(response({}));
  };
- w.testImport=path=>{imports.push(path);return Promise.resolve(module);};
+ w.testImport=path=>{imports.push(path);return Promise.resolve(path==='plugins/jira.js'?jiraModule:module);};
  const run=s=>vm.runInContext(s,dom.getInternalVMContext());
- for(const name of ['app','settings','pipelines'])run(fs.readFileSync(new URL(`./static/${name}.js`,import.meta.url),'utf8'));
+ for(const name of ['app','settings','pipelines','graph'])run(fs.readFileSync(new URL(`./static/${name}.js`,import.meta.url),'utf8'));
  run('importPluginPage=path=>globalThis.testImport(path)');
- return {dom,w,run,calls,imports,setRows(value){rows=value;},setPage(value){pipelinePage=value;},refuse(value){reply=value;},delay(value){delayed=value;},delayCommand(value){commandDelay=value;}};
+ return {dom,w,run,calls,imports,setRows(value){rows=value;},setState(value){uiState=value;},setPage(value){pipelinePage=value;},refuse(value){reply=value;},delay(value){delayed=value;},delayCommand(value){commandDelay=value;}};
 }
 async function settle(){for(let i=0;i<5;i++)await tick();}
 for(const mode of ['none','token','builtin','oidc'])for(const admin of [true,false]){
@@ -182,3 +184,49 @@ const expired=browser('builtin');try{
  await expired.run('refreshPlugins()');assert.match(expired.w.document.querySelector('#main').textContent,/Sign in to Release Control/);
 }finally{expired.dom.window.close();}
 console.log('Settings authentication, switches, connections, module loading and stale Product responses passed.');
+
+const jiraFeature={id:'jira-feature',product_id:'p',title:'Issue work',status:'active',jira_keys:['PROJ-1','PROJ-2','PROJ-3','PROJ-4'],jira_issues:[
+ {key:'PROJ-1',title:'Jira title',title_source:'jira',status:'Agent status',read_at:'2026-12-30T12:00:00Z',read_error:'Failed <img src=x onerror=alert(1)>'},
+ {key:'PROJ-2',title:'Agent title',status:'Agent status'},
+ {key:'PROJ-3',status:'Waiting',status_source:'jira'},
+ {key:'PROJ-4',title:'Read title',title_source:'jira',status:'Done',status_source:'jira',read_at:'2026-12-30T12:00:00Z'},
+]};
+const jiraState={products:[product,{id:'q',name:'Second'}],features:[jiraFeature,{...jiraFeature,id:'other-feature',product_id:'q'}]};
+const issueTable=b=>b.w.document.querySelector('.graph-table');
+const issueRows=b=>[...issueTable(b).querySelectorAll('tbody tr')];
+const featurePage=browser('none',true,'http://localhost/?product=p#jira-feature');try{
+ let release;featurePage.w.testImport=path=>{featurePage.imports.push(path);return new Promise(resolve=>{release=()=>resolve(jiraModule);});};
+ featurePage.setState(jiraState);featurePage.setRows([jiraPlugin()]);await settle();
+ featurePage.w.document.querySelector('[data-graph-tab="jira"]').click();
+ assert.deepEqual([...issueTable(featurePage).querySelectorAll('th')].map(x=>x.textContent),['Key','Title','Role','Status'],'module not loaded keeps the old table');
+ const oldTable=issueTable(featurePage).outerHTML;
+ assert.ok(release);release();await settle();
+ assert.equal(featurePage.w.document.querySelector('[data-graph-tab="jira"]').getAttribute('aria-pressed'),'true','late module keeps the selected tab');
+ assert.deepEqual([...issueTable(featurePage).querySelectorAll('th')].map(x=>x.textContent),['Key','Title','Role','Status','Read from Jira']);
+ assert.match(issueRows(featurePage)[0].lastElementChild.textContent,/Title: Jira, not confirmed · Status: agent/);
+ assert.match(issueRows(featurePage)[0].lastElementChild.textContent,/Read .*2026/);
+ assert.match(issueRows(featurePage)[0].lastElementChild.textContent,/Failed <img/);
+ assert.equal(featurePage.w.document.querySelector('#main img'),null);assert.equal(featurePage.w.document.querySelector('#main [onerror]'),null);
+ assert.match(issueRows(featurePage)[1].lastElementChild.textContent,/Kept by the agent/);
+ assert.doesNotMatch(issueRows(featurePage)[1].lastElementChild.textContent,/Not read yet/);
+ assert.match(issueRows(featurePage)[2].lastElementChild.textContent,/Status: Jira, not confirmed/);
+ assert.doesNotMatch(issueRows(featurePage)[2].lastElementChild.textContent,/Title:/);
+ assert.match(issueRows(featurePage)[2].lastElementChild.textContent,/Not read yet/);
+ assert.match(issueRows(featurePage)[3].lastElementChild.textContent,/Title: Jira · Status: Jira/);
+ featurePage.setRows([jiraPlugin(false)]);await featurePage.run('refreshPlugins()');
+ assert.equal(issueTable(featurePage).outerHTML,oldTable,'off plugin keeps the old table');
+ featurePage.setRows([jiraPlugin()]);await featurePage.run('refreshPlugins()');
+ assert.equal(issueTable(featurePage).querySelectorAll('th').length,5,'Jira returns for the enabled Product');
+ featurePage.setRows([jiraPlugin(false)]);featurePage.w.history.replaceState(null,'','/?product=q#other-feature');featurePage.run('render()');await featurePage.run('refreshPlugins()');
+ featurePage.w.document.querySelector('[data-graph-tab="jira"]').click();
+ assert.equal(issueTable(featurePage).outerHTML,oldTable,'another Product without the plugin keeps the old table');
+}finally{await settle();featurePage.dom.window.close();}
+const jiraSettings=browser();try{
+ jiraSettings.setRows([jiraPlugin()]);await settle();
+ const form=jiraSettings.w.document.querySelector('[data-plugin-connection]');
+ assert.ok(form);
+ form.querySelector('[name=name]').value='Issues';form.querySelector('[name=base_url]').value='https://example.test';form.querySelector('[name=kind]').value='server';form.querySelector('[name=token_ref]').value='file:/run/secrets/jira';
+ form.dispatchEvent(new jiraSettings.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(JSON.parse(jiraSettings.calls.filter(c=>c.path==='/api/commands').at(-1).options.body),{action:'create_jira_connection',product_id:'p',data:{name:'Issues',base_url:'https://example.test',kind:'server',email_ref:'',token_ref:'file:/run/secrets/jira',ca_ref:''}});
+}finally{jiraSettings.dom.window.close();}
+console.log('Jira page source, read time, error, escaping, Product scope, late loading and optional connection fields passed.');

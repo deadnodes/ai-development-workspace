@@ -13,12 +13,12 @@ Status: accepted design. The lookup work in step 1 is in progress in its own ses
 
 ## Parts of RCP that become plugins
 
-This table maps existing parts of RCP to the planned plugins. Only Jenkins is a plugin today; the others move in later steps.
+This table maps existing parts of RCP to the planned plugins. Jenkins and Jira are plugins today; the others move in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
 | `github`, `gitlab` (later `forgejo`, `gitea`, `bitbucket`) | | Git interface, history, reviews |
-| `jira` (new) | | Reads issue title and status; the role stays with the agent |
+| `jira` (done) | | Reads issue title and status; the role stays with the agent |
 | `jenkins` | | Watched jobs and their builds |
 | `builds` | git | Build profiles, pipelines, CI triage |
 | `delivery` | builds | Deployments, compositions, GitOps writes |
@@ -83,7 +83,7 @@ Only explicit choices are stored. Without one, a plugin is on if `InUse` finds i
 
 Plain ES modules need no build step. The security policy allows scripts from the server.
 
-The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Settings shows one list with switches, jobs and connection forms built from fields.
+The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Jira exports `jiraIssues` for the source, read time and error column. Settings shows one list with switches, jobs and connection forms built from fields.
 
 Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
 
@@ -112,4 +112,4 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 
 ## What Jira needs from step 2
 
-One `jira` value with a connection kind (name, URL, cloud or server, email, token and CA references), one job, one guide paragraph and one page module that adds source, date and error to the core "Jira issues" tab. It uses the shared connection store and grants, so it needs no `jira_connections` collection. It writes issue title and status through the core function, which keeps the merge rules.
+Jira uses the shared connection store and grants. Its job reads titles and statuses through the core merge rules; its page module adds source, read time and error to the "Jira issues" tab when on for the Product.
