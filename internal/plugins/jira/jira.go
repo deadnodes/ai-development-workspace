@@ -122,7 +122,7 @@ func NewWithClock(read ReadIssues, interval time.Duration, now func() time.Time)
 		Related: []string{"grant_connection"}, Authority: "Reads issue titles and statuses; never writes to Jira.",
 	}
 	return plugin.Plugin{
-		ID: "jira", Title: "Jira", About: "Reads issue titles and statuses.",
+		ID: "jira", Title: "Jira", About: "Reads issue titles and statuses.", Page: "plugins/jira.js",
 		InUse: func(st *domain.State) bool {
 			for _, c := range st.GitHubConnections {
 				if c.Config.ProviderKind == "jira" {

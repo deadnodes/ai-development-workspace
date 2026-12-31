@@ -87,6 +87,10 @@ func TestConfigValidation(t *testing.T) {
 	if _, c, e := Config(server); e != nil || c.EmailRef != "" {
 		t.Fatalf("server: %+v %v", c, e)
 	}
+	server["email_ref"], server["ca_ref"] = "", ""
+	if _, _, e := Config(server); e != nil {
+		t.Fatalf("server empty optional fields: %v", e)
+	}
 	server["email_ref"] = "env:RCP_JIRA_EMAIL"
 	if _, _, e := Config(server); e == nil || !strings.Contains(e.Error(), "email_ref") {
 		t.Fatalf("server email: %v", e)

@@ -30,6 +30,7 @@ check:
 	node --check web/static/pipelines.js
 	node --check web/static/settings.js
 	node --check web/static/plugins/jenkins.js
+	node --check web/static/plugins/jira.js
 	node --check scripts/export-configuration.mjs
 	node --check scripts/backup.mjs
 	node web/check.mjs

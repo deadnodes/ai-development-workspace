@@ -85,7 +85,7 @@ func TestJenkinsOffAndOnAreLiveAcrossHTTPAndMCPWithoutChangingStoredEvidence(t *
 		return health.Fingerprint
 	}
 	onFingerprint := fingerprint()
-	if status, body := request("GET", "/api/plugins?product_id=p", ""); status != 200 || !strings.Contains(body, `"connection_kinds"`) || !strings.Contains(body, `"page":"plugins/jenkins.js"`) || strings.Contains(body, tokenPath) {
+	if status, body := request("GET", "/api/plugins?product_id=p", ""); status != 200 || !strings.Contains(body, `"connection_kinds"`) || !strings.Contains(body, `"page":"plugins/jenkins.js"`) || !strings.Contains(body, `"page":"plugins/jira.js"`) || strings.Contains(body, tokenPath) {
 		t.Fatalf("plugin listing: %d %s", status, body)
 	}
 	call := func(name string, args map[string]any) string {
