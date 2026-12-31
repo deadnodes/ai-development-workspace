@@ -29,10 +29,13 @@ function featureGraphView(f){
  const choice=graphChoice(f.id),entry=featureGraphs.get(f.id);
  // Queue outside render so an asynchronous response cannot replace another feature's page.
  if(!state.projection&&(!entry||entry.state!==state))queueMicrotask(()=>graphFetch(f));
- const tabs=`<nav class="graph-tabs" aria-label="Feature views">${[['map','Delivery graph'],['slices','Source slices'],['deployments','Environments'],['work','Work & history']].map(([k,t])=>`<button data-graph-tab="${k}" aria-pressed="${choice.tab===k}">${t}</button>`).join('')}</nav>`;
+ const jiraCount=list(f.jira_keys).length;if(choice.tab==='jira'&&!jiraCount)choice.tab='map';
+ const tabs=`<nav class="graph-tabs" aria-label="Feature views">${[['map','Delivery graph'],['slices','Source slices'],['deployments','Environments'],['work','Work & history'],...(jiraCount?[['jira',`Jira issues (${jiraCount})`]]:[])].map(([k,t])=>`<button data-graph-tab="${k}" aria-pressed="${choice.tab===k}">${t}</button>`).join('')}</nav>`;
+ if(['work','jira'].includes(choice.tab)&&featureLoading(f))return graphHeading(f)+tabs+'<section class="panel" aria-busy="true"><p>Loading this Feature…</p></section>';
  if(choice.tab==='work')return tabs+featureRecordView(f);
+ if(choice.tab==='jira')return graphHeading(f)+tabs+jiraIssuePanel(f);
  const g=entry?.data;
- return graphHeading(f)+tabs+(entry?.error?`<div class="graph-alert" role="alert">${esc(entry.error)} ${g?'Showing the last successful snapshot.':''}<button data-graph-refresh>Retry</button></div>`:'')+(!g?`<section class="panel" aria-busy="${!!entry?.loading}"><p>${entry?.error?'Graph unavailable. Retry to load it.':state.projection?'Delivery graph is loaded on request. It can inspect extensive feature history; the recent browser view does not load it automatically.':'Loading repositories, pull requests and deployment evidence…'}${state.projection&&!entry?.loading?'<button data-graph-refresh>Load delivery graph</button>':''}</p></section>`:graphContent(g,choice,entry));
+ return graphHeading(f)+tabs+(entry?.error?`<div class="graph-alert" role="alert">${esc(entry.error)} ${g?'Showing the last successful snapshot.':''}<button data-graph-refresh>Retry</button></div>`:'')+(!g?`<section class="panel" aria-busy="${!!entry?.loading}"><p>${entry?.error?'Graph unavailable. Retry to load it.':state.projection&&!entry?.loading?'Delivery graph is loaded on request. It can inspect extensive feature history; the recent browser view does not load it automatically.':'Loading repositories, pull requests and deployment evidence…'}${state.projection&&!entry?.loading?'<button data-graph-refresh>Load delivery graph</button>':''}</p></section>`:graphContent(g,choice,entry));
 }
 function graphContent(g,c,entry){
  const repos=list(g.repositories),prs=repos.flatMap(r=>list(r.pull_requests));
@@ -89,7 +92,7 @@ function graphBuilds(g,c){
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-graph-tab],[data-graph-repo],[data-graph-env],[data-graph-pr],[data-graph-close],[data-graph-refresh]');if(!b)return;
  const f=selectedFeature();if(!f)return;const c=graphChoice(f.id);
- if(b.hasAttribute('data-graph-tab')){c.tab=b.dataset.graphTab;c.selected='';}
+ if(b.hasAttribute('data-graph-tab')){c.tab=b.dataset.graphTab;c.selected='';if(!['work','jira'].includes(c.tab)&&!featureGraphs.has(f.id))graphFetch(f,true);}
  if(b.hasAttribute('data-graph-repo')){c.repository=b.dataset.graphRepo;c.selected='';}
  if(b.hasAttribute('data-graph-env')){c.repository=b.dataset.graphEnv;c.tab='deployments';c.selected='';}
  if(b.hasAttribute('data-graph-pr'))c.selected=b.dataset.graphPr;

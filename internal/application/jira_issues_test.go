@@ -15,7 +15,9 @@ func TestFeatureJiraIssuesMergeClearOrderAndRemoval(t *testing.T) {
 	if len(f.JiraKeys) != 2 || len(f.JiraIssues) != 1 || f.JiraIssues[0].Key != "PROJ-2" || f.JiraIssues[0].Title != "second" || f.JiraIssues[0].StatusAt == nil {
 		t.Fatalf("unexpected initial Jira details: %+v", f)
 	}
-	prior := *f.JiraIssues[0].StatusAt
+	// An old time, because two quick writes can share one tick of the Windows clock.
+	prior := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	f.JiraIssues[0].StatusAt = &prior
 	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "jira-f", Data: map[string]any{"add_jira_keys": []string{"PROJ-3"}, "jira_issues": []any{map[string]any{"key": "PROJ-2", "role": "fix", "status": "Open"}, map[string]any{"key": "PROJ-3", "title": "third", "status": "In Progress"}}}})
 	f = store.state.Features[len(store.state.Features)-1]
 	if len(f.JiraKeys) != 3 || f.JiraKeys[0] != "PROJ-1" || f.JiraKeys[1] != "PROJ-2" || f.JiraKeys[2] != "PROJ-3" || len(f.JiraIssues) != 2 || f.JiraIssues[0].Title != "second" || f.JiraIssues[0].Role != "fix" || f.JiraIssues[0].StatusAt == nil || !f.JiraIssues[0].StatusAt.After(prior) {

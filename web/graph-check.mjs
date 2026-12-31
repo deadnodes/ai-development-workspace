@@ -94,3 +94,20 @@ try{
  bounded.run('loadAttention();loadAttention()');assert.equal(attentionReads,1,'attention calls must deduplicate in flight');rejectAttention(new Error('Attention offline'));await tick();bounded.run('state={...state};render()');await tick();assert.equal(attentionReads,1,'failed attention reads must not retry on every poll');bounded.run('loadAttention()');assert.equal(attentionReads,2,'explicit retry remains available');rejectAttention(new Error('Still offline'));await tick();
 }finally{bounded.dom.window.close();}
 console.log('Bounded views defer full graph/attention queries, deduplicate in-flight attention and require explicit retries.');
+// A Feature from the list is a short record: never show its missing fields as empty.
+const c=browser();
+try{
+ await tick();c.pending.length=0;
+ const short={id:'feature-one',product_id:'p',title:'Feature one',status:'active',jira_keys:['PROJ-1','PROJ-2']};
+ const show=(projection,f)=>{c.w.fixtureState={projection,products:[{id:'p',name:'Product'}],features:[f]};c.run('featureGraphs.clear();state=fixtureState;render()');};
+ show({product_id:'p'},short);
+ assert.equal(c.pending.length,0,'opening a Feature does not load its graph');assert.doesNotMatch(c.text(),/Snapshot Testing/);
+ c.click('[data-graph-tab="jira"]');assert.match(c.text(),/Loading this Feature/);assert.equal(c.w.document.querySelector('#main table'),null);
+ c.click('[data-graph-tab="work"]');assert.match(c.text(),/Loading this Feature/);assert.equal(c.w.document.querySelector('[data-action="update_feature"]:not([data-jira])'),null,'an unloaded Feature cannot be edited');
+ show({product_id:'p',feature_id:'feature-one'},{...short,goal:'The goal',jira_issues:[{key:'PROJ-1',title:'<img src=x onerror=alert(1)>',role:'idea',status:'Snapshot Testing',status_at:'2026-12-31T12:00:00Z'}]});
+ assert.match(c.text(),/The goal/);assert.doesNotMatch(c.text(),/Snapshot Testing/,'the issue table has its own tab');
+ c.click('[data-graph-tab="jira"]');assert.match(c.text(),/Snapshot Testing/);assert.equal(c.w.document.querySelectorAll('#main tbody tr').length,2);assert.equal(c.w.document.querySelector('#main img'),null);
+ assert.equal(c.pending.length,0);
+ c.click('[data-graph-tab="slices"]');assert.equal(c.pending.length,1,'choosing a graph tab loads the graph');assert.match(c.text(),/Loading repositories/);assert.doesNotMatch(c.text(),/Snapshot Testing/);
+ c.click('[data-graph-tab="deployments"]');assert.equal(c.pending.length,1,'one graph request at a time');
+}finally{c.dom.window.close();}

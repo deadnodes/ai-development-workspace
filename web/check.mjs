@@ -118,7 +118,8 @@ console.log('Multi-application composition, immutable snapshots, source revision
 evaluate(`state.github_connections=[{id:'conn',product_id:'p',name:'App install',config:{owner:'example'}}];state.repository_bindings=[{id:'binding',product_id:'p',repository_id:'repo',role:'APPLICATION',full_name:'example/source',default_branch:'main'}];state.component_builds=[];state.environment_bindings=[];state.git_observations=[];state.operations=[{id:'op',product_id:'p',integration_id:'i',kind:'DEPLOY',status:'GITOPS_APPLIED',phase:'APPLY',detail:'PENDING_RECONCILIATION',gitops_result:{commit_sha:fixtureSHA},artifact:{available:true,digest:'sha256:exact'}}];state.operation_steps=[{id:'step',product_id:'p',operation_id:'op',phase:'BUILD',status:'SUCCEEDED',detail:'Exact artifact evidence',evidence:{digest:'sha256:exact'}}]`);
 const opsHTML=evaluate('operationsView()');
 for(const text of ['PENDING_RECONCILIATION','Exact artifact evidence','sha256:exact',shaA])assert.ok(opsHTML.includes(text),text);
-assert.ok(evaluate('externalIntegrationPanel(state.integrations[0])').includes('Git state unknown'));
+assert.ok(evaluate('externalIntegrationPanel({...state.integrations[0],branches:[]})').includes('No branch is linked to this Integration'));
+assert.ok(evaluate("externalIntegrationPanel({...state.integrations[0],branches:[{repository_id:'repo',name:'work'}]})").includes('has not been checked yet'));
 assert.ok(evaluate('externalProductPanels()').includes('Discover repositories'));
 assert.equal(evaluate("externalFormValues('configure_environment',{environment:'env'}).allow_deploy"),false);
 formValues={_actor:'test/operator',application_id:'app-a',connection_id:'conn',workflow:'build.yml',image_repository:'ghcr.io/example/app',workflow_ref:'',inputs_text:'platform=linux/amd64\nmode=dev'};
