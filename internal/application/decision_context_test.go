@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 )
 
@@ -240,6 +241,25 @@ func TestDecisionLinksAfterMoveFeature(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "outside this Product") || strings.Contains(err.Error(), current.ID) {
 		t.Fatalf("cross-Product replacement error: %v", err)
 	}
+	store.state.Products[1].Visibility, store.state.Products[1].Owner = "private", "owner"
+	reader := userCtx("reader", "human", "", "member")
+	for name, read := range map[string]func() (any, error){
+		"state":          func() (any, error) { return svc.State(reader) },
+		"resume":         func() (any, error) { return svc.Resume(reader, "new-feature") },
+		"bounded resume": func() (any, error) { return svc.ResumeSummary(reader, "new-feature") },
+	} {
+		v, e := read()
+		raw, _ := json.Marshal(v)
+		if e != nil || strings.Contains(string(raw), old.ID) {
+			t.Fatalf("%s leaked hidden decision %s: %v", name, raw, e)
+		}
+	}
+	if oldRecord := decisionMemory(&store.state, old.ID); oldRecord == nil || oldRecord.ReplacedBy != current.ID {
+		t.Fatalf("stored link changed: %+v", oldRecord)
+	}
+	if currentRecord := decisionMemory(&store.state, current.ID); currentRecord == nil || currentRecord.Replaces != old.ID {
+		t.Fatalf("stored successor changed: %+v", currentRecord)
+	}
 }
 
 func TestDecisionContextUsesMergeRequestHistoryLink(t *testing.T) {
@@ -257,6 +277,35 @@ func TestDecisionContextUsesMergeRequestHistoryLink(t *testing.T) {
 		if err != nil || len(out.Decisions) != 1 || out.Decisions[0].ID != "history-decision" || out.Decisions[0].MatchedBy != "feature" {
 			t.Fatalf("history %+v: %+v %v", q, out, err)
 		}
+	}
+}
+
+func TestDecisionMergeRequestHostsAndShortForms(t *testing.T) {
+	a := "https://git.example/owner/repo/-/merge_requests/12"
+	b := "https://other.example/owner/repo/-/merge_requests/12"
+	if sameDecisionMR(a, b) || !sameDecisionMR(a, "owner/repo!12") || !sameDecisionMR("owner/repo#12", b) || !sameDecisionMR(a, "https://GIT.EXAMPLE/owner/repo/-/merge_requests/12/?view=1") {
+		t.Fatal("merge request host or short form comparison")
+	}
+}
+
+func TestDecisionCommitManualLinkWinsOverMergeRequest(t *testing.T) {
+	_, m := linkFixture(t)
+	const sha = "abcdef1234567890"
+	m.state.Memories = append(m.state.Memories, domain.Memory{Meta: domain.Meta{ID: "alpha-decision", ProductID: "p", FeatureID: "alpha"}, Kind: "decision", Title: "Alpha", Reason: "R"}, domain.Memory{Meta: domain.Meta{ID: "beta-decision", ProductID: "p", FeatureID: "beta"}, Kind: "decision", Title: "Beta", Reason: "R"})
+	addMR(m, 91, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs = []string{"alpha"}
+		r.Commits = []delivery.CommitInfo{{SHA: sha}}
+	})
+	m.state.HistoryLinks = []domain.HistoryLink{{Meta: domain.Meta{ID: "manual", ProductID: "p", FeatureID: "beta"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Commit: sha}}
+	search := New(&historySearchStore{memoryStore: m})
+	got, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
+	if err != nil || len(got.Decisions) != 1 || got.Decisions[0].ID != "beta-decision" {
+		t.Fatalf("manual link: %+v %v", got, err)
+	}
+	m.state.HistoryLinks[0].FeatureID = ""
+	got, err = search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
+	if err != nil || len(got.Decisions) != 0 {
+		t.Fatalf("manual unlink: %+v %v", got, err)
 	}
 }
 

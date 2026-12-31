@@ -226,7 +226,46 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 		}
 		dst.Set(filtered)
 	}
+	hideInvisibleDecisionLinks(&out)
 	return out, nil
+}
+
+func hideInvisibleDecisionLinks(st *domain.State) {
+	visible := make(map[string]bool, len(st.Memories))
+	for _, m := range st.Memories {
+		if m.Kind == "decision" {
+			visible[m.ID] = true
+		}
+	}
+	for i := range st.Memories {
+		m := &st.Memories[i]
+		if m.Kind != "decision" {
+			continue
+		}
+		if !visible[m.Replaces] {
+			m.Replaces = ""
+		}
+		if !visible[m.ReplacedBy] {
+			m.ReplacedBy = ""
+		}
+	}
+	for i := range st.Events {
+		e := &st.Events[i]
+		if e.Action != "record_decision" || e.Data.Data == nil {
+			continue
+		}
+		id, _ := e.Data.Data["replaces"].(string)
+		if id == "" || visible[id] {
+			continue
+		}
+		data := make(map[string]any, len(e.Data.Data))
+		for key, value := range e.Data.Data {
+			if key != "replaces" {
+				data[key] = value
+			}
+		}
+		e.Data.Data = data
+	}
 }
 
 func eventText(event domain.Event, field string) string {

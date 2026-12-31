@@ -74,6 +74,26 @@ func TestResumeSummaryIncludesExcerptedJiraIssueTitles(t *testing.T) {
 	}
 }
 
+func TestResumeSummaryDecisionFields(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "d", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "D", Reason: "R", Rejected: []domain.RejectedOption{{Option: "other", Reason: strings.Repeat("界", 250)}}, ForcedBy: strings.Repeat("界", 450), DecidedBy: "owner", Paths: []string{"a", "b"}, Commit: "abcdef1234567890", MergeRequest: "owner/repo#12"}}
+	out, err := New(&summaryContextStore{st: st}).ResumeSummary(context.Background(), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memories := out.(map[string]any)["memories"].([]map[string]any)
+	row := memories[0]
+	options := row["rejected"].([]domain.RejectedOption)
+	if len(options) != 1 || len([]rune(options[0].Reason)) != 200 || len([]rune(row["forced_by"].(string))) != 400 || row["decided_by"] != "owner" || row["commit"] != "abcdef1234567890" || row["merge_request"] != "owner/repo#12" {
+		t.Fatalf("decision summary: %+v", row)
+	}
+	if _, ok := row["replaces"]; ok {
+		t.Fatal("empty replaces included")
+	}
+}
+
 func TestProjectContextSummaryBoundedAndNoDocuments(t *testing.T) {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}

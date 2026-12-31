@@ -91,7 +91,11 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 				questionsTruncated = true
 			}
 		}
-		memories = append(memories, map[string]any{"id": m.ID, "integration_id": m.IntegrationID, "kind": m.Kind, "title": contextExcerpt(m.Title, 256), "body": contextExcerpt(m.Body, 800), "current": contextExcerpt(m.Current, 400), "updated_at": m.UpdatedAt, "status": m.Status, "reason": contextExcerpt(m.Reason, 400), "completed": contextItems(m.Completed), "remaining": contextItems(m.Remaining), "next": contextItems(m.Next), "warnings": contextItems(m.Warnings)})
+		row := map[string]any{"id": m.ID, "integration_id": m.IntegrationID, "kind": m.Kind, "title": contextExcerpt(m.Title, 256), "body": contextExcerpt(m.Body, 800), "current": contextExcerpt(m.Current, 400), "updated_at": m.UpdatedAt, "status": m.Status, "reason": contextExcerpt(m.Reason, 400), "completed": contextItems(m.Completed), "remaining": contextItems(m.Remaining), "next": contextItems(m.Next), "warnings": contextItems(m.Warnings)}
+		if m.Kind == "decision" {
+			boundedDecisionFields(row, m)
+		}
+		memories = append(memories, row)
 	}
 	memoriesTruncated := len(memories) > 20
 	if memoriesTruncated {
@@ -185,6 +189,37 @@ func contextItems(items []string) []string {
 		out = append(out, contextExcerpt(item, 256))
 	}
 	return out
+}
+
+func boundedDecisionFields(row map[string]any, m domain.Memory) {
+	if len(m.Rejected) > 0 {
+		options := make([]domain.RejectedOption, 0, min(len(m.Rejected), 8))
+		for _, option := range m.Rejected[:min(len(m.Rejected), 8)] {
+			options = append(options, domain.RejectedOption{Option: option.Option, Reason: contextExcerpt(option.Reason, 200)})
+		}
+		row["rejected"] = options
+	}
+	if m.ForcedBy != "" {
+		row["forced_by"] = contextExcerpt(m.ForcedBy, 400)
+	}
+	if m.DecidedBy != "" {
+		row["decided_by"] = m.DecidedBy
+	}
+	if m.Replaces != "" {
+		row["replaces"] = m.Replaces
+	}
+	if m.ReplacedBy != "" {
+		row["replaced_by"] = m.ReplacedBy
+	}
+	if len(m.Paths) > 0 {
+		row["paths"] = m.Paths[:min(len(m.Paths), 5)]
+	}
+	if m.Commit != "" {
+		row["commit"] = m.Commit
+	}
+	if m.MergeRequest != "" {
+		row["merge_request"] = m.MergeRequest
+	}
 }
 
 // ProjectContextSummary is MCP navigation, not an export of all source documents.

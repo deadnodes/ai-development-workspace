@@ -498,7 +498,7 @@ Answer why a Product is built this way from recorded decisions and Feature goals
 - `path` (string, optional): Repository path
 - `commit` (string, optional): 7..40 hex SHA
 - `merge_request` (string, optional): Full name and number or URL
-- `limit` (integer, optional): 1..20, default 10
+- `limit` (integer, optional): 1..20, default 10; decisions at most min(limit, 10)
 - `include_code` (boolean, optional): With query, append up to five Product-wide code cards
 
 **Output:** Small indexed source cards with snippets, scores, truncation, has_more and guidance; up to five merge_requests matching title, source branch or group/project!12; decisions with matched_by, matched_in field names, rejected options and replacement links; features with goal and problem. Indexed items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.
@@ -922,7 +922,7 @@ Answer why with recorded decisions and Feature goals; search indexed authored Pr
 - `path` (string, optional): Repository path
 - `commit` (string, optional): SHA
 - `merge_request` (string, optional): Number form or URL
-- `limit` (integer, optional): Result bound
+- `limit` (integer, optional): Result bound; decisions at most min(limit, 10)
 - `include_code` (boolean, optional): With query, append up to five Product-wide code cards
 
 **Output:** Ranked small source cards and up to five merge_requests matching title, source branch or group/project!12 when query is given; decisions with matched_in field names and Features; items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.

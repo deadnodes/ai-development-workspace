@@ -47,6 +47,13 @@ func normalizedDecisionMR(s string) (string, string) {
 func sameDecisionMR(a, b string) bool {
 	nameA, urlA := normalizedDecisionMR(a)
 	nameB, urlB := normalizedDecisionMR(b)
+	if urlA != "" && urlB != "" {
+		hostA, _ := url.Parse(urlA)
+		hostB, _ := url.Parse(urlB)
+		if !strings.EqualFold(hostA.Host, hostB.Host) {
+			return false
+		}
+	}
 	return nameA != "" && nameA == nameB || urlA != "" && urlA == urlB
 }
 func decisionPathMatch(query, recorded string) (bool, bool) {
@@ -137,12 +144,12 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 			}
 			for _, sha := range []string{row.HeadSHA, row.MergeSHA, row.SquashSHA} {
 				if sameCommit(q.Commit, sha) {
-					add(visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row), sha)
+					add(visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, sha, "", row.FeatureRefs, row), linker.products), sha)
 				}
 			}
 			for _, commit := range row.Commits {
 				if sameCommit(q.Commit, commit.SHA) {
-					add(visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row), commit.SHA)
+					add(visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, commit.SHA, commit.Message, row.FeatureRefs, row), linker.products), commit.SHA)
 				}
 			}
 		}

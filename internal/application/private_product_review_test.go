@@ -493,6 +493,33 @@ func TestPrivateUIStateScopedSelectedProductOutsideNavigationWindow(t *testing.T
 	})
 }
 
+func TestPrivateDecisionLinksStayOutOfPageReads(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		if _, ok := store.(uiStateReader); !ok {
+			return
+		}
+		if err := store.Update(context.Background(), func(st *domain.State) error {
+			st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Visible"}, {Meta: domain.Meta{ID: "q"}, Name: "Hidden", Visibility: "private", Owner: "owner"}}
+			st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F", Status: "planned"}, {Meta: domain.Meta{ID: "g", ProductID: "q"}, Title: "G", Status: "planned"}}
+			st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "hidden-decision", ProductID: "q", FeatureID: "g"}, Kind: "decision", ReplacedBy: "visible-decision"}, {Meta: domain.Meta{ID: "visible-decision", ProductID: "p", FeatureID: "f"}, Kind: "decision", Replaces: "hidden-decision"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc, reader := New(store), userCtx("reader", "human", "", "member")
+		for name, read := range map[string]func() (any, error){
+			"ui":   func() (any, error) { return svc.UIState(reader, "p", "") },
+			"page": func() (any, error) { return svc.StatePage(reader, domain.StatePageRequest{ProductID: "p"}) },
+		} {
+			v, err := read()
+			raw, _ := json.Marshal(v)
+			if err != nil || bytes.Contains(raw, []byte("hidden-decision")) {
+				t.Fatalf("%s leaked hidden decision: %s %v", name, raw, err)
+			}
+		}
+	})
+}
+
 func TestPrivateCommandReferenceIDsIgnoreText(t *testing.T) {
 	privateReviewStores(t, func(t *testing.T, store Store) {
 		service := New(store)

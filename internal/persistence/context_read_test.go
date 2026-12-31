@@ -51,8 +51,79 @@ func TestContextReadExcludesHistoryAndBoundsText(t *testing.T) {
 	})
 }
 
+func TestContextReadDecisionFields(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		open func(*testing.T) interface {
+			Update(context.Context, func(*domain.State) error) error
+			ReadContext(context.Context, string, string) (domain.State, error)
+			ReadUIState(context.Context, domain.UIStateRequest) (domain.UIState, error)
+		}
+	}{
+		{"sqlite", func(t *testing.T) interface {
+			Update(context.Context, func(*domain.State) error) error
+			ReadContext(context.Context, string, string) (domain.State, error)
+			ReadUIState(context.Context, domain.UIStateRequest) (domain.UIState, error)
+		} {
+			store, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "decision.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { store.Close() })
+			return store
+		}},
+		{"postgres", func(t *testing.T) interface {
+			Update(context.Context, func(*domain.State) error) error
+			ReadContext(context.Context, string, string) (domain.State, error)
+			ReadUIState(context.Context, domain.UIStateRequest) (domain.UIState, error)
+		} {
+			return retrievalPostgres(t)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.open(t)
+			err := store.Update(ctx, func(st *domain.State) error {
+				st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+				st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F", Status: "planned"}}
+				options := make([]domain.RejectedOption, 9)
+				paths := make([]string, 6)
+				for i := range options {
+					options[i] = domain.RejectedOption{Option: "option", Reason: strings.Repeat("界", 240)}
+				}
+				for i := range paths {
+					paths[i] = "path"
+				}
+				st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "d", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "D", Reason: "R", Rejected: options, ForcedBy: strings.Repeat("界", 450), DecidedBy: "owner", Replaces: "prior", ReplacedBy: "next", Paths: paths, Commit: "abcdef1234567890", MergeRequest: "owner/repo#12"}}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.ReadContext(ctx, "p", "f")
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p", FeatureID: "f"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, memories := range map[string][]domain.Memory{"context": st.Memories, "page": page.Memories} {
+				if len(memories) != 1 {
+					t.Fatalf("%s: %+v", name, memories)
+				}
+				m := memories[0]
+				if len(m.Rejected) != 9 || m.Rejected[0].Option != "option" || len([]rune(m.Rejected[0].Reason)) != 240 || len([]rune(m.ForcedBy)) != 450 || len(m.Paths) != 6 || m.DecidedBy != "owner" || m.Replaces != "prior" || m.ReplacedBy != "next" || m.Commit != "abcdef1234567890" || m.MergeRequest != "owner/repo#12" {
+					t.Fatalf("%s decision fields: %+v", name, m)
+				}
+			}
+		})
+	}
+}
+
 func assertContextRead(t *testing.T, ctx context.Context, store interface {
 	ReadContext(context.Context, string, string) (domain.State, error)
+	ReadUIState(context.Context, domain.UIStateRequest) (domain.UIState, error)
 }) {
 	t.Helper()
 	st, err := store.ReadContext(ctx, "", "f")

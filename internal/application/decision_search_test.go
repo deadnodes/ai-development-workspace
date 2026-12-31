@@ -115,6 +115,30 @@ func TestDecisionStrongWordsAndMatchedFields(t *testing.T) {
 	}
 }
 
+func TestDecisionLimitAndUntitledFallback(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F"}}
+	st.Memories = []domain.Memory{
+		{Meta: domain.Meta{ID: "a", ProductID: "p", FeatureID: "f"}, Kind: "decision", Reason: "fallbacktoken\nsecond line", Paths: []string{"deploy"}},
+		{Meta: domain.Meta{ID: "b", ProductID: "p", FeatureID: "f"}, Kind: "decision", Body: strings.Repeat("x", 130) + "\nsecond", Paths: []string{"deploy"}},
+		{Meta: domain.Meta{ID: "c", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Named", Paths: []string{"deploy"}},
+	}
+	s := New(&decisionSearchStore{state: st})
+	all, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Path: "deploy"})
+	if err != nil || len(all.Decisions) != 3 || all.Decisions[0].Title != "fallbacktoken" || len([]rune(all.Decisions[1].Title)) != 120 || all.Decisions[2].Title != "Named" {
+		t.Fatalf("fallback: %+v %v", all, err)
+	}
+	limited, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Path: "deploy", Limit: 1})
+	if err != nil || len(limited.Decisions) != 1 || limited.DecisionsTotal != 3 || !limited.DecisionsTruncated || !strings.Contains(limited.DecisionsNote, "Showing 1 of 3") {
+		t.Fatalf("limit: %+v %v", limited, err)
+	}
+	words, err := s.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Query: "fallbacktoken"})
+	if err != nil || len(words.Decisions) != 1 || words.Decisions[0].Title != "fallbacktoken" || strings.Contains(strings.Join(words.Decisions[0].MatchedIn, ","), "title") {
+		t.Fatalf("fallback counted as title: %+v %v", words, err)
+	}
+}
+
 func TestSearchContextDecisionBounds(t *testing.T) {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}

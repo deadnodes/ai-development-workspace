@@ -54,6 +54,13 @@ func decisionCard(m decisionSource, featureTitle, matchedBy string, matchedWords
 	body, bt := cutRunes(m.Body, 1000)
 	reason, rt := cutRunes(m.Reason, 600)
 	title, tt := cutRunes(m.Title, 256)
+	if title == "" {
+		fallback := m.Reason
+		if fallback == "" {
+			fallback = m.Body
+		}
+		title, tt = cutRunes(strings.SplitN(strings.TrimSpace(fallback), "\n", 2)[0], 120)
+	}
 	featureTitle, ft := cutRunes(featureTitle, 128)
 	return domain.ContextDecision{ID: m.ID, FeatureID: m.FeatureID, FeatureTitle: featureTitle, IntegrationID: m.IntegrationID,
 		Title: title, Body: body, Reason: reason, RecordedStatus: m.Status, Commit: m.Commit,
@@ -334,7 +341,7 @@ func (s *Service) searchDecisions(ctx context.Context, q domain.ContextSearchReq
 			out.DecisionsMissingWords = append(out.DecisionsMissingWords, words[i].Text)
 		}
 	}
-	for _, m := range ordered[:min(len(ordered), 10)] {
+	for _, m := range ordered[:min(len(ordered), q.Limit, 10)] {
 		out.Decisions = append(out.Decisions, m.card)
 		addFeature(m.card.FeatureID)
 	}
