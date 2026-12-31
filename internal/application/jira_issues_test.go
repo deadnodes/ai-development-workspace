@@ -78,3 +78,19 @@ func TestFillFeaturesStoresJiraIssueDetailsAndAddsKeys(t *testing.T) {
 }
 
 func strPtr(v string) *string { return &v }
+
+func TestResumeReadsJiraIssuesFromEveryStore(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		s := New(store)
+		exec(t, s, domain.Command{Action: "create_product", ID: "p", Data: map[string]any{"name": "Product"}})
+		exec(t, s, domain.Command{Action: "create_feature", ID: "f", ProductID: "p", Data: map[string]any{"title": "Feature", "goal": "Goal", "jira_issues": []any{map[string]any{"key": "PROJ-1", "title": "Issue", "role": "idea", "status": "Open"}}}})
+		out, err := s.ResumeSummary(context.Background(), "f")
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues := out.(map[string]any)["feature"].(map[string]any)["jira_issues"].([]map[string]any)
+		if len(issues) != 1 || issues[0]["title"] != "Issue" || issues[0]["role"] != "idea" || issues[0]["status"] != "Open" || issues[0]["status_at"].(*time.Time) == nil {
+			t.Fatalf("issues = %+v", issues)
+		}
+	})
+}
