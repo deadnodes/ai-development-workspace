@@ -378,16 +378,22 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if c == nil {
 			return nil, missing("connection", id)
 		}
-		if c.Config.ProviderKind == "jenkins" {
+		if pluginValue, kind, ok := s.pluginForConnectionKind(c.Config.ProviderKind); ok {
+			if err := pluginOffError(&authoritative, pluginValue, ""); err != nil {
+				return nil, err
+			}
 			if name == "discover_repositories" {
-				return nil, invalid("repository discovery is unsupported for Jenkins")
+				return nil, invalid("repository discovery is unsupported for %s", pluginValue.Title)
 			}
-			if s.jenkinsProvider == nil {
-				return nil, invalid("Jenkins provider not configured")
+			if kind.Client == nil {
+				return nil, invalid("%s provider not configured", pluginValue.Title)
 			}
-			err := s.jenkinsProvider.TestConnection(ctx, c.Config)
+			err := kind.Client.TestConnection(ctx, c.Config)
 			now := time.Now().UTC()
 			saveErr := s.store.Update(ctx, func(current *domain.State) error {
+				if e := pluginOffError(current, pluginValue, ""); e != nil {
+					return e
+				}
 				v := connection(current, id)
 				if v == nil {
 					return missing("connection", id)

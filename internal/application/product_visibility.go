@@ -30,7 +30,6 @@ func (s *Service) executeProductMembership(ctx context.Context, c domain.Command
 			return missing("product", c.ProductID)
 		}
 		principal, authenticated := auth.FromContext(ctx)
-		bootstrap := authenticated && principal.Kind == "service" && principal.ID == "service/bootstrap"
 		user, _ := auth.PrivateProductViewer(ctx)
 		localAdmin := auth.IsLocalAdmin(ctx)
 		if localAdmin {
@@ -50,7 +49,7 @@ func (s *Service) executeProductMembership(ctx context.Context, c domain.Command
 				return invalid("adoption requires a human user_id")
 			}
 			p.Owner = user
-		} else if !bootstrap && !localAdmin && (user == "" || p.Owner != user) {
+		} else if !maySetProductVisibility(ctx, p) {
 			return auth.ErrForbidden
 		} else if c.Action == "set_product_visibility" {
 			visibility, ok := c.Data["visibility"].(string)

@@ -1,5 +1,9 @@
 # Shared application contract
 
+## Compiled plugins
+
+`GET /api/plugins?product_id=` and MCP `list_plugins` return the compiled plugin list, effective installation and Product switches, switch permissions, page module and connection form fields. Only an instance administrator sees job status and connection test status; secret references are never returned. Job status shows the last start, current run and last error. `set_plugin` accepts `{plugin_id, enabled}` for an instance administrator. `set_product_plugin` adds top-level `product_id` and uses the same access as changing Product visibility. Explicit choices live in `plugin_choices`; absent choices use each plugin's `InUse` default. A Product cannot turn on a plugin that is off for the installation. Off plugin actions, connection tests and pipeline reads are refused; their stored records remain. `/api/schema`, MCP tools, guide and instructions follow the installation switch without restart. `/healthz` fingerprints the last observed plugin set without reading storage.
+
 ## Native worker recorded history
 
 `get_worker_history` / `GET /api/worker-history` require `product_id` and expose

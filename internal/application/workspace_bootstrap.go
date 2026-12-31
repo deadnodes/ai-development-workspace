@@ -19,7 +19,7 @@ func (s *Service) InitializeWorkspaceProduct(ctx context.Context, name string) (
 		if len(st.Products) != 0 {
 			return nil
 		}
-		result, err := applyAuthorizedOrigin(ctx, st, domain.Command{Action: "create_product", Actor: "system/workspace", Data: map[string]any{"name": name}}, nil, nil)
+		result, err := applyAuthorizedOrigin(ctx, st, domain.Command{Action: "create_product", Actor: "system/workspace", Data: map[string]any{"name": name}}, nil, nil, nil)
 		if err != nil {
 			return err
 		}

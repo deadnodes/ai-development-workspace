@@ -179,11 +179,14 @@ func TestBuildHTTPMCPContract(t *testing.T) {
 	if status, raw := callHTTP("GET", "/api/pipelines?product_id=p", "", true); status != 200 || !bytes.Contains(raw, []byte("profiles")) {
 		t.Fatal("pipeline page", status, string(raw))
 	}
+	if status, raw := callHTTP("POST", "/api/commands", `{"action":"set_plugin","data":{"plugin_id":"jenkins","enabled":true}}`, true); status != 200 {
+		t.Fatal("Jenkins plugin switch", status, string(raw))
+	}
 	if status, raw := callHTTP("GET", "/api/pipelines?product_id=p&source=jenkins", "", true); status != 200 || !bytes.Contains(raw, []byte("jenkins_builds")) {
 		t.Fatal("Jenkins pipeline page", status, string(raw))
 	}
-	if status, _ := callHTTP("GET", "/api/pipelines?product_id=p&source=unknown", "", true); status != 400 {
-		t.Fatal("unknown pipeline source accepted", status)
+	if status, raw := callHTTP("GET", "/api/pipelines?product_id=p&source=unknown", "", true); status != 400 || !bytes.Contains(raw, []byte("invalid pipeline query")) {
+		t.Fatal("unknown pipeline source accepted", status, string(raw))
 	}
 	for _, path := range []string{"/api/pipelines?product_id=p&limit=101", "/api/pipelines?product_id=p&unknown=1", "/api/builds?product_id=p&limit=101", "/api/builds?product_id=p&unknown=1", "/api/builds?product_id=p&product_id=x"} {
 		if status, _ := callHTTP("GET", path, "", true); status < 400 {

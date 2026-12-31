@@ -8,6 +8,7 @@ import (
 
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugin"
 )
 
 // Specialized commands may perform several reads and transactions around
@@ -16,6 +17,7 @@ import (
 type commandAuthorizationStore struct {
 	Store
 	command               domain.Command
+	action                *plugin.Action
 	checkCreationIdentity bool
 }
 
@@ -111,13 +113,12 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 	// These command implementations mutate only these collections (including
 	// derived gates). Other commands retain the fully isolated callback contract.
 	var scope *domain.StateMutationScope
+	if s.action != nil {
+		scope = &domain.StateMutationScope{MutableCollections: slices.Clone(s.action.MutableCollections), AppendCollections: slices.Clone(s.action.AppendCollections)}
+	}
 	switch s.command.Action {
 	case "link_repository_history", "unlink_repository_history":
 		scope = &domain.StateMutationScope{MutableCollections: []string{"history_links"}, AppendCollections: []string{"events"}}
-	case "watch_jenkins_job":
-		scope = &domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs"}, AppendCollections: []string{"events"}}
-	case "unwatch_jenkins_job":
-		scope = &domain.StateMutationScope{MutableCollections: []string{"jenkins_jobs", "jenkins_build_observations"}, AppendCollections: []string{"events"}}
 	case "claim_execution", "takeover_execution":
 		scope = &domain.StateMutationScope{MutableCollections: []string{"integrations", "integration_executions", "execution_events", "execution_groups"}, AppendCollections: []string{"events"}}
 	case "heartbeat_execution", "report_execution", "release_execution", "set_desired_state":

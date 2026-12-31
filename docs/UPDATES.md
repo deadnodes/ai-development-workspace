@@ -7,6 +7,8 @@ force-pull a branch or discard local changes as part of an update.
 
 ## Installation record
 
+After an update, check `GET /api/plugins` (or MCP `list_plugins`) and confirm that plugins with existing connections or records remain on. The `plugin_choices` collection stores only explicit installation and Product switches, so restoring a backup restores those choices. The health tools fingerprint changes when the installation plugin set changes; `/healthz` uses the last known set and does not query storage.
+
 Keep the following non-secret details in the instance Product's project knowledge
 and in the operator's workspace instructions (so recovery does not depend on the service):
 
