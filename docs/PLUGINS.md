@@ -2,7 +2,7 @@
 
 RCP keeps the knowledge about each Feature and the decisions of people and agents, so that anyone can learn why something was done this way and not only what the code does.
 
-Status: accepted design. Done: step 1. The rest is not implemented. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off.
+Status: accepted design. The lookup work in step 1 is in progress in its own session. Step 2 is done. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
 
 ## Core, always on
 
@@ -11,7 +11,9 @@ Status: accepted design. Done: step 1. The rest is not implemented. Every part b
 - **Product shape:** Products, components, environments and issue keys as plain descriptions.
 - **Base:** users and access, the lease on an Integration, event log, connections and grants, backup, page shell, Settings.
 
-## Plugins found in the code
+## Parts of RCP that become plugins
+
+This table maps existing parts of RCP to the planned plugins. Only Jenkins is a plugin today; the others move in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
@@ -33,34 +35,33 @@ Status: accepted design. Done: step 1. The rest is not implemented. Every part b
 
 ## Contract
 
-Plugins are compiled into the binary and listed in one table at start. No third-party code is loaded at run time. A plugin is a value, and every field except `ID` and `Title` is optional:
+Plugins are compiled into the binary and listed in one table at start. No third-party code is loaded at run time. The contract has only fields a moved plugin uses:
 
 ```go
 type Plugin struct {
     ID, Title, About string
-    Requires    []string
-    PerProduct  bool                         // a Product may switch it off
-    InUse       func(*domain.State) bool     // default when nobody chose
-    Busy        func(*domain.State) string   // why it cannot be switched off now
-    Settings    []Field                      // drawn by core, checked by the plugin
-    Connections []ConnectionKind             // fields, Validate, Test, Client
-    Actions     []Action                     // name, schema, required role, handler
-    Routes      []Route                      // same, for HTTP reads
-    Tools       []Tool                       // MCP tool and its guide entry
-    Guide       string                       // paragraph for agents
-    Skills      []string
-    Jobs        []Job                        // interval, timeout, Run(ctx, Host)
-    Page        string                       // ES module with page contributions
+    Page        string                       // path below web/static
+    InUse       func(*domain.State) bool
+    Connections []ConnectionKind
+    Actions     []Action
+    Jobs        []Job
+    Pipelines   *PipelineSource
+    Guide       string
 }
 ```
 
-`ConnectionKind.Client` returns one Go value. Git, build and GitOps are interfaces that value may implement, so a read-only host has no stub methods. An unknown kind is an error; today it silently becomes GitHub.
+These parts are agreed and come with the first plugin that needs them:
 
-RCP gives a plugin a `Host`: read and update state inside the caller's rights, functions that write core records by core rules (for example issue fields in a Feature), secret by reference, HTTP client with the connection's CA, event log, clock. HTTP calls run outside the state transaction. Plugins do not import each other; they meet through the interfaces in core. A test checks the imports.
+- needed plugins: Settings says "Delivery is stopped: needs Builds", and it returns together with Builds;
+- a busy check: if a build or deployment is running, the switch is refused with its name, because nobody would finish or check it;
+- own HTTP routes, MCP tools, skills and settings;
+- Git, build and GitOps interfaces that a connection client may implement, so a read-only host has no stub methods. An unknown connection kind then becomes an error; today it silently becomes GitHub.
+
+RCP gives a plugin a `Host` for the core operations it uses. HTTP calls run outside the state transaction. Plugins do not import each other; a test checks the imports.
 
 Core checks the role before it calls a handler, so access rules stay in one place. Plugin records stay fields of `domain.State`: both databases derive from it, and a new collection needs no migration.
 
-One runner replaces the hand-written loops in `main.go`. A job that fails, panics or times out is logged and shown in Settings, and the others continue. Today one error ends the whole git scheduler.
+One runner starts the plugin jobs. A job that fails, panics or times out is logged and shown in Settings, and the others continue.
 
 ## Switching
 
@@ -69,26 +70,24 @@ One runner replaces the hand-written loops in `main.go`. A job that fails, panic
 When a plugin is off:
 
 - the page does not load its module, so its tabs, buttons, forms and Settings fields do not exist;
-- its MCP tools, guide text and skills are absent and the tools fingerprint changes. For a plugin that is off only for one Product they stay, and the command is refused;
+- its commands and guide text are absent from the MCP schema and the tools fingerprint changes. For a plugin that is off only for one Product they stay, and the command is refused;
 - its jobs do not start;
-- its commands and routes answer `Plugin "Builds" is off. An administrator can switch it on in Settings.`;
+- its commands answer `Plugin "Jenkins" is off. An administrator can switch it on in Settings.`;
 - its records, connections and grants stay and return when it is switched on. Data in core records, such as issue titles, stays visible.
-
-Dependent plugins are not rewritten. Settings shows "Delivery is stopped: needs Builds" and it returns together with Builds. Before switching off, the page names what will stop. If a build or deployment is running, the switch is refused with its name, because nobody would finish or check it.
 
 ## Upgrade
 
-Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its environment file or its own records. So an existing installation keeps what it uses, one with only GitLab loses build and delivery buttons, and a new plugin such as Jira starts off. Git hosts are always on by default, because a new installation needs an entry point. A server test covers each case.
+Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts will always be on by default, because a new installation needs an entry point.
 
 ## Page
 
-Plain ES modules without a build step are enough: the page is about 240 KB of plain scripts, the security policy already allows scripts from the server, and a module can call the existing global functions, so files can move one at a time. A framework would mean rewriting everything first.
+Plain ES modules need no build step. The security policy allows scripts from the server.
 
-The shell reads `GET /api/plugins` and imports the modules that are on. A module registers its parts: navigation entries with routes, Product and Feature tabs, Integration panels, and forms with fields, option lists and value conversion. This replaces about 60 `typeof x === 'function'` checks and the route list repeated in three places. Settings gets one list of plugins: switch, state, last error, own fields and connections.
+The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Settings shows one list with switches, jobs and connection forms built from fields.
 
 Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
 
-**Feature page (done).** The first tab is "Why": goal and problem, decisions with reason, author and date, constraints and discoveries, open questions, then linked merge requests and commits and the latest handoff. Issues and the work history follow. Plugin tabs, such as Delivery graph and Workers, come after it. A Feature without decisions says so: "No decision is recorded for this Feature", never an empty block.
+The Feature page opens on Delivery graph. Work & history keeps the goal, decisions, constraints, handoff and worker history. Jira issues has its own tab when keys exist.
 
 ## Can RCP answer "why is this code like this" today?
 
@@ -101,14 +100,13 @@ Each tab loads its own data when opened. A plugin's collections leave `/api/ui-s
 
 ## Order
 
-Every PR works alone; steps 1 to 4 are one PR each. Sizes are estimates in changed lines with tests.
+Every PR works alone. Sizes are estimates in changed lines with tests.
 
-1. **Feature page opens on "Why"** (done), including the plain message when no decision is recorded. It needs no plugin.
-2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400). It is small and read-only, yet has a connection, secret, job, commands and page part.
+1. **"Why" lookup and decision fields** (700, own session, in progress): rejected options, what the decision replaces, who confirmed it, link to the change.
+2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (1,500). First only described by the contract and switched; code moves to its own package when next edited. A GitLab-only installation loses the extra buttons here.
-4. **"Why" lookup and decision fields** (700): rejected options, what the decision replaces, who confirmed it, link to the change.
-5. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
-6. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
+4. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
+5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 
 `jira` runs in parallel in its own session and needs only step 2.
 

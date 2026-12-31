@@ -71,7 +71,7 @@ func New(client *jenkinsprovider.Provider, interval, retention time.Duration) pl
 		connection.Client = client
 	}
 	return plugin.Plugin{
-		ID: "jenkins", Title: "Jenkins", About: "Read-only watched job and build history.",
+		ID: "jenkins", Title: "Jenkins", About: "Read-only watched job and build history.", Page: "plugins/jenkins.js",
 		InUse: func(st *domain.State) bool {
 			if len(st.JenkinsJobs) != 0 {
 				return true
