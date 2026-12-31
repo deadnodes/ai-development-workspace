@@ -6891,7 +6891,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request; check the first five, then batch the rest by up to twenty.
+**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty.
 
 **Inputs:**
 
@@ -6918,7 +6918,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use after checking a filled Feature against its issue and merge requests, or with reviewed:false to put an earlier Feature into review.
+**When:** Use after the person agreed in the chat to the filled Features you showed, never without that, or with reviewed:false to put an earlier Feature into review.
 
 **Inputs:**
 
