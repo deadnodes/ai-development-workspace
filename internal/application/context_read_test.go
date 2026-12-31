@@ -8,6 +8,7 @@ import (
 	"releasecontrol/internal/domain"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -180,5 +181,92 @@ func TestResumeDropsJiraIssuesThatDoNotFit(t *testing.T) {
 	got := out.(map[string]any)["feature"].(map[string]any)
 	if shown := len(got["jira_issues"].([]map[string]any)); shown == 0 || shown == 50 || got["jira_issues_truncated"] != true || len(got["jira_keys"].([]string)) != 50 {
 		t.Fatalf("shown %d of 50, truncated %v", shown, got["jira_issues_truncated"])
+	}
+}
+
+func TestAgentAccessWarningInBoundedSummaries(t *testing.T) {
+	warning := &auth.AgentAccessWarning{
+		StopsAt:   time.Date(2027, time.January, 31, 12, 0, 0, 0, time.UTC),
+		Owner:     "human/owner-id",
+		SignInURL: "https://control.example/auth/login",
+		Message:   "This agent and all agents of the same person stop at that time unless the person opens the link and signs in; ask them now.",
+	}
+	for _, large := range []bool{false, true} {
+		st := domain.EmptyState()
+		st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}}
+		st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Feature"}}
+		if large {
+			for n := 0; n < 100; n++ {
+				st.Integrations = append(st.Integrations, domain.Integration{Meta: domain.Meta{ID: fmt.Sprintf("i-%d", n), FeatureID: "f", ProductID: "p"}, Title: strings.Repeat("界", 1000), Objective: strings.Repeat("界", 1000)})
+				st.Applications = append(st.Applications, domain.Application{Meta: domain.Meta{ID: fmt.Sprintf("a-%d", n), ProductID: "p"}, Name: strings.Repeat("界", 1000)})
+			}
+			knowledge := domain.ProjectKnowledge{Meta: domain.Meta{ProductID: "p"}, Overview: strings.Repeat("界", 1000), Instructions: strings.Repeat("界", 1000)}
+			for n := 0; n < 25; n++ {
+				knowledge.Nodes = append(knowledge.Nodes, domain.KnowledgeNode{Meta: domain.Meta{ID: fmt.Sprintf("n-%d", n), ProductID: "p"}, Title: strings.Repeat("界", 1000), Status: "active"})
+			}
+			st.ProjectKnowledge = []domain.ProjectKnowledge{knowledge}
+		}
+		store := &summaryContextStore{st: st}
+		tests := []struct {
+			name string
+			p    auth.Principal
+			want bool
+		}{
+			{"agent-warning", auth.Principal{ID: "agent/a", Owner: warning.Owner, Kind: "agent", Products: []string{"p"}, Permissions: []string{"read"}, AgentAccessWarning: warning}, true},
+			{"agent-outside-window", auth.Principal{ID: "agent/a", Owner: warning.Owner, Kind: "agent", Products: []string{"p"}, Permissions: []string{"read"}}, false},
+			{"human", auth.Principal{ID: warning.Owner, Kind: "human", Products: []string{"p"}, Permissions: []string{"read"}, AgentAccessWarning: warning}, false},
+		}
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("large=%v/%s", large, tc.name), func(t *testing.T) {
+				ctx := auth.WithPrincipal(context.Background(), tc.p)
+				for _, tool := range []struct {
+					name string
+					run  func() (any, error)
+				}{
+					{"resume", func() (any, error) { return New(store).ResumeSummary(ctx, "f") }},
+					{"get_project_context", func() (any, error) { return New(store).ProjectContextSummary(ctx, "p") }},
+				} {
+					t.Run(tool.name, func(t *testing.T) {
+						out, err := tool.run()
+						if err != nil {
+							t.Fatal(err)
+						}
+						raw, err := json.Marshal(out)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(raw) > 32<<10 {
+							t.Fatalf("summary exceeds 32 KiB: %d", len(raw))
+						}
+						if large {
+							result := out.(map[string]any)
+							if tool.name == "resume" && len(result["integrations"].([]map[string]any)) == 100 {
+								t.Fatal("large resume did not exercise byte-budget trimming")
+							}
+							if tool.name == "get_project_context" && len(result["knowledge_nodes"].([]map[string]any)) == 25 {
+								t.Fatal("large project context did not exercise byte-budget trimming")
+							}
+						}
+						var body map[string]json.RawMessage
+						if err := json.Unmarshal(raw, &body); err != nil {
+							t.Fatal(err)
+						}
+						found := body["agent_access_warning"] != nil
+						if found != tc.want {
+							t.Fatalf("warning present = %v, want %v", found, tc.want)
+						}
+						if found {
+							var got auth.AgentAccessWarning
+							if err := json.Unmarshal(body["agent_access_warning"], &got); err != nil {
+								t.Fatal(err)
+							}
+							if !got.StopsAt.Equal(warning.StopsAt) || got.Owner != warning.Owner || got.SignInURL != warning.SignInURL || got.Message != warning.Message {
+								t.Fatalf("warning changed during summary: %+v", got)
+							}
+						}
+					})
+				}
+			})
+		}
 	}
 }

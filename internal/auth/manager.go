@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ const flowCookie = "__Host-rcp_login"
 
 type Manager struct {
 	config   Config
+	now      func() time.Time
 	store    *privateStore
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
@@ -52,11 +54,15 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if len(c.Products) == 0 {
 		c.Products = []string{"*"}
 	}
+	if c.Mode == "oidc" && c.OwnerMaxIdle == nil {
+		v := 720 * time.Hour
+		c.OwnerMaxIdle = &v
+	}
 	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
 	if e := c.validate(); e != nil {
 		return nil, e
 	}
-	m := &Manager{config: c, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100)}
+	m := &Manager{config: c, now: time.Now, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100)}
 	if !m.Enabled() {
 		return m, nil
 	}
@@ -73,12 +79,34 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if e != nil {
 		return nil, e
 	}
+	if c.Mode == "oidc" {
+		slog.Info("auth owner startup", "unconfirmed_owners", m.store.startupOwners, "unconfirmed_agents", m.store.startupAgents, "owner_max_idle", *c.OwnerMaxIdle)
+	}
 	return m, nil
 }
 func (m *Manager) Enabled() bool { return m.config.Mode == "oidc" || m.config.Mode == "builtin" }
 func (m *Manager) Mode() string  { return m.config.Mode }
 func (m *Manager) fail(w http.ResponseWriter, status int, code string) {
 	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": m.Mode()})
+}
+func (m *Manager) unauthorized(w http.ResponseWriter, reason string) {
+	command := "release-control login --url " + m.config.PublicURL
+	body := map[string]string{"error": "unauthorized", "auth_mode": m.Mode(), "login_command": command, "message": "This request has no valid agent key or session. To get an agent key run: " + command}
+	if reason != "" {
+		body["reason"] = reason
+		switch reason {
+		case "agent_revoked":
+			body["message"] = "This agent key was revoked. To get a new one run: " + command
+		case "owner_disabled":
+			body["message"] = "The person this agent belongs to is disabled. An administrator can enable the person, or another person can connect this agent with: " + command
+		case "owner_no_access":
+			body["message"] = "The person this agent belongs to has no access to this service now. The key works again after the person signs in with an allowed role, or another person can connect this agent with: " + command
+		case "owner_sign_in_required":
+			body["sign_in_url"] = m.config.PublicURL + "/auth/login"
+			body["message"] = "The person this agent belongs to has not signed in for too long. Ask them to open " + body["sign_in_url"] + " and sign in: the same key then works again."
+		}
+	}
+	jsonResponse(w, 401, body)
 }
 func (m *Manager) Close() error {
 	if m.store != nil {
@@ -206,7 +234,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			}
 			return
 		}
-		p, raw, e := m.authenticate(r)
+		p, raw, reason, e := m.authenticate(r)
 		if e != nil {
 			m.fail(w, 503, "authentication_unavailable")
 			return
@@ -221,7 +249,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				return
 			}
 			if protected(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/auth/") {
-				m.fail(w, 401, "unauthorized")
+				m.unauthorized(w, reason)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -258,7 +286,17 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			m.listAgents(w, r, p)
 		case "/auth/agents/revoke":
 			m.revokeAgent(w, r, p)
-		case "/auth/users", "/auth/users/disable", "/auth/keys":
+		case "/auth/users", "/auth/users/disable", "/auth/users/enable":
+			if r.URL.Path == "/auth/users" && r.Method == http.MethodPost {
+				if m.config.Mode == "builtin" {
+					m.builtinManage(w, r, p, raw)
+				} else {
+					http.NotFound(w, r)
+				}
+			} else {
+				m.peopleManage(w, r, p)
+			}
+		case "/auth/keys":
 			m.builtinManage(w, r, p, raw)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
@@ -277,62 +315,50 @@ func method(w http.ResponseWriter, r *http.Request, want string, mode ...string)
 	failureMode(w, 405, "method_not_allowed", firstMode(mode))
 	return false
 }
-func (m *Manager) authenticate(r *http.Request) (Principal, string, error) {
+func (m *Manager) authenticate(r *http.Request) (Principal, string, string, error) {
 	var p Principal
 	if header := r.Header.Get("Authorization"); header != "" {
 		parts := strings.Fields(header)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			return p, "", nil
+			return p, "", "", nil
 		}
 		token := parts[1]
 		if m.config.BootstrapToken != "" && equal(hash(token), hash(m.config.BootstrapToken)) {
-			return Principal{ID: "service/bootstrap", Kind: "service", Role: "admin", Products: m.config.Products, Permissions: []string{"read", "write", "deploy", "admin"}}, "", nil
+			return Principal{ID: "service/bootstrap", Kind: "service", Role: "admin", Products: m.config.Products, Permissions: []string{"read", "write", "deploy", "admin"}}, "", "", nil
 		}
 		if !strings.HasPrefix(token, "rcpa_") || len(token) > 128 {
-			return p, "", nil
+			return p, "", "", nil
 		}
+		reason := ""
 		e := m.store.update(r.Context(), func(st *authState) error {
 			for _, a := range st.Agents {
-				if a.Info.RevokedAt == nil && equal(a.Verifier, hash(token)) {
-					p = Principal{ID: a.Info.ID, Owner: a.Owner, Kind: "agent", Role: "member", Products: a.Info.Products, Permissions: a.Info.Permissions}
-					if m.config.Mode == "builtin" {
-						u, ok := st.Users[a.Owner]
-						if a.Owner == "human/admin" {
-							u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
-							ok = true
-						}
-						if !ok || u.DisabledAt != nil {
-							p = Principal{}
-							continue
-						}
-						p.Role = "member"
-						p.Products = intersection(a.Info.Products, u.Products)
-						p.Permissions = intersection(a.Info.Permissions, u.Permissions)
-						if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
-							p.Permissions = unique(append(p.Permissions, "admin"))
-						}
+				if equal(a.Verifier, hash(token)) {
+					if a.Info.RevokedAt != nil {
+						reason = "agent_revoked"
+						break
 					}
+					p, reason = m.agentPrincipal(st, a, m.now())
 					break
 				}
 			}
 			return nil
 		})
-		return p, "", e
+		return p, "", reason, e
 	}
 	cookie, e := r.Cookie(sessionCookie)
 	if e != nil || len(cookie.Value) > 128 {
-		return p, "", nil
+		return p, "", "", nil
 	}
 	e = m.store.update(r.Context(), func(st *authState) error {
-		if s, ok := st.Sessions[hash(cookie.Value)]; ok && time.Now().Before(s.Expires) {
-			p = s.Principal
+		if s, ok := st.Sessions[hash(cookie.Value)]; ok && m.now().Before(s.Expires) {
+			p = m.sessionPrincipal(st, s)
 		}
 		return nil
 	})
 	if p.ID == "" {
-		return p, "", e
+		return p, "", "", e
 	}
-	return p, cookie.Value, e
+	return p, cookie.Value, "", e
 }
 func (m *Manager) csrfOK(r *http.Request, raw string) bool {
 	origin := r.Header.Get("Origin")
@@ -427,28 +453,58 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	roles := claimStrings(claims, m.config.RolesClaim)
 	admin := intersects(roles, m.config.AdminRoles)
-	if !admin && !intersects(roles, m.config.AllowedRoles) {
-		m.fail(w, 403, "role_required")
-		return
-	}
+	allowed := admin || intersects(roles, m.config.AllowedRoles)
 	role := "member"
 	permissions := []string{"read", "write", "deploy"}
 	if admin {
 		role = "admin"
 		permissions = append(permissions, "admin")
 	}
-	p := Principal{ID: "human/" + m.mac("subject", id.Issuer+"\x00"+id.Subject), Kind: "human", Role: role, Products: m.config.Products, Permissions: permissions}
-	p.Owner = p.ID
+	personID := "human/" + m.mac("subject", id.Issuer+"\x00"+id.Subject)
 	sessionToken := randomToken()
+	blocked := false
 	e = m.store.update(ctx, func(st *authState) error {
+		now := m.now()
+		u, known := st.Users[personID]
+		if known && u.DisabledAt != nil {
+			blocked = true
+			return nil
+		}
+		if !allowed {
+			if known {
+				if u.NoAccessAt == nil {
+					u.NoAccessAt = &now
+					st.Users[personID] = u
+				}
+				for key, s := range st.Sessions {
+					if s.PersonID == personID {
+						delete(st.Sessions, key)
+					}
+				}
+			}
+			return nil
+		}
 		if len(st.Sessions) >= 4096 {
 			return errors.New("session capacity")
 		}
-		st.Sessions[hash(sessionToken)] = session{Principal: p, Expires: time.Now().Add(m.config.SessionTTL)}
+		if !known {
+			u = userRecord{ID: personID, CreatedAt: now}
+		}
+		u.Role, u.Permissions, u.LastSignIn, u.NoAccessAt = role, permissions, &now, nil
+		st.Users[personID] = u
+		st.Sessions[hash(sessionToken)] = session{PersonID: personID, Expires: now.Add(m.config.SessionTTL)}
 		return nil
 	})
 	if e != nil {
 		m.fail(w, 503, "authentication_unavailable")
+		return
+	}
+	if blocked {
+		m.fail(w, 403, "user_disabled")
+		return
+	}
+	if !allowed {
+		m.fail(w, 403, "role_required")
 		return
 	}
 	setCookie(w, sessionCookie, sessionToken, m.config.SessionTTL)

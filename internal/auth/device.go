@@ -128,7 +128,7 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 	e := m.store.update(r.Context(), func(st *authState) error {
 		key := hash(req.DeviceCode)
 		d, ok := st.Devices[key]
-		now := time.Now()
+		now := m.now()
 		if !ok {
 			code = "invalid_grant"
 			return nil
@@ -140,6 +140,12 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 		if d.Status == "denied" {
 			code = "access_denied"
 			return nil
+		}
+		if d.Status == "approved" || d.Status == "issued" {
+			if _, reason := m.personRights(st, d.Owner); reason != "" {
+				code = "access_denied"
+				return nil
+			}
 		}
 		if d.Status == "issued" {
 			a, ok := st.Agents[d.AgentID]
@@ -258,11 +264,16 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 	}
 	code := "invalid_user_code"
 	e := m.store.update(r.Context(), func(st *authState) error {
+		current := m.currentSessionPrincipal(st, r)
+		if current.ID == "" || current.Kind != "human" || current.ID != p.ID {
+			code = "human_session_required"
+			return nil
+		}
 		for k, d := range st.Devices {
 			if !equal(d.UserHash, m.mac("user-code", normalizeCode(req.UserCode))) {
 				continue
 			}
-			if !time.Now().Before(d.Expires) {
+			if !m.now().Before(d.Expires) {
 				code = "expired_token"
 				return nil
 			}
@@ -272,7 +283,7 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 				code = "invalid_grant"
 				return nil
 			}
-			if !subset(d.Products, p.Products) || !subset(d.Permissions, p.Permissions) {
+			if !subset(d.Products, current.Products) || !subset(d.Permissions, current.Permissions) {
 				st.Devices[k] = d
 				code = "invalid_scope"
 				return nil
@@ -283,6 +294,12 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 			}
 			d.Owner = p.ID
 			st.Devices[k] = d
+			if m.config.Mode == "oidc" && d.Status == "approved" {
+				u := st.Users[p.ID]
+				now := m.now()
+				u.LastSignIn = &now
+				st.Users[p.ID] = u
+			}
 			code = ""
 			break
 		}
@@ -293,7 +310,11 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 		return
 	}
 	if code != "" {
-		m.fail(w, 400, code)
+		status := 400
+		if code == "human_session_required" {
+			status = 403
+		}
+		m.fail(w, status, code)
 		return
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
@@ -307,11 +328,28 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 	if !method(w, r, "GET", m.Mode()) || !human(w, p, m.Mode()) {
 		return
 	}
-	out := []agent{}
+	out := []map[string]any{}
 	e := m.store.update(r.Context(), func(st *authState) error {
 		for _, a := range st.Agents {
 			if a.Owner == p.ID || m.crossOwnerAgentAdmin(p) {
-				out = append(out, a.Info)
+				status := "active"
+				if a.Info.RevokedAt != nil {
+					status = "revoked"
+				} else {
+					_, reason := m.agentPrincipal(st, a, m.now())
+					if reason != "" {
+						status = reason
+					}
+				}
+				u := st.Users[a.Owner]
+				if m.config.Mode == "builtin" && a.Owner == "human/admin" {
+					u, _ = m.personRights(st, a.Owner)
+				}
+				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": a.Owner, "status": status, "owner_confirmed": u.LastSignIn != nil}
+				if d := m.ownerDeadline(u); d != nil {
+					row["stops_at"] = d
+				}
+				out = append(out, row)
 			}
 		}
 		return nil
@@ -320,8 +358,18 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 		m.fail(w, 503, "authentication_unavailable")
 		return
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	jsonResponse(w, 200, map[string]any{"agents": out})
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i]["created_at"].(time.Time), out[j]["created_at"].(time.Time)
+		if a.Equal(b) {
+			return out[i]["id"].(string) < out[j]["id"].(string)
+		}
+		return a.Before(b)
+	})
+	body := map[string]any{"agents": out}
+	if m.config.Mode == "oidc" {
+		body["owner_max_idle_seconds"] = int64(m.config.OwnerMaxIdle.Seconds())
+	}
+	jsonResponse(w, 200, body)
 }
 func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principal) {
 	if !method(w, r, "POST", m.Mode()) || !human(w, p, m.Mode()) {
@@ -370,5 +418,5 @@ func (m *Manager) crossOwnerAgentAdmin(p Principal) bool {
 	if m.config.Mode == "builtin" {
 		return isInstanceAdmin(p)
 	}
-	return p.Role == "admin"
+	return p.Kind == "human" && p.Role == "admin" && intersects(p.Permissions, []string{"admin"})
 }
