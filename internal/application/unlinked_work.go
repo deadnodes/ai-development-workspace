@@ -127,7 +127,8 @@ func (s *Service) ListUnlinkedWork(ctx context.Context, in domain.ListUnlinkedWo
 				continue
 			}
 			link := visibleHistoryLink(ctx, st, in.ProductID, linker.mergeRequest(r), linker.products)
-			if link.FeatureID != "" || link.LinkedElsewhere || !historyVisibleInProduct(linker, in.ProductID, r.RegisteredRepositoryID, link) {
+			// A manual link without a Feature states that none is needed.
+			if link.FeatureID != "" || link.LinkRule == "manual" || link.LinkedElsewhere || !historyVisibleInProduct(linker, in.ProductID, r.RegisteredRepositoryID, link) {
 				continue
 			}
 			places := [][]string{{r.Title}, {r.SourceBranch}}

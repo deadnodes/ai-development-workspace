@@ -3230,7 +3230,7 @@ Link one recorded merge request or base branch commit to a Feature.
 
 State that a recorded merge request or base branch commit belongs to no Feature.
 
-**When:** Use when a rule linked it wrongly. With automatic=true drop the manual decision instead, so the rules apply again.
+**When:** Use when a rule linked it wrongly, or when the record needs no Feature: list_unlinked_work then leaves the merge request out. With automatic=true drop the manual decision instead, so the rules apply again.
 
 **Inputs:**
 
@@ -6871,7 +6871,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `goal` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `context` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
-- `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Created Feature ID.
@@ -6891,7 +6891,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty.
+**When:** Use after reading each issue and merge request, and only for an idea no Feature has yet: add further issues of the same idea with update_feature add_jira_keys. Show the first five to the person and batch the rest by up to twenty.
 
 **Inputs:**
 
@@ -6960,8 +6960,9 @@ Update a Feature's editable descriptive fields, status, or completion date.
 - `status` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `completed_at` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
-- `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
+- `add_jira_keys` (array[string], optional): Keys to add; the keys already on the Feature stay. One Feature can hold many issues
 
 **Output:** Updated Feature record.
 

@@ -52,9 +52,11 @@ comment on or move issues with your own Jira tools.
 - **Work comes from a Jira issue:** call `search_context` with its key first. If
   nothing matches and the issue is accepted, create the Feature or Integration
   with `jira_keys` before starting work.
-- **Work already exists in RCP:** add the key with `update_feature` or
-  `update_integration`. The field replaces the whole list, so read the current
-  keys from `resume` and include them. Sending only `jira_keys` does not change
+- **Work already exists in RCP:** add the key to a Feature with
+  `update_feature` and `add_jira_keys`. One Feature can hold many issues.
+  `jira_keys` replaces the whole list, so with it, and with
+  `update_integration`, read the current keys from `resume` and include them.
+  Sending only keys does not change
   status or readiness and also works on completed or released work.
 - **Put the key at the right level:** on the Feature when the issue covers the
   whole outcome, on the Integration when it covers one part.
