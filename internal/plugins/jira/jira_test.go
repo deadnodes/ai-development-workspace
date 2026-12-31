@@ -27,7 +27,7 @@ func (h *host) UpdateScoped(_ context.Context, _ domain.StateMutationScope, fn f
 	return fn(&h.state)
 }
 func (h *host) Enabled(st *domain.State, _, product string) bool {
-	return plugin.On(st, New(nil, 0), product)
+	return plugin.List{New(nil, 0)}.On(st, New(nil, 0), product)
 }
 func (h *host) GrantedConnection(st *domain.State, id, product string) (*domain.GitHubConnection, error) {
 	for i := range st.GitHubConnections {

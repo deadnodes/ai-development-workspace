@@ -12,12 +12,58 @@ import (
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/persistence"
+	"releasecontrol/internal/plugins"
 	rr "releasecontrol/internal/runtimereport"
 	"releasecontrol/internal/transport"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRuntimeReporterRespectsProductDeliverySwitch(t *testing.T) {
+	ctx := context.Background()
+	store, err := persistence.OpenSQLite(ctx, filepath.Join(t.TempDir(), "reports.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Update(ctx, func(st *domain.State) error {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "off"}, Name: "Off"}, domain.Product{Meta: domain.Meta{ID: "on"}, Name: "On"})
+		st.PluginChoices = append(st.PluginChoices, domain.PluginChoice{Meta: domain.Meta{ID: "off-choice", ProductID: "off"}, PluginID: "delivery", Enabled: false})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := application.New(store)
+	svc.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
+	handler := transport.New(svc, transport.Options{RuntimeReporterToken: "reporter", RuntimeReporterScope: "off:prod:cluster,on:prod:cluster"})
+	for _, tc := range []struct {
+		product string
+		status  int
+	}{
+		{"off", 422},
+		{"on", 200},
+	} {
+		report := rr.Report{ProductID: tc.product, EnvironmentID: "prod", Cluster: "cluster", ReportedAt: time.Now().UTC()}
+		body, _ := json.Marshal(report)
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/api/runtime-reports", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer reporter")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.status || tc.product == "off" && !strings.Contains(rec.Body.String(), `Plugin \"Delivery\" is off for this Product`) {
+			t.Fatalf("%s: %d %s", tc.product, rec.Code, rec.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		product string
+		count   int
+	}{{"off", 0}, {"on", 1}} {
+		clusters, err := store.ReadRuntimeReports(ctx, tc.product, "prod", "cluster")
+		if err != nil || len(clusters) != tc.count {
+			t.Fatalf("%s: %d reports, err %v", tc.product, len(clusters), err)
+		}
+	}
+}
 
 func TestPrivateRuntimeReporterTokenScope(t *testing.T) {
 	ctx := context.Background()

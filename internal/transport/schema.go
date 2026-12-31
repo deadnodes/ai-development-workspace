@@ -14,6 +14,10 @@ import (
 func CommandSchema() map[string]any { return CommandSchemaFor(nil) }
 
 func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
+	return CommandSchemaWith(enabled, nil)
+}
+
+func CommandSchemaWith(enabled, all []plugin.Plugin) map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	props := map[string]any{}
 	for _, k := range strings.Fields("action actor id product_id feature_id integration_id gate_id check_id result_id") {
@@ -247,6 +251,9 @@ func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
 	var variants []any
 	for _, a := range actions {
 		for _, name := range strings.Fields(a.names) {
+			if owner, owned := pluginOwned(all, "command", name); owned && !pluginActive(enabled, owner.ID) {
+				continue
+			}
 			required := append([]string{"action", "data"}, strings.Fields(a.refs)...)
 			branch := map[string]any{"properties": map[string]any{"action": map[string]any{"const": name}}, "required": required}
 			if a.required != "" {

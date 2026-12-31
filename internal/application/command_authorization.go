@@ -16,6 +16,7 @@ import (
 // own current state, using the immutable, attributed incoming command.
 type commandAuthorizationStore struct {
 	Store
+	owner                 *Service
 	command               domain.Command
 	action                *plugin.Action
 	checkCreationIdentity bool
@@ -226,6 +227,11 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 		if err := authorizeCommandExtra(ctx, st, s.command); err != nil {
 			return err
 		}
+		if s.owner != nil {
+			if err := s.owner.commandPluginError(st, s.command); err != nil {
+				return err
+			}
+		}
 		if err := change(st); err != nil {
 			return err
 		}
@@ -238,4 +244,37 @@ func (s commandAuthorizationStore) Update(ctx context.Context, change func(*doma
 		return invalid("id already exists")
 	}
 	return err
+}
+
+func commandProduct(st *domain.State, c domain.Command) string {
+	if c.ProductID != "" {
+		return c.ProductID
+	}
+	for _, i := range st.Integrations {
+		if i.ID == c.IntegrationID {
+			return i.ProductID
+		}
+	}
+	for _, f := range st.Features {
+		if f.ID == c.FeatureID {
+			return f.ProductID
+		}
+	}
+	// These commands address an existing record by ID instead of carrying a
+	// Product, Feature or Integration field. Resolve only their own record kind.
+	switch c.Action {
+	case "select_composition", "reconcile_composition":
+		for _, row := range st.Compositions {
+			if row.ID == c.ID {
+				return row.ProductID
+			}
+		}
+	case "promote_release_candidate", "record_runtime_observation", "cancel_native_delivery":
+		for _, row := range st.Operations {
+			if row.ID == c.ID {
+				return row.ProductID
+			}
+		}
+	}
+	return ""
 }

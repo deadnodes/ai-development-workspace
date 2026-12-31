@@ -23,6 +23,7 @@ import (
 	"releasecontrol/internal/imagesigning"
 	"releasecontrol/internal/imagesigning/signingtest"
 	"releasecontrol/internal/persistence"
+	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/prodjwt"
 	"releasecontrol/internal/transport"
 )
@@ -153,6 +154,7 @@ func TestPublicProdSignatureEndpointReturnsOnlyVerifiedData(t *testing.T) {
 	}
 	defer store.Close()
 	svc := application.New(store)
+	svc.ConfigurePlugins(plugins.Config{BuildsConfigured: true})
 	f := signingtest.New(t)
 	key := f.Key("prod")
 	if e = svc.ConfigureProdPublicKey(key.PublicKeyPEM); e != nil {
@@ -172,7 +174,11 @@ func TestPublicProdSignatureEndpointReturnsOnlyVerifiedData(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	promotion := domain.ProdPromotion{Meta: domain.Meta{ID: "promotion-1", ProductID: "p", CreatedAt: now, UpdatedAt: now}, EnvironmentID: "prod", Status: "SUCCEEDED", OwnerApproval: "private approval", FinishedAt: &now, Items: []domain.ProdPromotionItem{{BuildID: "b", ImageID: "app", Digest: digest, ProdImageRef: ref, Result: "SIGNED", ProdSignature: &domain.ProdSignature{SignatureTag: imagesigning.Tag(digest, "sig"), PayloadB64: base64.StdEncoding.EncodeToString(payload), SignatureB64: base64.StdEncoding.EncodeToString(sig), KeyFingerprint: key.Fingerprint()}}}}
-	if e = store.Update(context.Background(), func(st *domain.State) error { st.ProdPromotions = append(st.ProdPromotions, promotion); return nil }); e != nil {
+	if e = store.Update(context.Background(), func(st *domain.State) error {
+		st.ProdPromotions = append(st.ProdPromotions, promotion)
+		st.PluginChoices = append(st.PluginChoices, domain.PluginChoice{Meta: domain.Meta{ID: "delivery-off"}, PluginID: "delivery", Enabled: false})
+		return nil
+	}); e != nil {
 		t.Fatal(e)
 	}
 	handler := transport.New(svc, transport.Options{Token: "must-not-be-required"})

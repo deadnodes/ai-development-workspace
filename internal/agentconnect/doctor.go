@@ -155,10 +155,9 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 			}
 		}
 		add("MCP initialize + tools/list", "./bin/release-control login --url "+endpoint+" --profile "+profile, e)
-		if e == nil {
-			if k, ke := fetchAgentKit(ctx, endpoint, token); ke == nil {
-				serverKit = &k
-			}
+		// A local server without sign-in has no credential but still answers.
+		if k, ke := fetchAgentKit(ctx, endpoint, token); ke == nil {
+			serverKit = &k
 		}
 		if product != "" {
 			_, pe := productContextCheck(ctx, endpoint, token, product)
@@ -178,6 +177,9 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 				dir = ".claude"
 			}
 			for _, skill := range agentguide.Get().AllSkills() {
+				if serverKit != nil && serverKit.DeliverySkill.Name == "" && skill.Name == agentguide.DeliverySkillName {
+					continue
+				}
 				paths = append(paths, filepath.Join(dir, "skills", skill.Name, "SKILL.md"))
 			}
 			var e error
@@ -187,6 +189,9 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 			}
 			expected := map[string]string{}
 			for _, skill := range kit.AllSkills() {
+				if skill.Name == "" {
+					continue
+				}
 				expected[skill.Name] = skill.Content
 			}
 			for _, p := range paths {

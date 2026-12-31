@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"time"
@@ -45,6 +46,9 @@ func (s *Service) ObserveRuntimeOnce(ctx context.Context, observers []delivery.R
 			}
 		}
 		for i, target := range targets {
+			if !s.Enabled(st, "delivery", target.ProductID) {
+				continue
+			}
 			if o := latest[delivery.RuntimeTarget{ProductID: target.ProductID, EnvironmentID: target.EnvironmentID, ApplicationID: target.ApplicationID}]; o != nil {
 				inputs[i] = input{operationID: o.ID, commit: o.GitOpsResult.CommitSHA, digest: o.Artifact.Digest}
 				if r := previous[domain.RuntimeObservationKey(o.ID, target.Target)]; r != nil {
@@ -77,6 +81,9 @@ func (s *Service) ObserveRuntimeOnce(ctx context.Context, observers []delivery.R
 			continue
 		}
 		recorded, err := s.Execute(ctx, domain.Command{Action: "record_runtime_observation", Actor: "system/runtime-observer", ID: in.operationID, Data: map[string]any{"target": t.Target, "environment_id": t.EnvironmentID, "gitops_commit": in.commit, "artifact_digest": in.digest, "healthy": result.Healthy, "details": result.Details}})
+		if errors.Is(err, ErrPluginOff) {
+			continue
+		}
 		if err != nil {
 			return err
 		}

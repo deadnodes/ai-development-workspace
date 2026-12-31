@@ -263,6 +263,9 @@ func (s *Service) ScheduleCompositionRefresh(ctx context.Context, now time.Time,
 	var commands []refreshCommand
 	err := s.view(ctx, func(st *domain.State) error {
 		for _, env := range st.Environments {
+			if !s.Enabled(st, "delivery", env.ProductID) {
+				continue
+			}
 			if reservationFree(st, env.ID) != nil {
 				continue
 			}
@@ -342,7 +345,7 @@ func (s *Service) ScheduleCompositionRefresh(ctx context.Context, now time.Time,
 	}
 	for _, refresh := range commands {
 		_, err := s.executeCommand(ctx, refresh.command, &refresh.origin)
-		if err != nil && !errors.Is(err, ErrSelectionChanged) {
+		if err != nil && !errors.Is(err, ErrSelectionChanged) && !errors.Is(err, ErrPluginOff) {
 			return err
 		}
 	}

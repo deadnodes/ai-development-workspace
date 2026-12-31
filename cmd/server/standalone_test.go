@@ -154,12 +154,39 @@ func TestStandaloneSmoke(t *testing.T) {
 	call("get_state", map[string]any{}, "fixture-private")
 	call("search_context", map[string]any{"product_id": "fixture-private", "query": "portable"}, "fixture-feature")
 	call("execute", map[string]any{"action": "create_integration", "id": "fixture-integration", "feature_id": "fixture-feature", "data": map[string]any{"title": "Fixture integration", "objective": "Track locally"}}, "fixture-integration")
+	for _, request := range []struct {
+		name string
+		args map[string]any
+		off  string
+	}{
+		{"queue_build", map[string]any{"product_id": "fixture-private", "profile_id": "app"}, "Builds"},
+		{"deploy_build", map[string]any{"product_id": "fixture-private", "environment_id": "dev", "build_id": "fixture-build"}, "Delivery"},
+	} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: request.name, Arguments: request.args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := json.Marshal(result.Content)
+		if err != nil || !result.IsError || !bytes.Contains(content, []byte(`Plugin \"`+request.off+`\" is off`)) {
+			t.Fatalf("%s did not refuse off plugin: %s (%v)", request.name, content, err)
+		}
+	}
+	call("execute", map[string]any{"action": "set_plugin", "data": map[string]any{"plugin_id": "builds", "enabled": true}})
+	call("execute", map[string]any{"action": "set_plugin", "data": map[string]any{"plugin_id": "delivery", "enabled": true}})
+	// A local session lists its tools once, so the switch needs a new one.
+	command = standaloneCommand(t, ctx, "mcp", "--data", path)
+	command.Stderr = os.Stderr
+	switched, err := mcp.NewClient(&mcp.Implementation{Name: "standalone-smoke", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer switched.Close()
 	for _, request := range []*mcp.CallToolParams{
 		{Name: "execute", Arguments: map[string]any{"action": "refresh_integration_git", "integration_id": "fixture-integration", "data": map[string]any{}}},
 		{Name: "queue_build", Arguments: map[string]any{"product_id": "fixture-private", "profile_id": "app"}},
 		{Name: "deploy_build", Arguments: map[string]any{"product_id": "fixture-private", "environment_id": "dev", "build_id": "fixture-build"}},
 	} {
-		result, err := session.CallTool(ctx, request)
+		result, err := switched.CallTool(ctx, request)
 		if err != nil {
 			t.Fatal(err)
 		}

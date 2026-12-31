@@ -387,21 +387,7 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 	}
 	// Resolve the command's product scope before permission checks so an
 	// invisible private Product is indistinguishable from a missing one.
-	productID := c.ProductID
-	if productID == "" {
-		for i := range st.Features {
-			if st.Features[i].ID == c.FeatureID {
-				productID = st.Features[i].ProductID
-				break
-			}
-		}
-		for i := range st.Integrations {
-			if st.Integrations[i].ID == c.IntegrationID {
-				productID = st.Integrations[i].ProductID
-				break
-			}
-		}
-	}
+	productID := commandProduct(&st, c)
 	if pr := productByID(st, productID); pr != nil && !productVisibleTo(ctx, pr) {
 		return ErrNotFound
 	}

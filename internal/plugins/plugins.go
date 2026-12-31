@@ -4,13 +4,18 @@ package plugins
 import (
 	"time"
 
+	"releasecontrol/internal/domain"
 	"releasecontrol/internal/plugin"
+	"releasecontrol/internal/plugins/builds"
+	"releasecontrol/internal/plugins/delivery"
 	"releasecontrol/internal/plugins/jenkins"
 	jiraplugin "releasecontrol/internal/plugins/jira"
 	jenkinsprovider "releasecontrol/internal/providers/jenkins"
 )
 
 type Config struct {
+	BuildsConfigured    bool
+	DeliveryConfigured  bool
 	JenkinsProvider     *jenkinsprovider.Provider
 	JenkinsPollInterval time.Duration
 	JenkinsRetention    time.Duration
@@ -19,5 +24,15 @@ type Config struct {
 }
 
 func All(config Config) []plugin.Plugin {
+	d := delivery.New(config.DeliveryConfigured)
+	b := builds.New(config.BuildsConfigured)
+	buildUse := b.InUse
+	b.InUse = func(st *domain.State) bool { return buildUse(st) || d.InUse(st) }
+	return append(Default(config), b, d)
+}
+
+// Default is the table of a service that has not configured the build and
+// delivery switches.
+func Default(config Config) []plugin.Plugin {
 	return []plugin.Plugin{jenkins.New(config.JenkinsProvider, config.JenkinsPollInterval, config.JenkinsRetention), jiraplugin.New(config.JiraRead, config.JiraPollInterval)}
 }

@@ -25,6 +25,9 @@ func (s *Service) ReportRuntime(ctx context.Context, r rr.Report) (any, error) {
 	if err := rr.Validate(r, time.Now()); err != nil {
 		return nil, invalid("%s", err)
 	}
+	if err := s.preflightPlugin(ctx, "delivery", r.ProductID); err != nil {
+		return nil, err
+	}
 	store, ok := s.store.(rr.Store)
 	if !ok {
 		return nil, invalid("runtime report storage unavailable")

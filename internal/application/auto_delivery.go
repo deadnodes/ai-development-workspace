@@ -83,6 +83,12 @@ func (s *Service) pollAutoBuilds(ctx context.Context, now time.Time) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 4)
 	for _, p := range a.config.Profiles {
+		if !s.pluginEnabledFor(ctx, "builds", p.ProductID) {
+			continue
+		}
+		if enabled(p.AutoDeployDev) && !enabled(p.AutoBuild) && !s.pluginEnabledFor(ctx, "delivery", p.ProductID) {
+			continue
+		}
 		if !enabled(p.AutoBuild) && !enabled(p.AutoDeployDev) {
 			continue
 		}
@@ -211,6 +217,9 @@ func (s *Service) autoDeployBuilds(ctx context.Context) {
 		return
 	}
 	for _, p := range a.config.Profiles {
+		if !s.pluginEnabledFor(ctx, "delivery", p.ProductID) {
+			continue
+		}
 		if !enabled(p.AutoDeployDev) {
 			continue
 		}

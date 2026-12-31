@@ -9,6 +9,7 @@ import (
 	"releasecontrol/internal/buildconfig"
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/imagesigning"
+	"releasecontrol/internal/plugins"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,34 @@ func TestObserveBuildSecurityAggregationAndGracePeriod(t *testing.T) {
 				t.Fatalf("status=%s want=%s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestObserveBuildSecurityWaitsWhileProductIsOff(t *testing.T) {
+	s, m, fixture, b := gatedSigningFixture(t)
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true})
+	digest := b.Images[0].Digest
+	finished := time.Now().Add(-31 * time.Minute)
+	m.state.Builds[0].FinishedAt = &finished
+	m.state.PluginChoices = []domain.PluginChoice{{PluginID: "builds", Meta: domain.Meta{ProductID: b.ProductID}, Enabled: false}}
+	f := &securityEvidenceSigner{Client: imagesigning.NewWithClient(fixture.Client()), evidence: map[string]imagesigning.SecurityEvidence{}, errors: map[string]error{digest: imagesigning.ErrEvidenceNotFound}}
+	s.builds.signer = f
+	before := m.state.Builds[0].SecurityStatus
+	if err := s.observeBuildSecurity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.state.Builds[0].SecurityStatus; got != before {
+		t.Fatalf("status changed while off: %s", got)
+	}
+	// The evidence arrives while the plugin is off and is read after the switch.
+	delete(f.errors, digest)
+	f.evidence[digest] = evidenceFor(b, "PASS")
+	m.state.PluginChoices[0].Enabled = true
+	if err := s.observeBuildSecurity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.state.Builds[0].SecurityStatus; got != "PASS" {
+		t.Fatalf("status after the switch: %s", got)
 	}
 }
 
