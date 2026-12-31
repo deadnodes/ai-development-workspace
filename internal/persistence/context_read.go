@@ -47,7 +47,7 @@ func (s *Store) ReadContext(ctx context.Context, product, feature string) (domai
 		rows, err = tx.Query(ctx, `SELECT kind,document FROM (
 	   (SELECT kind,document,position FROM records WHERE kind='products' AND id=$1)
 	   UNION ALL
-	   (SELECT kind,jsonb_build_object('id',id,'product_id',product_id,'title',left(document->>'title',256),'status',document->>'status','jira_keys',document->'jira_keys','filled_from',document->'filled_from','reviewed_at',document->'reviewed_at','reviewed_by',document->>'reviewed_by','goal',left(document->>'goal',1200),'owner',left(document->>'owner',128)) AS document,position FROM records WHERE kind='features' AND id=$2 AND product_id=$1 LIMIT 1)
+	   (SELECT kind,jsonb_build_object('id',id,'product_id',product_id,'title',left(document->>'title',256),'status',document->>'status','jira_keys',document->'jira_keys','filled_from',document->'filled_from','completed_at',document->'completed_at','reviewed_at',document->'reviewed_at','reviewed_by',document->>'reviewed_by','goal',left(document->>'goal',1200),'owner',left(document->>'owner',128)) AS document,position FROM records WHERE kind='features' AND id=$2 AND product_id=$1 LIMIT 1)
    UNION ALL
    (SELECT kind,jsonb_build_object('id',id,'product_id',product_id,'feature_id',feature_id,'title',left(document->>'title',256),'status',document->>'status','jira_keys',document->'jira_keys','objective',left(document->>'objective',600),'owner',left(document->>'owner',128),'assignee',left(document->>'assignee',128),'position',document->'position') AS document,position FROM records WHERE kind='integrations' AND product_id=$1 AND feature_id=$2 ORDER BY position,id LIMIT 101)
    UNION ALL
