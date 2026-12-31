@@ -1,5 +1,9 @@
 # Jenkins read-only history
 
+Jenkins is a compiled plugin. `GET /api/plugins` or MCP `list_plugins` shows its installation and Product switches. An existing connection or watched job turns it on by default when no choice is stored; a new empty installation starts with it off. An instance administrator can use `set_plugin` with `data: {"plugin_id":"jenkins","enabled":true}`. A Product owner can use `set_product_plugin` for that Product after the installation switch is on. Switching off preserves connections, grants, watches and build history; polling pauses and retention leaves its observations intact.
+
+A local stdio MCP server builds its tool list when it starts, so restart its client to see a plugin switched on later; a switched-off plugin is refused immediately.
+
 Create a Jenkins connection with `create_jenkins_connection`, using an HTTPS base URL, a `file:` reference under `RCP_SECRET_DIR`, and optionally a PEM CA reference. The token file contains `username:api_token`. Use an API token for a dedicated read-only Jenkins user with **Overall/Read** and **Job/Read**. Grant the connection to the Product, then add selected full job names with `watch_jenkins_job` (for example `folder/app` or `folder/app/main`).
 
 RCP polls watched jobs and exposes builds in Pipelines (`source=jenkins`) and `list_pipelines`. It records build number, normalized and raw result, commit, branch, author, Jenkins link, image reference, start time, and duration. BuildData is preferred for SHA/branch; change-set author and causes are fallbacks. An `image_parameter` takes precedence. Otherwise RCP searches the build description for a tagged or digested image reference. Descriptions themselves are not retained.

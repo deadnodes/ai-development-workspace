@@ -1537,79 +1537,6 @@ Register a GitHub App installation reference for provider operations.
 
 **Authority:** Registers a secret reference only; does not validate credentials, grant another Product access, or run provider operations.
 
-### `create_jenkins_connection` — execute_action
-
-Register a read-only Jenkins connection.
-
-**When:** Use a mounted user:API-token file and optional custom CA PEM.
-
-**Inputs:**
-
-- `action` (string, required): create_jenkins_connection
-- `data` (object, required): name, base_url, token_ref and optional ca_ref
-- `product_id` (string, optional): Optional initial Product grant
-
-**Output:** Instance Jenkins connection; only GET observations are supported.
-
-**Errors:**
-
-- `VALIDATION`: Requires safe HTTPS URL and file references.
-
-**Example:** `{"action":"create_jenkins_connection","data":{"name":"CI","base_url":"https://jenkins.example","token_ref":"file:/run/secrets/jenkins"}}`
-
-**Related:** `grant_connection`, `watch_jenkins_job`
-
-**Authority:** Read-only; never triggers, stops or edits Jenkins jobs.
-
-### `watch_jenkins_job` — execute_action
-
-Poll a product-scoped Jenkins job history.
-
-**When:** Use only after granting its Jenkins connection to the Product.
-
-**Inputs:**
-
-- `product_id` (string, optional): Product scope
-- `connection_id` (string, optional): Granted Jenkins connection
-- `job_path` (string, optional): Jenkins full name, e.g. folder/app
-- `repository_id` (string, optional): Product repository
-- `image_parameter` (string, optional): Build parameter containing image ref
-
-**Output:** Persisted watched job; builds appear in Jenkins pipeline source.
-
-**Errors:**
-
-- `VALIDATION`: Invalid path, ungranted connection, duplicate watch or cross-product repository.
-
-**Example:** `{"action":"watch_jenkins_job","product_id":"PRODUCT","data":{"connection_id":"CONNECTION","job_path":"folder/app"}}`
-
-**Related:** `list_pipelines`
-
-**Authority:** Read-only polling; no Jenkins writes.
-
-### `unwatch_jenkins_job` — execute_action
-
-Stop observing a watched Jenkins job and remove its stored build observations.
-
-**When:** Use for a job belonging to this Product.
-
-**Inputs:**
-
-- `product_id` (string, optional): Product scope
-- `job_id` (string, optional): Watched Jenkins job ID
-
-**Output:** Job and its build history removed from the active store.
-
-**Errors:**
-
-- `NOT_FOUND`: Verify the watched job ID and Product.
-
-**Example:** `{"action":"unwatch_jenkins_job","product_id":"PRODUCT","data":{"job_id":"JOB"}}`
-
-**Related:** `watch_jenkins_job`
-
-**Authority:** Stops polling and removes local observations; does not change Jenkins.
-
 ### `create_gitlab_connection` — execute_action
 
 Register a read-only GitLab API v4 connection.
@@ -1909,28 +1836,27 @@ Read pushed runtime snapshots and their freshness for a Product/environment/clus
 
 **Same operation:** `http_route:GET /api/pipelines`
 
-Read time-ordered builds and deployments with stages and status hints.
+Read time-ordered pipeline history.
 
 **When:** Use to review pipeline history with optional filters and cursor pagination.
 
 **Inputs:**
 
 - `product_id` (string, required): Product scope
-- `source` (string, optional): rcp (default) or jenkins
-- `job_path` (string, optional): Exact Jenkins job path
-- `profile_id` (string, optional): RCP build profile filter
+- `source` (string, optional): rcp or an enabled plugin source
+- `job_path` (string, optional): Plugin job path filter
+- `profile_id` (string, optional): Build profile filter
 - `status` (string, optional): Pipeline status filter
-- `environment_id` (string, optional): RCP environment filter
+- `environment_id` (string, optional): Environment filter
 - `q` (string, optional): Text filter
 - `limit` (integer, optional): 1..100
 - `cursor` (string, optional): Continuation cursor
 
-**Output:** Paged RCP pipeline records or Jenkins build history and watched jobs.
+**Output:** Paged pipeline records.
 
 **Errors:**
 
 - `VALIDATION`: invalid pipeline query; correct filters/types.
-- `INTERNAL`: pipeline service unavailable; inspect service capability.
 
 **Example:** `{"name":"list_pipelines","arguments":{"product_id":"PRODUCT","limit":20}}`
 
@@ -2414,6 +2340,79 @@ Record the claimed conflict owner's externally produced resolution commit and ra
 **Related:** `claim_composition_conflict`, `verify_conflict_resolution`
 
 **Authority:** Records provenance only; does not edit source, merge, deploy, or imply verification.
+
+### `create_jenkins_connection` — execute_action
+
+Register a read-only Jenkins connection.
+
+**When:** Use a mounted user:API-token file and optional custom CA PEM.
+
+**Inputs:**
+
+- `action` (string, required): create_jenkins_connection
+- `data` (object, required): name, base_url, token_ref and optional ca_ref
+- `product_id` (string, optional): Optional initial Product grant
+
+**Output:** Instance Jenkins connection; only GET observations are supported.
+
+**Errors:**
+
+- `VALIDATION`: Requires safe HTTPS URL and file references.
+
+**Example:** `{"action":"create_jenkins_connection","data":{"name":"CI","base_url":"https://jenkins.example","token_ref":"file:/run/secrets/jenkins"}}`
+
+**Related:** `grant_connection`, `watch_jenkins_job`
+
+**Authority:** Read-only; never triggers, stops or edits Jenkins jobs.
+
+### `watch_jenkins_job` — execute_action
+
+Poll a product-scoped Jenkins job history.
+
+**When:** Use only after granting its Jenkins connection to the Product.
+
+**Inputs:**
+
+- `product_id` (string, optional): Product scope
+- `connection_id` (string, optional): Granted Jenkins connection
+- `job_path` (string, optional): Jenkins full name, e.g. folder/app
+- `repository_id` (string, optional): Product repository
+- `image_parameter` (string, optional): Build parameter containing image ref
+
+**Output:** Persisted watched job; builds appear in Jenkins pipeline source.
+
+**Errors:**
+
+- `VALIDATION`: Invalid path, ungranted connection, duplicate watch or cross-product repository.
+
+**Example:** `{"action":"watch_jenkins_job","product_id":"PRODUCT","data":{"connection_id":"CONNECTION","job_path":"folder/app"}}`
+
+**Related:** `list_pipelines`
+
+**Authority:** Read-only polling; no Jenkins writes.
+
+### `unwatch_jenkins_job` — execute_action
+
+Stop observing a watched Jenkins job and remove its stored build observations.
+
+**When:** Use for a job belonging to this Product.
+
+**Inputs:**
+
+- `product_id` (string, optional): Product scope
+- `job_id` (string, optional): Watched Jenkins job ID
+
+**Output:** Job and its build history removed from the active store.
+
+**Errors:**
+
+- `NOT_FOUND`: Verify the watched job ID and Product.
+
+**Example:** `{"action":"unwatch_jenkins_job","product_id":"PRODUCT","data":{"job_id":"JOB"}}`
+
+**Related:** `watch_jenkins_job`
+
+**Authority:** Stops polling and removes local observations; does not change Jenkins.
 
 ## discovery
 
@@ -6226,6 +6225,107 @@ Re-read checkout state and append the observed result of a previously recorded l
 **Related:** `POST /api/local-git/plan`, `get_local_git_state`
 
 **Authority:** Records observed state only; FETCH is not proof of network execution and this endpoint never executes Git.
+
+## settings
+
+### `set_plugin` — execute_action
+
+Set an installation plugin choice.
+
+**When:** Use as an instance administrator to switch a compiled plugin on or off.
+
+**Inputs:**
+
+- `action` (string, required): set_plugin
+- `data` (object, required): Plugin choice
+- `plugin_id` (string, required): Compiled plugin ID
+- `enabled` (boolean, required): Whether the plugin is on
+
+**Output:** Stored explicit choice and audit event.
+
+**Errors:**
+
+- `FORBIDDEN`: Instance administrator required.
+- `VALIDATION`: Unknown plugin ID.
+
+**Example:** `{"action":"set_plugin","data":{"plugin_id":"PLUGIN","enabled":true}}`
+
+**Related:** `list_plugins`, `set_product_plugin`
+
+**Authority:** Changes plugin availability; grants no provider credentials.
+
+### `set_product_plugin` — execute_action
+
+Set a Product plugin choice.
+
+**When:** Use with the same rights needed to change Product visibility.
+
+**Inputs:**
+
+- `action` (string, required): set_product_plugin
+- `product_id` (string, required): Product scope
+- `data` (object, required): Plugin choice
+- `plugin_id` (string, required): Compiled plugin ID
+- `enabled` (boolean, required): Whether the plugin is on for this Product
+
+**Output:** Stored explicit choice and audit event.
+
+**Errors:**
+
+- `FORBIDDEN`: Product owner or instance administrator required.
+- `VALIDATION`: Installation must have the plugin on before enabling it for a Product.
+
+**Example:** `{"action":"set_product_plugin","product_id":"PRODUCT","data":{"plugin_id":"PLUGIN","enabled":false}}`
+
+**Related:** `list_plugins`, `set_plugin`
+
+**Authority:** Changes plugin availability for one Product.
+
+### `list_plugins` — mcp_tool
+
+**Same operation:** `http_route:GET /api/plugins`
+
+List compiled plugins and their effective switches.
+
+**When:** Use before changing plugin or Product settings.
+
+**Inputs:**
+
+- `product_id` (string, optional): Optional visible Product scope
+
+**Output:** Plugin metadata, switch rights and connection fields; administrator also sees job and connection status without secrets.
+
+**Errors:**
+
+- `NOT_FOUND`: Private or unknown Product is unavailable to the caller.
+
+**Example:** `{"name":"list_plugins","arguments":{"product_id":"PRODUCT"}}`
+
+**Related:** `set_plugin`, `set_product_plugin`
+
+**Authority:** Read only; does not reveal credentials or grant switch rights.
+
+### `GET /api/plugins` — http_route
+
+List compiled plugins and effective switches.
+
+**When:** Use to load Settings or discover connection form fields.
+
+**Inputs:**
+
+- `product_id` (string, optional): Optional visible Product scope
+
+**Output:** Same authorized plugin list as list_plugins.
+
+**Errors:**
+
+- `NOT_FOUND`: Private or unknown Product is unavailable to the caller.
+
+**Example:** `GET /api/plugins?product_id=PRODUCT`
+
+**Related:** `list_plugins`
+
+**Authority:** Read only; excludes secret references.
 
 ## verification
 

@@ -127,6 +127,14 @@ var privateProductReadMatrix = map[string]privateRead{
 	"ListPipelines": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListPipelines(ctx, domain.ListPipelinesRequest{ProductID: product})
 	},
+	"Plugins": func(ctx context.Context, service *Service, product string) (any, error) {
+		// The list itself does not name the Product, so the visible case adds it.
+		plugins, err := service.Plugins(ctx, product)
+		if err != nil {
+			return plugins, err
+		}
+		return map[string]any{"product_id": product, "plugins": plugins}, nil
+	},
 	"ListSignatures": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.ListSignatures(ctx, domain.ListSignaturesRequest{ProductID: product})
 	},

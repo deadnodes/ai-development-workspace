@@ -6,14 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/buildconfig"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
-	jenkinsprovider "releasecontrol/internal/providers/jenkins"
+	"releasecontrol/internal/plugin"
+	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/workerconfig"
 	"releasecontrol/internal/workspace"
 	"slices"
@@ -21,9 +21,9 @@ import (
 	"time"
 )
 
-var ErrValidation = errors.New("validation")
-var ErrNotFound = errors.New("not found")
-var ErrConflict = errors.New("conflict")
+var ErrValidation = domain.ErrValidation
+var ErrNotFound = domain.ErrNotFound
+var ErrConflict = domain.ErrConflict
 
 type Store interface {
 	Read(context.Context) (domain.State, error)
@@ -52,25 +52,20 @@ type Service struct {
 	executionDefaults       *buildconfig.Config
 	provider                delivery.Provider
 	gitlabProvider          delivery.Provider
-	jenkinsProvider         *jenkinsprovider.Provider
+	plugins                 []plugin.Plugin
+	pluginRuntime           *pluginRuntime
 	workerID                string
 }
 
 // ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
 func (s *Service) ConfigureGitLabProvider(provider delivery.Provider) { s.gitlabProvider = provider }
-func (s *Service) ConfigureJenkinsProvider(provider *jenkinsprovider.Provider) {
-	s.jenkinsProvider = provider
-}
-
 func (s *Service) providerFor(c delivery.Connection) delivery.Provider {
 	if c.ProviderKind == "gitlab" && s.gitlabProvider != nil {
 		return s.gitlabProvider
 	}
-	if c.ProviderKind == "jenkins" {
-		if s.jenkinsProvider != nil {
-			return s.jenkinsProvider
-		}
-		return nil
+	if _, kind, ok := s.pluginForConnectionKind(c.ProviderKind); ok {
+		provider, _ := kind.Client.(delivery.Provider)
+		return provider
 	}
 	return s.provider
 }
@@ -88,7 +83,7 @@ func (s *Service) restorationWriteNow() time.Time {
 	return time.Now().UTC()
 }
 func New(store Store) *Service {
-	s := &Service{historyPausedUntil: map[string]time.Time{}, branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1)}
+	s := &Service{historyPausedUntil: map[string]time.Time{}, branchFailures: &branchFailureLog{}, store: store, workerID: id(), prodPromotionNotify: make(chan struct{}, 1), pluginRuntime: &pluginRuntime{jobs: map[string]pluginJobStatus{}}, plugins: plugins.All(plugins.Config{})}
 	s.codeMemory = &memoryCodeIndexes{view: s.view, records: make(map[codeMemoryKey]codeMemoryRecord)}
 	return s
 }
@@ -218,7 +213,11 @@ func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 		}
 		request.runtimeFreshnessSnapshot = freshness
 	}
-	request.store = commandAuthorizationStore{Store: s.store, command: c}
+	wrapped := commandAuthorizationStore{Store: s.store, command: c}
+	if _, a, ok := s.pluginForAction(c.Action); ok {
+		wrapped.action = &a
+	}
+	request.store = wrapped
 	if _, authenticated := auth.FromContext(ctx); authenticated {
 		if err := request.store.(commandAuthorizationStore).authorizePreflight(ctx); err != nil {
 			return nil, err
@@ -227,6 +226,9 @@ func (s *Service) Execute(ctx context.Context, c domain.Command) (any, error) {
 	return request.executeCommand(ctx, c, nil)
 }
 func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *composeRefreshOrigin) (any, error) {
+	if c.Action == "set_plugin" || c.Action == "set_product_plugin" {
+		return s.executePluginChoice(ctx, c)
+	}
 	if slices.Contains(domain.WorkActions, c.Action) {
 		return s.executeWorkCommand(ctx, c)
 	}
@@ -275,12 +277,45 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 		return s.executeWorkerCommand(ctx, c)
 	}
 	var result any
+	var pluginAction *plugin.Action
+	var applyPlugin func(*domain.State, domain.Command, domain.Meta) (any, error)
+	if p, a, ok := s.pluginForAction(c.Action); ok {
+		pluginAction = &a
+		if a.Apply != nil {
+			applyPlugin = func(st *domain.State, c domain.Command, m domain.Meta) (any, error) {
+				return a.Apply(ctx, s, st, c, m)
+			}
+		} else {
+			for _, kind := range p.Connections {
+				if kind.Action == c.Action {
+					applyPlugin = func(st *domain.State, c domain.Command, m domain.Meta) (any, error) {
+						name, config, err := kind.Config(c.Data)
+						if err != nil {
+							return nil, err
+						}
+						return createConnectionWithGrant(st, c, m, name, config)
+					}
+					break
+				}
+			}
+		}
+		apply := applyPlugin
+		applyPlugin = func(st *domain.State, c domain.Command, m domain.Meta) (any, error) {
+			// Here the command has the Product of its Feature or Integration.
+			if err := pluginOffError(st, p, c.ProductID); err != nil {
+				return nil, err
+			}
+			return apply(st, c, m)
+		}
+	}
 	store := s.store
 	if authorized, ok := store.(commandAuthorizationStore); ok {
 		authorized.checkCreationIdentity = true
 		store = authorized
 	} else {
-		store = commandAuthorizationStore{Store: store, command: c, checkCreationIdentity: true}
+		wrapped := commandAuthorizationStore{Store: store, command: c, checkCreationIdentity: true}
+		wrapped.action = pluginAction
+		store = wrapped
 	}
 	err := store.Update(ctx, func(st *domain.State) error {
 		if c.Action == "configure_component" && c.Data["mode"] == "NATIVE" {
@@ -292,7 +327,7 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 			}
 		}
 		var err error
-		result, err = applyAuthorizedOrigin(ctx, st, c, s.externalWorkers, origin)
+		result, err = applyAuthorizedOrigin(ctx, st, c, s.externalWorkers, origin, applyPlugin)
 		if err == nil && (c.Action == "complete_integration" || c.Action == "transition_integration") {
 			if child := integration(st, c.IntegrationID); child != nil && (domain.ValidStatus("integration", child.Status) && slices.Contains([]string{"ready", "released"}, child.Status) || slices.Contains([]string{"completed", "closed", "cancelled"}, child.Status)) {
 				raiseUnstaffedFeature(st, child.FeatureID, time.Now().UTC(), child.ID)
@@ -647,13 +682,13 @@ func integrationRepositoryReferences(in domain.Integration) []string {
 }
 func apply(st *domain.State, c domain.Command) (any, error) { return applyAuthorized(st, c, nil) }
 func applyAuthorized(st *domain.State, c domain.Command, authority *workerconfig.Authority) (any, error) {
-	return applyAuthorizedOrigin(context.Background(), st, c, authority, nil)
+	return applyAuthorizedOrigin(context.Background(), st, c, authority, nil, nil)
 }
-func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Command, authority *workerconfig.Authority, origin *composeRefreshOrigin) (any, error) {
+func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Command, authority *workerconfig.Authority, origin *composeRefreshOrigin, applyPlugin func(*domain.State, domain.Command, domain.Meta) (any, error)) (any, error) {
 	if strings.TrimSpace(c.Actor) == "" {
 		return nil, invalid("actor required")
 	}
-	if !slices.Contains(domain.Actions, c.Action) {
+	if !slices.Contains(domain.Actions, c.Action) && applyPlugin == nil {
 		return nil, invalid("unknown action")
 	}
 	for _, key := range []string{"id", "product_id", "feature_id", "integration_id", "gate_id", "check_id", "result_id", "actor", "created_at", "updated_at", "resolution", "fix_commit", "desired_composition_id", "desired_operation_id", "selection_generation", "reservation_epoch", "dev_reservation", "reservation_quarantined", "reservation_mutation_intent"} {
@@ -873,7 +908,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "create_jenkins_connection", "watch_jenkins_job", "unwatch_jenkins_job", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {
@@ -1651,6 +1686,14 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		st.Releases = append(st.Releases, v)
 		out = v
+	default:
+		if applyPlugin != nil {
+			var err error
+			out, err = applyPlugin(st, c, m)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if c.Action == "create_feature" || c.Action == "update_feature" {
 		m.FeatureID = m.ID

@@ -40,7 +40,7 @@ var moveFeatureCollections = map[string]moveCollectionPolicy{
 	"Applications": moveBlocked, "ComponentBuilds": moveBlocked, "EnvironmentBindings": moveBlocked,
 	"Environments": moveBlocked, "Repositories": moveBlocked,
 	// Product and provider registry records are shared configuration, not Feature-owned history.
-	"Products": moveIgnored, "RegisteredRepositories": moveIgnored, "GitHubConnections": moveIgnored,
+	"Products": moveIgnored, "PluginChoices": moveIgnored, "RegisteredRepositories": moveIgnored, "GitHubConnections": moveIgnored,
 	"ConnectionGrants": moveIgnored, "RepositoryBindings": moveIgnored,
 	// These infrastructure and workspace projections are not Feature-owned.
 	"ExternalSystems": moveIgnored, "SystemRelationships": moveIgnored, "JenkinsJobs": moveIgnored,

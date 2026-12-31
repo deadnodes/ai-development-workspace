@@ -19,7 +19,7 @@ func (s *Service) PruneRuntimeObservations(ctx context.Context, now time.Time, r
 	cutoff := now.Add(-retention)
 	var candidates map[string]map[string]bool
 	if err := s.view(ctx, func(st *domain.State) error {
-		candidates = domain.PrunableObservations(st, cutoff, 5000)
+		candidates = s.prunableObservations(st, cutoff, 5000)
 		candidates["runtime_observations"] = domain.PrunableRuntimeObservations(st, cutoff, 5000)
 		return nil
 	}); err != nil || candidateCount(candidates) == 0 {
@@ -35,7 +35,7 @@ func (s *Service) PruneRuntimeObservations(ctx context.Context, now time.Time, r
 	}
 	kinds := []string{"runtime_observations", "git_observations", "merge_request_observations", "commit_status_observations", "jenkins_build_observations", "runtime_snapshots"}
 	err := scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: kinds}, func(st *domain.State) error {
-		current := domain.PrunableObservations(st, cutoff, 5000)
+		current := s.prunableObservations(st, cutoff, 5000)
 		remove := map[string]map[string]bool{}
 		for _, kind := range kinds {
 			if kind == "runtime_observations" {
@@ -80,6 +80,19 @@ func (s *Service) PruneRuntimeObservations(ctx context.Context, now time.Time, r
 		return nil
 	}
 	return err
+}
+
+// prunableObservations leaves out the builds of a plugin that is off: they stay
+// until it is on again and must not use up the limit of one pass.
+func (s *Service) prunableObservations(st *domain.State, cutoff time.Time, limit int) map[string]map[string]bool {
+	visible := *st
+	visible.JenkinsBuildObservations = nil
+	for _, row := range st.JenkinsBuildObservations {
+		if s.Enabled(st, "jenkins", row.ProductID) {
+			visible.JenkinsBuildObservations = append(visible.JenkinsBuildObservations, row)
+		}
+	}
+	return domain.PrunableObservations(&visible, cutoff, limit)
 }
 
 func candidateCount(m map[string]map[string]bool) int {

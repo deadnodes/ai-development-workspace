@@ -27,6 +27,7 @@ import (
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/intelligence"
 	"releasecontrol/internal/persistence"
+	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/prodjwt"
 	"releasecontrol/internal/providers/forgejo"
 	"releasecontrol/internal/providers/github"
@@ -173,7 +174,6 @@ func run() error {
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
 	service.ConfigureGitLabProvider(gitlab.New())
-	service.ConfigureJenkinsProvider(jenkinsprovider.New())
 	if keyPath := os.Getenv("RCP_PROD_PUBLIC_KEY_FILE"); keyPath != "" {
 		pem, e := os.ReadFile(keyPath)
 		if e != nil {
@@ -248,6 +248,14 @@ func run() error {
 			return fmt.Errorf("RCP_RUNTIME_OBSERVATION_RETENTION must be 0 or a duration of at least 24h")
 		}
 	}
+	jenkinsInterval := 2 * time.Minute
+	if raw := os.Getenv("RCP_JENKINS_POLL_INTERVAL"); raw != "" {
+		jenkinsInterval, err = time.ParseDuration(raw)
+		if err != nil || jenkinsInterval < 0 || (jenkinsInterval > 0 && jenkinsInterval < 30*time.Second) {
+			return fmt.Errorf("RCP_JENKINS_POLL_INTERVAL must be 0 or a duration of at least 30s")
+		}
+	}
+	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention})
 	operationRetention := 720 * time.Hour
 	if raw := os.Getenv("RCP_OPERATION_RETENTION"); raw != "" {
 		operationRetention, err = time.ParseDuration(raw)
@@ -351,34 +359,12 @@ func run() error {
 		}
 	}()
 	defer func() { stop(); <-gitDone }()
-	jenkinsInterval := 2 * time.Minute
-	if raw := os.Getenv("RCP_JENKINS_POLL_INTERVAL"); raw != "" {
-		var err error
-		jenkinsInterval, err = time.ParseDuration(raw)
-		if err != nil || jenkinsInterval < 0 || (jenkinsInterval > 0 && jenkinsInterval < 30*time.Second) {
-			return fmt.Errorf("RCP_JENKINS_POLL_INTERVAL must be 0 or a duration of at least 30s")
-		}
-	}
-	jenkinsDone := make(chan struct{})
+	pluginJobsDone := make(chan struct{})
 	go func() {
-		defer close(jenkinsDone)
-		if jenkinsInterval == 0 {
-			return
-		}
-		ticker := time.NewTicker(jenkinsInterval)
-		defer ticker.Stop()
-		for {
-			if err := service.PollJenkinsOnce(ctx, time.Now().UTC(), runtimeRetention); err != nil && ctx.Err() == nil {
-				slog.Warn("Jenkins polling failed", "error", err)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		defer close(pluginJobsDone)
+		service.RunPluginJobs(ctx)
 	}()
-	defer func() { stop(); <-jenkinsDone }()
+	defer func() { stop(); <-pluginJobsDone }()
 	historyInterval := 2 * time.Minute
 	if raw := os.Getenv("RCP_GIT_HISTORY_INTERVAL"); raw != "" {
 		var err error
@@ -600,6 +586,7 @@ func runLocalMCP(ctx context.Context, data, workspace string, in io.Reader, out 
 	}
 	defer store.Close()
 	service := application.NewStandalone(store)
+	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New()})
 	if workspace == "" {
 		workspace = os.Getenv("RCP_WORKSPACE_ROOT")
 	}

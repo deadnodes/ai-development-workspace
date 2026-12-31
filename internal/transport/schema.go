@@ -2,6 +2,7 @@ package transport
 
 import (
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugin"
 	"slices"
 	"strings"
 
@@ -10,7 +11,9 @@ import (
 
 // CommandSchema is shared by HTTP discovery and MCP. The domain remains the
 // authority for relationship and lifecycle validation.
-func CommandSchema() map[string]any {
+func CommandSchema() map[string]any { return CommandSchemaFor(nil) }
+
+func CommandSchemaFor(enabled []plugin.Plugin) map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	props := map[string]any{}
 	for _, k := range strings.Fields("action actor id product_id feature_id integration_id gate_id check_id result_id") {
@@ -23,8 +26,16 @@ func CommandSchema() map[string]any {
 		panic(err)
 	}
 	data["document"] = codeDocument
-	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit private_key_ref owner api_url registry_credential_ref connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field job_path revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id build_job_id token_ref ca_ref base_url job_id image_parameter completed_at") {
+	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit private_key_ref owner api_url registry_credential_ref connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id completed_at plugin_id build_job_id token_ref ca_ref base_url") {
 		data[k] = str()
+	}
+	data["enabled"] = map[string]any{"type": "boolean"}
+	for _, p := range enabled {
+		for _, action := range p.Actions {
+			for name, property := range action.Properties {
+				data[name] = property
+			}
+		}
 	}
 	data["task_kind"] = map[string]any{"type": "string", "enum": []string{"annotation", "summary", "log_summary", "release_notes", "conflict_patch"}}
 	data["previous_release_id"] = str()
@@ -175,11 +186,10 @@ func CommandSchema() map[string]any {
 		{"record_scenario_run", "product_id", "scenario_version_id components result"},
 		{"create_external_system", "", "name"}, {"update_external_system", "id", ""}, {"create_system_relationship", "product_id", "external_system_id type"}, {"set_external_scope", "", ""},
 		{"grant_connection", "product_id", "connection_id"},
+		{"set_plugin", "", "plugin_id enabled"},
+		{"set_product_plugin", "product_id", "plugin_id enabled"},
 		{"create_github_connection", "", "name app_id installation_id private_key_ref owner"},
 		{"create_gitlab_connection", "", "name base_url token_ref"},
-		{"create_jenkins_connection", "", "name base_url token_ref"},
-		{"watch_jenkins_job", "product_id", "connection_id job_path"},
-		{"unwatch_jenkins_job", "product_id", "job_id"},
 		{"link_repository_history", "feature_id", "repository_id"},
 		{"unlink_repository_history", "product_id", "repository_id"},
 		{"import_repository", "product_id", "connection_id full_name role default_branch"},
@@ -215,6 +225,11 @@ func CommandSchema() map[string]any {
 		{"create_repository", "product_id", "name url"}, {"plan_release", "product_id", "name integration_ids"}, {"record_release", "product_id", "name environment_id integration_ids"},
 		{"upsert_code_index", "product_id", "repository_id document"},
 	}
+	for _, p := range enabled {
+		for _, action := range p.Actions {
+			actions = append(actions, struct{ names, refs, required string }{action.Name, action.Scope, strings.Join(action.Required, " ")})
+		}
+	}
 	var variants []any
 	for _, a := range actions {
 		for _, name := range strings.Fields(a.names) {
@@ -229,6 +244,8 @@ func CommandSchema() map[string]any {
 				dataRule["required"] = strings.Fields(a.required)
 			}
 			switch name {
+			case "set_plugin", "set_product_plugin":
+				dataRule = object(map[string]any{"plugin_id": str(), "enabled": map[string]any{"type": "boolean"}}, "plugin_id", "enabled")
 			case "upsert_code_index":
 				dataRule["properties"] = map[string]any{"repository_id": str(), "document": codeDocument}
 				dataRule["type"] = "object"

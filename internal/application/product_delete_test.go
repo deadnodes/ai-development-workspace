@@ -14,10 +14,16 @@ func TestDeleteProductIsolationAndConfirmation(t *testing.T) {
 	reject(t, s, domain.Command{Action: "delete_product", ProductID: "p", Data: map[string]any{"name": "Product"}})
 	m.state.Operations[0].Status = "FAILED"
 	m.state.RegisteredRepositories = append(m.state.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: "shared"}})
+	m.state.PluginChoices = append(m.state.PluginChoices,
+		domain.PluginChoice{Meta: domain.Meta{ID: "installation"}, PluginID: "jenkins", Enabled: true},
+		domain.PluginChoice{Meta: domain.Meta{ID: "product", ProductID: "p"}, PluginID: "jenkins", Enabled: false})
 	before := len(m.state.Events)
 	exec(t, s, domain.Command{Action: "delete_product", ProductID: "p", Data: map[string]any{"name": "Product"}})
 	if len(m.state.Products) != 1 || m.state.Products[0].ID != "other" || len(m.state.Features) != 0 || len(m.state.Integrations) != 0 || len(m.state.Operations) != 0 || len(m.state.RegisteredRepositories) != 1 || len(m.state.Events) != before+1 {
 		t.Fatal("incorrect deletion scope")
+	}
+	if len(m.state.PluginChoices) != 1 || m.state.PluginChoices[0].ID != "installation" {
+		t.Fatalf("plugin choices after deletion: %+v", m.state.PluginChoices)
 	}
 }
 

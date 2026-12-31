@@ -8,6 +8,7 @@ import (
 	"releasecontrol/internal/agentguide"
 	"releasecontrol/internal/application"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugin"
 )
 
 type agentGuideService interface {
@@ -15,10 +16,19 @@ type agentGuideService interface {
 	AgentSkill(context.Context, string, string) (any, error)
 }
 
-func registerAgentGuideRoutes(mux routeRegistrar) {
-	mux.HandleFunc("GET /api/agent-kit", func(w http.ResponseWriter, r *http.Request) { write(w, 200, agentguide.Get()) })
+func registerAgentGuideRoutes(mux routeRegistrar, service Service) {
+	mux.HandleFunc("GET /api/agent-kit", func(w http.ResponseWriter, r *http.Request) {
+		active, err := activePlugins(r.Context(), service)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		kit := agentguide.Get()
+		kit.Instructions = pluginInstructions(kit.Instructions, active)
+		write(w, 200, kit)
+	})
 }
-func registerAgentGuideTools(server *mcp.Server, service Service, instructions string) {
+func registerAgentGuideTools(server *mcp.Server, service Service, instructions string, active []plugin.Plugin) {
 	guide, _ := service.(agentGuideService)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_agent_kit", Description: "List built-in and optional Product skills with descriptions, when to load them, role assignments and checksums. Guidance grants no external authority."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		ProductID string `json:"product_id,omitempty"`
@@ -83,7 +93,7 @@ func registerAgentGuideTools(server *mcp.Server, service Service, instructions s
 		Name string `json:"name,omitempty"`
 		Area string `json:"area,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
-		return nil, agentguide.ToolGuide(in.Name, in.Area), nil
+		return nil, agentguide.ToolGuideWith(in.Name, in.Area, pluginGuides(active)), nil
 	})
 	for _, skill := range agentguide.Get().AllSkills() {
 		resource := struct{ name, uri string }{skill.Name, "rcp://skills/" + skill.Name + "/SKILL.md"}
