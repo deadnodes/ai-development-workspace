@@ -238,6 +238,9 @@ func planMoveFeature(st domain.State, featureID, targetID string, attach bool) (
 		}
 	}
 	plan.result.Moves = append(plan.result.Moves, domain.MoveFeatureCollection{Kind: "Features", Count: 1})
+	if count := severMovedDecisionLinks(&st, source.ID, targetID, false); count > 0 {
+		plan.result.Moves = append(plan.result.Moves, domain.MoveFeatureCollection{Kind: "Decision links cleared", Count: count})
+	}
 	for name, count := range blocked {
 		plan.result.BlockedBy = append(plan.result.BlockedBy, domain.MoveFeatureCollection{Kind: name, Count: count})
 	}
@@ -652,6 +655,7 @@ func applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, d
 	f := feature(st, c.FeatureID)
 	rewriteMoveFields(reflect.ValueOf(f).Elem(), plan.source.ID, plan.target.ID, repoMap)
 	f.ProductID = plan.target.ID
+	severMovedDecisionLinks(st, f.ID, plan.target.ID, true)
 	plan.result.Feature = *f
 	for i := range plan.result.Repositories {
 		if plan.result.Repositories[i].Status == "to_attach" {
@@ -662,4 +666,39 @@ func applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, d
 	m.ID = f.ID
 	m.FeatureID = f.ID
 	return plan.result, m, nil
+}
+
+// severMovedDecisionLinks keeps decision chains within one Product. Preview
+// counts the fields that execution will clear without changing the State.
+func severMovedDecisionLinks(st *domain.State, featureID, targetID string, apply bool) int {
+	byID := make(map[string]*domain.Memory, len(st.Memories))
+	for i := range st.Memories {
+		if st.Memories[i].Kind == "decision" {
+			byID[st.Memories[i].ID] = &st.Memories[i]
+		}
+	}
+	product := func(m *domain.Memory) string {
+		if m.FeatureID == featureID {
+			return targetID
+		}
+		return m.ProductID
+	}
+	count := 0
+	for i := range st.Memories {
+		m := &st.Memories[i]
+		if m.Kind != "decision" {
+			continue
+		}
+		for _, link := range []*string{&m.Replaces, &m.ReplacedBy} {
+			other := byID[*link]
+			if other == nil || m.FeatureID != featureID && other.FeatureID != featureID || product(m) == product(other) {
+				continue
+			}
+			count++
+			if apply {
+				*link = ""
+			}
+		}
+	}
+	return count
 }

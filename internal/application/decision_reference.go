@@ -153,10 +153,15 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 				}
 			}
 		}
+		// The history rules above win over commits written down in an Integration.
+		resolved := make(map[string]bool, len(commits))
+		for sha := range commits {
+			resolved[sha] = true
+		}
 		// newHistoryLinker excludes revision bases and empty revisions by design.
 		for target, ids := range linker.existing {
 			parts := strings.SplitN(target, "\x00", 2)
-			if len(parts) != 2 || attachments[parts[0]] == nil || !sameCommit(q.Commit, parts[1]) {
+			if len(parts) != 2 || attachments[parts[0]] == nil || !sameCommit(q.Commit, parts[1]) || resolved[strings.ToLower(parts[1])] {
 				continue
 			}
 			if manual, ok := linker.manual[target]; ok {
@@ -191,7 +196,16 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 			if attachment == nil {
 				continue
 			}
-			if sameDecisionMR(q.MergeRequest, row.URL) || sameDecisionMR(q.MergeRequest, names[attachment.ID]+"!"+strconv.Itoa(row.IID)) {
+			_, queryURL := normalizedDecisionMR(q.MergeRequest)
+			matched := sameDecisionMR(q.MergeRequest, row.URL)
+			if queryURL != "" && row.URL != "" {
+				_, rowURL := normalizedDecisionMR(row.URL)
+				matched = rowURL != "" && queryURL == rowURL
+			}
+			if row.URL == "" || queryURL == "" {
+				matched = matched || sameDecisionMR(q.MergeRequest, names[attachment.ID]+"!"+strconv.Itoa(row.IID))
+			}
+			if matched {
 				add(visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row), "")
 			}
 		}

@@ -228,6 +228,24 @@ func TestDecisionLinksAfterMoveFeature(t *testing.T) {
 	exec(t, svc, domain.Command{Action: "create_feature", ID: "new-feature", ProductID: "p", Data: map[string]any{"title": "New", "goal": "G"}})
 	old := exec(t, svc, domain.Command{Action: "record_decision", FeatureID: "old-feature", Data: map[string]any{"title": "Old choice", "reason": "Earlier need"}}).(domain.Memory)
 	current := exec(t, svc, domain.Command{Action: "record_decision", FeatureID: "new-feature", Data: map[string]any{"title": "New choice", "reason": "Current need", "replaces": old.ID}}).(domain.Memory)
+	reader := userCtx("reader", "human", "", "member")
+	for _, featureID := range []string{"old-feature", "new-feature"} {
+		v, e := svc.ResumeSummary(reader, featureID)
+		raw, _ := json.Marshal(v)
+		if e != nil || !strings.Contains(string(raw), old.ID) || !strings.Contains(string(raw), current.ID) {
+			t.Fatalf("same-Product bounded link %s: %s %v", featureID, raw, e)
+		}
+	}
+	preview := exec(t, svc, domain.Command{Action: "move_feature", FeatureID: "old-feature", ProductID: "q", Data: map[string]any{"dry_run": true, "attach_repositories": false}}).(domain.MoveFeatureResult)
+	foundCount := false
+	for _, move := range preview.Moves {
+		if move.Kind == "Decision links cleared" && move.Count == 2 {
+			foundCount = true
+		}
+	}
+	if !foundCount {
+		t.Fatalf("preview omitted link count: %+v", preview.Moves)
+	}
 	exec(t, svc, domain.Command{Action: "move_feature", FeatureID: "old-feature", ProductID: "q", Data: map[string]any{"dry_run": false, "attach_repositories": false}})
 	search := New(&decisionSearchStore{state: store.state})
 	for _, tc := range []struct{ product, feature, id string }{{"p", "new-feature", current.ID}, {"q", "old-feature", old.ID}} {
@@ -237,12 +255,12 @@ func TestDecisionLinksAfterMoveFeature(t *testing.T) {
 		}
 	}
 	exec(t, svc, domain.Command{Action: "create_feature", ID: "later-feature", ProductID: "q", Data: map[string]any{"title": "Later", "goal": "G"}})
-	_, err := svc.Execute(context.Background(), domain.Command{Action: "record_decision", Actor: "agent", FeatureID: "later-feature", Data: map[string]any{"title": "Later choice", "reason": "New need", "replaces": old.ID}})
-	if err == nil || !strings.Contains(err.Error(), "outside this Product") || strings.Contains(err.Error(), current.ID) {
-		t.Fatalf("cross-Product replacement error: %v", err)
+	later := exec(t, svc, domain.Command{Action: "record_decision", Actor: "agent", FeatureID: "later-feature", Data: map[string]any{"title": "Later choice", "reason": "New need", "replaces": old.ID}}).(domain.Memory)
+	if later.Replaces != old.ID {
+		t.Fatalf("new chain: %+v", later)
 	}
+	exec(t, svc, domain.Command{Action: "record_decision", Actor: "agent", FeatureID: "new-feature", Data: map[string]any{"title": "Unrelated choice", "reason": "Other need"}})
 	store.state.Products[1].Visibility, store.state.Products[1].Owner = "private", "owner"
-	reader := userCtx("reader", "human", "", "member")
 	for name, read := range map[string]func() (any, error){
 		"state":          func() (any, error) { return svc.State(reader) },
 		"resume":         func() (any, error) { return svc.Resume(reader, "new-feature") },
@@ -254,11 +272,55 @@ func TestDecisionLinksAfterMoveFeature(t *testing.T) {
 			t.Fatalf("%s leaked hidden decision %s: %v", name, raw, e)
 		}
 	}
-	if oldRecord := decisionMemory(&store.state, old.ID); oldRecord == nil || oldRecord.ReplacedBy != current.ID {
+	if oldRecord := decisionMemory(&store.state, old.ID); oldRecord == nil || oldRecord.ReplacedBy != later.ID || oldRecord.Status != "replaced" {
 		t.Fatalf("stored link changed: %+v", oldRecord)
 	}
-	if currentRecord := decisionMemory(&store.state, current.ID); currentRecord == nil || currentRecord.Replaces != old.ID {
+	if currentRecord := decisionMemory(&store.state, current.ID); currentRecord == nil || currentRecord.Replaces != "" {
 		t.Fatalf("stored successor changed: %+v", currentRecord)
+	}
+}
+
+func TestDecisionLinksMoveTogether(t *testing.T) {
+	store := &memoryStore{state: domain.EmptyState()}
+	svc := New(store)
+	exec(t, svc, domain.Command{Action: "create_product", ID: "p", Data: map[string]any{"name": "P"}})
+	exec(t, svc, domain.Command{Action: "create_product", ID: "q", Data: map[string]any{"name": "Q"}})
+	exec(t, svc, domain.Command{Action: "create_feature", ID: "f", ProductID: "p", Data: map[string]any{"title": "F", "goal": "G"}})
+	old := exec(t, svc, domain.Command{Action: "record_decision", FeatureID: "f", Data: map[string]any{"title": "First", "reason": "R"}}).(domain.Memory)
+	current := exec(t, svc, domain.Command{Action: "record_decision", FeatureID: "f", Data: map[string]any{"title": "Second", "reason": "R", "replaces": old.ID}}).(domain.Memory)
+	preview := exec(t, svc, domain.Command{Action: "move_feature", FeatureID: "f", ProductID: "q", Data: map[string]any{"dry_run": true}}).(domain.MoveFeatureResult)
+	for _, item := range preview.Moves {
+		if item.Kind == "Decision links cleared" {
+			t.Fatalf("same Feature links marked for clearing: %+v", preview.Moves)
+		}
+	}
+	exec(t, svc, domain.Command{Action: "move_feature", FeatureID: "f", ProductID: "q", Data: map[string]any{"dry_run": false}})
+	if decisionMemory(&store.state, old.ID).ReplacedBy != current.ID || decisionMemory(&store.state, current.ID).Replaces != old.ID {
+		t.Fatalf("moved chain broken: %+v", store.state.Memories)
+	}
+}
+
+func TestDecisionEventLinkTracksStoredMemory(t *testing.T) {
+	st := domain.EmptyState()
+	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "current", ProductID: "p", FeatureID: "f"}, Kind: "decision", Replaces: "older"}}
+	st.Events = []domain.Event{{ID: "event", Action: "record_decision", ProductID: "p", FeatureID: "f", EntityID: "current", Data: domain.Command{Action: "record_decision", Data: map[string]any{"replaces": "older"}}}}
+	reader := userCtx("reader", "human", "", "member")
+	view, err := scopedState(reader, st)
+	if err != nil || view.Events[0].Data.Data["replaces"] != "older" {
+		t.Fatalf("valid bounded event link removed: %+v %v", view.Events, err)
+	}
+	st.Memories[0].Replaces = ""
+	view, err = scopedState(reader, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := view.Events[0].Data.Data["replaces"]; ok {
+		t.Fatalf("stale event link kept: %+v", view.Events[0])
+	}
+	if st.Events[0].Data.Data["replaces"] != "older" {
+		t.Fatal("stored event was changed")
 	}
 }
 
@@ -278,6 +340,15 @@ func TestDecisionContextUsesMergeRequestHistoryLink(t *testing.T) {
 			t.Fatalf("history %+v: %+v %v", q, out, err)
 		}
 	}
+	foreignHost, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: "https://other.example/owner/source/-/merge_requests/9"})
+	if err != nil || len(foreignHost.Decisions) != 0 {
+		t.Fatalf("foreign host matched by repository name: %+v %v", foreignHost, err)
+	}
+	m.state.MergeRequestObservations[0].URL = ""
+	withoutURL, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", MergeRequest: "https://other.example/owner/source/-/merge_requests/9"})
+	if err != nil || len(withoutURL.Decisions) != 1 {
+		t.Fatalf("URL-free observation lost name fallback: %+v %v", withoutURL, err)
+	}
 }
 
 func TestDecisionMergeRequestHostsAndShortForms(t *testing.T) {
@@ -296,6 +367,11 @@ func TestDecisionCommitManualLinkWinsOverMergeRequest(t *testing.T) {
 		r.FeatureRefs = []string{"alpha"}
 		r.Commits = []delivery.CommitInfo{{SHA: sha}}
 	})
+	m.state.Integrations = append(m.state.Integrations, domain.Integration{Meta: domain.Meta{ID: "beta-work", ProductID: "p", FeatureID: "beta"}, Commits: []domain.Commit{{RepositoryID: "source", SHA: sha}}})
+	named, err := New(&historySearchStore{memoryStore: m}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})
+	if err != nil || len(named.Decisions) != 1 || named.Decisions[0].ID != "alpha-decision" {
+		t.Fatalf("merge request over Integration commit: %+v %v", named, err)
+	}
 	m.state.HistoryLinks = []domain.HistoryLink{{Meta: domain.Meta{ID: "manual", ProductID: "p", FeatureID: "beta"}, RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), Commit: sha}}
 	search := New(&historySearchStore{memoryStore: m})
 	got, err := search.SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: sha})

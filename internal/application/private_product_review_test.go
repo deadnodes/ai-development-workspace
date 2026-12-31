@@ -500,13 +500,48 @@ func TestPrivateDecisionLinksStayOutOfPageReads(t *testing.T) {
 		}
 		if err := store.Update(context.Background(), func(st *domain.State) error {
 			st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Visible"}, {Meta: domain.Meta{ID: "q"}, Name: "Hidden", Visibility: "private", Owner: "owner"}}
-			st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F", Status: "planned"}, {Meta: domain.Meta{ID: "g", ProductID: "q"}, Title: "G", Status: "planned"}}
-			st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "hidden-decision", ProductID: "q", FeatureID: "g"}, Kind: "decision", ReplacedBy: "visible-decision"}, {Meta: domain.Meta{ID: "visible-decision", ProductID: "p", FeatureID: "f"}, Kind: "decision", Replaces: "hidden-decision"}}
+			st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "F", Status: "planned"}, {Meta: domain.Meta{ID: "g", ProductID: "p"}, Title: "G", Status: "planned"}}
+			st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "hidden-decision", ProductID: "p", FeatureID: "g"}, Kind: "decision", Status: "replaced", ReplacedBy: "visible-decision"}, {Meta: domain.Meta{ID: "visible-decision", ProductID: "p", FeatureID: "f"}, Kind: "decision", Replaces: "hidden-decision"}}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		svc, reader := New(store), userCtx("reader", "human", "", "member")
+		for _, featureID := range []string{"f", "g"} {
+			view, err := svc.UIState(reader, "p", featureID)
+			raw, _ := json.Marshal(view)
+			if err != nil || !bytes.Contains(raw, []byte("hidden-decision")) || !bytes.Contains(raw, []byte("visible-decision")) {
+				t.Fatalf("same-Product page link %s: %s %v", featureID, raw, err)
+			}
+			linked := false
+			for _, m := range view.State.Memories {
+				if featureID == "f" && m.ID == "visible-decision" && m.Replaces == "hidden-decision" || featureID == "g" && m.ID == "hidden-decision" && m.ReplacedBy == "visible-decision" {
+					linked = true
+				}
+			}
+			if !linked {
+				t.Fatalf("same-Product page link field %s missing: %+v", featureID, view.State.Memories)
+			}
+		}
+		if _, err := svc.Execute(context.Background(), domain.Command{Action: "move_feature", Actor: "agent", FeatureID: "g", ProductID: "q", Data: map[string]any{"dry_run": false, "attach_repositories": false}}); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.Read(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old, current *domain.Memory
+		for i := range stored.Memories {
+			if stored.Memories[i].ID == "hidden-decision" {
+				old = &stored.Memories[i]
+			}
+			if stored.Memories[i].ID == "visible-decision" {
+				current = &stored.Memories[i]
+			}
+		}
+		if old == nil || current == nil || old.ReplacedBy != "" || current.Replaces != "" || old.Status != "replaced" {
+			t.Fatalf("persisted move links: %+v %+v", old, current)
+		}
 		for name, read := range map[string]func() (any, error){
 			"ui":   func() (any, error) { return svc.UIState(reader, "p", "") },
 			"page": func() (any, error) { return svc.StatePage(reader, domain.StatePageRequest{ProductID: "p"}) },
