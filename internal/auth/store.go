@@ -46,16 +46,17 @@ type agentRecord struct {
 	Owner, Verifier string
 }
 type userRecord struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Role        string     `json:"role"`
-	Products    []string   `json:"products"`
-	Permissions []string   `json:"permissions"`
-	CreatedAt   time.Time  `json:"created_at"`
-	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
-	LastSignIn  *time.Time `json:"last_sign_in,omitempty"`
-	NoAccessAt  *time.Time `json:"no_access_at,omitempty"`
-	IdleSince   *time.Time `json:"idle_since,omitempty"`
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	Role             string     `json:"role"`
+	Products         []string   `json:"products"`
+	ProductsAssigned bool       `json:"products_assigned"`
+	Permissions      []string   `json:"permissions"`
+	CreatedAt        time.Time  `json:"created_at"`
+	DisabledAt       *time.Time `json:"disabled_at,omitempty"`
+	LastSignIn       *time.Time `json:"last_sign_in,omitempty"`
+	NoAccessAt       *time.Time `json:"no_access_at,omitempty"`
+	IdleSince        *time.Time `json:"idle_since,omitempty"`
 }
 type device struct {
 	Name, UserHash, Status, AgentID, Owner string
@@ -170,7 +171,7 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 					continue
 				}
 				if _, ok := st.Users[a.Owner]; !ok {
-					st.Users[a.Owner] = userRecord{ID: a.Owner, Role: "member", Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
+					st.Users[a.Owner] = userRecord{ID: a.Owner, Role: "member", ProductsAssigned: false, Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
 				}
 			}
 			for _, d := range st.Devices {
@@ -178,7 +179,7 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 					continue
 				}
 				if _, ok := st.Users[d.Owner]; !ok {
-					st.Users[d.Owner] = userRecord{ID: d.Owner, Role: "member", Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
+					st.Users[d.Owner] = userRecord{ID: d.Owner, Role: "member", ProductsAssigned: false, Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
 				}
 			}
 		}
@@ -274,7 +275,7 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 		}
 		st := authState{Version: 1, Flows: old.Flows, Sessions: map[string]session{}, Agents: old.Agents, Devices: old.Devices, Users: map[string]userRecord{}}
 		for id, u := range old.Users {
-			st.Users[id] = userRecord{ID: u.ID, Name: u.Name, Role: u.Role, Products: u.Products, Permissions: u.Permissions, CreatedAt: u.CreatedAt, DisabledAt: u.DisabledAt}
+			st.Users[id] = userRecord{ID: u.ID, Name: u.Name, Role: u.Role, Products: u.Products, ProductsAssigned: true, Permissions: u.Permissions, CreatedAt: u.CreatedAt, DisabledAt: u.DisabledAt}
 		}
 		if s.mode != "oidc" {
 			for key, oldSession := range old.Sessions {

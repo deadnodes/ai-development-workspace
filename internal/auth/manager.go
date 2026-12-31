@@ -488,7 +488,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 			return errors.New("session capacity")
 		}
 		if !known {
-			u = userRecord{ID: personID, CreatedAt: now}
+			u = userRecord{ID: personID, ProductsAssigned: false, CreatedAt: now}
 		}
 		u.Role, u.Permissions, u.LastSignIn, u.NoAccessAt = role, permissions, &now, nil
 		st.Users[personID] = u

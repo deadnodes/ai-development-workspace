@@ -27,10 +27,7 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 		users := []map[string]any{}
 		err := m.store.update(r.Context(), func(st *authState) error {
 			for _, u := range st.Users {
-				products := u.Products
-				if len(products) == 0 {
-					products = m.config.Products
-				}
+				products := m.effectiveProducts(u)
 				row := map[string]any{"id": u.ID, "name": u.Name, "role": u.Role, "products": products, "permissions": u.Permissions, "created_at": u.CreatedAt, "disabled_at": u.DisabledAt, "last_sign_in": u.LastSignIn, "no_access_at": u.NoAccessAt, "confirmed": u.LastSignIn != nil}
 				if d := m.ownerDeadline(u); d != nil {
 					row["stops_at"] = d

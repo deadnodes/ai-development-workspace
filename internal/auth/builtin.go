@@ -182,7 +182,7 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 			m.fail(w, 400, "invalid_scope")
 			return
 		}
-		u := userRecord{ID: "human/" + randomToken()[:8], Name: q.Name, Role: q.Role, Products: unique(q.Products), Permissions: unique(q.Permissions), CreatedAt: time.Now()}
+		u := userRecord{ID: "human/" + randomToken()[:8], Name: q.Name, Role: q.Role, Products: unique(q.Products), ProductsAssigned: true, Permissions: unique(q.Permissions), CreatedAt: time.Now()}
 		if q.Role == "admin" {
 			u.Permissions = unique(append(u.Permissions, "admin"))
 		}

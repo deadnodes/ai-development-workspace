@@ -34,10 +34,18 @@ func (m *Manager) personRights(st *authState, id string) (userRecord, string) {
 	if u.NoAccessAt != nil {
 		return userRecord{}, "owner_no_access"
 	}
-	if len(u.Products) == 0 {
-		u.Products = m.config.Products
-	}
+	u.Products = m.effectiveProducts(u)
 	return u, ""
+}
+
+func (m *Manager) effectiveProducts(u userRecord) []string {
+	if m.config.Mode == "oidc" && !u.ProductsAssigned {
+		return m.config.Products
+	}
+	if u.Products == nil {
+		return []string{}
+	}
+	return u.Products
 }
 
 func (m *Manager) ownerDeadline(u userRecord) *time.Time {

@@ -154,7 +154,8 @@ func RunDoctor(ctx context.Context, args []string, out io.Writer) error {
 				requestProfile = ""
 			}
 			_, e = discoverProduct(ctx, endpoint, token, requestProfile)
-			if e == nil && product != "" {
+			// With several Products automatic selection is ambiguous; a named one decides.
+			if product != "" {
 				_, e = productContextCheck(ctx, endpoint, token, requestProfile, product)
 			}
 		}

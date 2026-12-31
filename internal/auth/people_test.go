@@ -80,6 +80,7 @@ func TestCurrentPersonRefusalsAndNarrowing(t *testing.T) {
 		{"products_narrowed", func(st *authState, _ time.Time) {
 			u := st.Users["human/owner"]
 			u.Products = []string{"p"}
+			u.ProductsAssigned = true
 			st.Users[u.ID] = u
 		}, 200, 200, "", []string{"p"}, []string{"admin", "deploy", "read", "write"}},
 		{"permission_narrowed", func(st *authState, _ time.Time) {
@@ -898,10 +899,12 @@ func TestVersionOneUpgradeSQLiteAndReturn(t *testing.T) {
 				}
 				if mode == "oidc" {
 					u, ok := st.Users["human/orphan"]
-					if !ok || u.LastSignIn != nil || u.Role != "member" || len(u.Products) != 0 || u.IdleSince == nil {
+					if !ok || u.LastSignIn != nil || u.Role != "member" || len(u.Products) != 0 || u.ProductsAssigned || u.IdleSince == nil {
 						t.Fatalf("unconfirmed owner: %#v", u)
 					}
 					idle = u.IdleSince
+				} else if u := st.Users["human/member"]; !u.ProductsAssigned {
+					t.Fatalf("v1 builtin user lost explicit assignment: %#v", u)
 				}
 				return nil
 			}); err != nil {
@@ -920,13 +923,20 @@ func TestVersionOneUpgradeSQLiteAndReturn(t *testing.T) {
 			}
 			if mode == "oidc" {
 				if err := again.update(context.Background(), func(st *authState) error {
-					if !st.Users["human/orphan"].IdleSince.Equal(*idle) {
+					if st.Users["human/orphan"].ProductsAssigned || !st.Users["human/orphan"].IdleSince.Equal(*idle) {
 						t.Fatal("second start moved IdleSince")
 					}
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
+			} else if err := again.update(context.Background(), func(st *authState) error {
+				if !st.Users["human/member"].ProductsAssigned {
+					t.Fatal("explicit product assignment did not survive reload")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 			if err := again.Close(); err != nil {
 				t.Fatal(err)
@@ -1259,10 +1269,16 @@ func TestOIDCRoleLossAndRegainUsesCurrentPerson(t *testing.T) {
 	first := loginHuman(t, m, f)
 	me := call(t, m, f, "GET", "/auth/me", "", first, "")
 	id := parseBody(t, me)["principal"].(map[string]any)["id"].(string)
+	updatePerson(t, m, func(st *authState) {
+		if st.Users[id].ProductsAssigned {
+			t.Fatal("new OIDC person has an explicit product assignment")
+		}
+	})
 	token := "rcpa_" + randomToken()
 	updatePerson(t, m, func(st *authState) {
 		u := st.Users[id]
 		u.Products = []string{"p"}
+		u.ProductsAssigned = true
 		st.Users[id] = u
 		st.Agents["agent/role-test"] = agentRecord{Info: agent{ID: "agent/role-test", Products: []string{"p", "q"}, Permissions: []string{"read", "write"}, CreatedAt: time.Now()}, Owner: id, Verifier: hash(token)}
 	})
@@ -1309,7 +1325,7 @@ func TestOIDCRoleLossAndRegainUsesCurrentPerson(t *testing.T) {
 	}
 	updatePerson(t, m, func(st *authState) {
 		u := st.Users[id]
-		if u.NoAccessAt != nil || len(u.Products) != 1 || u.Products[0] != "p" {
+		if u.NoAccessAt != nil || !u.ProductsAssigned || len(u.Products) != 1 || u.Products[0] != "p" {
 			t.Fatalf("regain changed explicit scope: %#v", u)
 		}
 		now := time.Now()
