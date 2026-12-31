@@ -501,7 +501,7 @@ Answer why a Product is built this way from recorded decisions and Feature goals
 - `limit` (integer, optional): 1..20, default 10; decisions at most min(limit, 10)
 - `include_code` (boolean, optional): With query, append up to five Product-wide code cards
 
-**Output:** Small indexed source cards with snippets, scores, truncation, has_more and guidance; up to five merge_requests matching title, source branch or group/project!12; decisions with matched_by, matched_in field names, rejected options and replacement links; features with goal and problem. Indexed items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.
+**Output:** Small indexed source cards with snippets, scores, truncation, has_more and guidance; up to five merge_requests matching title, source branch or group/project!12; commit/MR decisions name the change first, then title-word matches; unrelated Feature decisions are counted in the note. Decisions include matched_by, matched_in field names, rejected options and replacement links; features include goal and problem. Indexed items are empty without query. With query and include_code, also returns bounded commit-attributed code cards.
 
 **Errors:**
 

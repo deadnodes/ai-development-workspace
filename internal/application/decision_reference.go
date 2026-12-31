@@ -93,12 +93,36 @@ func commitLinkState(matches map[string]map[string]bool) (ambiguous, multiple bo
 	return false, true
 }
 
-func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.ContextSearchRequest) (string, bool, bool, map[string]map[string]bool) {
+type decisionHistory struct {
+	featureID, title   string
+	ambiguous, several bool
+	commits            map[string]map[string]bool
+	mergeRequests      []string
+	changeCommits      []string
+}
+
+func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.ContextSearchRequest) decisionHistory {
 	linker := newHistoryLinker(st)
 	attachments := historyRepositoryAttachments(st, q.ProductID)
 	byCommit := mergeRequestsByCommit(st)
 	features := map[string]bool{}
-	commits := map[string]map[string]bool{}
+	result := decisionHistory{commits: map[string]map[string]bool{}}
+	commits := result.commits
+	acceptedMRs := map[string]string{}
+	commitTitles := map[string]string{} // by Feature
+	addCommitTitle := func(id, message string) {
+		if commitTitles[id] == "" {
+			commitTitles[id] = strings.SplitN(strings.TrimSpace(message), "\n", 2)[0]
+		}
+	}
+	acceptMR := func(row *domain.MergeRequestObservation, id string) {
+		if row != nil && id != "" && (q.FeatureID == "" || id == q.FeatureID) {
+			link := visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row)
+			if link.FeatureID == id && link.ProductID == q.ProductID {
+				acceptedMRs[row.ID] = id
+			}
+		}
+	}
 	addCommit := func(sha, id string) {
 		if id == "" || q.FeatureID != "" && id != q.FeatureID {
 			return
@@ -135,7 +159,12 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 				continue
 			}
 			mr := byCommit[baseCommitKey(row.RegisteredRepositoryID, row.Branch, row.SHA)]
-			add(visibleCommitHistoryLink(ctx, st, q.ProductID, linker, row, mr), row.SHA)
+			link := visibleCommitHistoryLink(ctx, st, q.ProductID, linker, row, mr)
+			add(link, row.SHA)
+			if link.FeatureID != "" && link.ProductID == q.ProductID && (q.FeatureID == "" || link.FeatureID == q.FeatureID) {
+				addCommitTitle(link.FeatureID, row.Message)
+				acceptMR(mr, link.FeatureID)
+			}
 		}
 		for i := range st.MergeRequestObservations {
 			row := &st.MergeRequestObservations[i]
@@ -144,12 +173,21 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 			}
 			for _, sha := range []string{row.HeadSHA, row.MergeSHA, row.SquashSHA} {
 				if sameCommit(q.Commit, sha) {
-					add(visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, sha, "", row.FeatureRefs, row), linker.products), sha)
+					link := visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, sha, "", row.FeatureRefs, row), linker.products)
+					add(link, sha)
+					if link.ProductID == q.ProductID && (q.FeatureID == "" || link.FeatureID == q.FeatureID) {
+						acceptMR(row, link.FeatureID)
+					}
 				}
 			}
 			for _, commit := range row.Commits {
 				if sameCommit(q.Commit, commit.SHA) {
-					add(visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, commit.SHA, commit.Message, row.FeatureRefs, row), linker.products), commit.SHA)
+					link := visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, commit.SHA, commit.Message, row.FeatureRefs, row), linker.products)
+					add(link, commit.SHA)
+					if link.ProductID == q.ProductID && (q.FeatureID == "" || link.FeatureID == q.FeatureID) {
+						addCommitTitle(link.FeatureID, commit.Message)
+						acceptMR(row, link.FeatureID)
+					}
 				}
 			}
 		}
@@ -183,7 +221,8 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 			}
 		}
 		if ambiguous, multiple := commitLinkState(commits); ambiguous || multiple {
-			return "", ambiguous, multiple, commits
+			result.ambiguous, result.several = ambiguous, multiple
+			return result
 		}
 	} else if q.MergeRequest != "" {
 		names := historyRepositoryNames(st, q.ProductID)
@@ -206,15 +245,51 @@ func historyFeatureForDecision(ctx context.Context, st *domain.State, q domain.C
 				matched = matched || sameDecisionMR(q.MergeRequest, names[attachment.ID]+"!"+strconv.Itoa(row.IID))
 			}
 			if matched {
-				add(visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row), "")
+				link := visibleMergeRequestHistoryLink(ctx, st, q.ProductID, linker, row)
+				add(link, "")
+				if link.ProductID == q.ProductID && (q.FeatureID == "" || link.FeatureID == q.FeatureID) {
+					acceptMR(row, link.FeatureID)
+				}
 			}
 		}
 	}
 	if len(features) != 1 {
-		return "", false, false, commits
+		return result
 	}
 	for id := range features {
-		return id, false, false, commits
+		result.featureID = id
 	}
-	return "", false, false, commits
+	names := historyRepositoryNames(st, q.ProductID)
+	addChangeCommit := func(row *domain.MergeRequestObservation, sha, message string) {
+		if sha == "" {
+			return
+		}
+		link := visibleHistoryLink(ctx, st, q.ProductID, linker.commit(row.RegisteredRepositoryID, sha, message, row.FeatureRefs, row), linker.products)
+		if link.FeatureID == result.featureID && link.ProductID == q.ProductID {
+			result.changeCommits = append(result.changeCommits, sha)
+		}
+	}
+	for _, row := range st.MergeRequestObservations {
+		if acceptedMRs[row.ID] != result.featureID {
+			continue
+		}
+		if row.URL != "" {
+			result.mergeRequests = append(result.mergeRequests, row.URL)
+		} else if attachment := attachments[row.RegisteredRepositoryID]; attachment != nil {
+			result.mergeRequests = append(result.mergeRequests, names[attachment.ID]+"!"+strconv.Itoa(row.IID))
+		}
+		if result.title == "" {
+			result.title = row.Title
+		}
+		for _, sha := range []string{row.HeadSHA, row.MergeSHA, row.SquashSHA} {
+			addChangeCommit(&row, sha, "")
+		}
+		for _, commit := range row.Commits {
+			addChangeCommit(&row, commit.SHA, commit.Message)
+		}
+	}
+	if result.title == "" {
+		result.title = commitTitles[result.featureID]
+	}
+	return result
 }

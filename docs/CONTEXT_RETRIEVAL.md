@@ -23,9 +23,18 @@ For a why question, read `decisions` before search cards or code. Search matches
 ordinary word forms, so a question need not repeat a recorded title exactly.
 `limit` bounds decisions too, to at most 10; a decision without a title shows the first line of its reason or body. Decision replacement links stay within one Product; moving a Feature clears links that would cross Products. Bounded resume includes short decision references and rejected options.
 Use `path`, `commit`, `merge_request`, or `feature_id` when known; `query` is optional with one of these references. At most one of path, commit, and merge_request may be given. Without words, indexed `items` is empty. Decision cards include rejected options, forcing requirement, decider, replacement links, and code references. `matched_in` lists the fields containing query words, in title, reason, rejected, forced_by, paths, body order. The `features` list gives bounded goals and problems even if no decision was recorded. A missing path decision suggests retrying with a commit from git blame.
-`decisions_missing_words` names terms absent from the matched decisions; a partial
-match may concern another subject. `decisions_note` says when no answer is recorded
-or text was shortened. Use `get_context_excerpt` with the decision ID for full text.
+With `commit` or `merge_request`, decisions that name the change come first, including
+the accepted merge request for a commit and the accepted commits for a merge request.
+Decisions in the resolved Feature that share meaningful words with the merge request
+title (or, without one, the first commit-message line) follow as `change_title`.
+Their `matched_words` and `matched_in` show the overlap; they may address another
+subject. Unrelated Feature decisions are omitted and counted in `decisions_note`;
+read them with `search_context(feature_id=...)`, optionally with narrowing words.
+Feature-only and Feature-with-path/query searches retain their existing behavior.
+`decisions_total`, truncation and `limit` cover the returned matches, not omitted
+Feature decisions. `decisions_missing_words` refers only to `query` terms. The note
+also says when no decision explains the change or text was shortened. Use
+`get_context_excerpt` with the decision ID for full text.
 
 PostgreSQL full-text indexing covers curated Feature, Integration and Memory
 text, never arbitrary event payloads, credentials or provider logs. Typed graph
