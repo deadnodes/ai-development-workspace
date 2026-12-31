@@ -129,6 +129,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		ID                  string                  `json:"id"`
 		Title               string                  `json:"title"`
 		About               string                  `json:"about"`
+		Page                string                  `json:"page,omitempty"`
 		InstallationOn      bool                    `json:"installation_on"`
 		ProductOn           *bool                   `json:"product_on,omitempty"`
 		CanSetInstallation  bool                    `json:"can_set_installation"`
@@ -154,7 +155,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		canProduct := product != nil && maySetProductVisibility(ctx, product)
 		out = make([]listedPlugin, 0, len(s.plugins))
 		for _, p := range s.plugins {
-			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, InstallationOn: plugin.InstallationOn(st, p), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections}
+			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: plugin.InstallationOn(st, p), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections}
 			if product != nil {
 				on := plugin.On(st, p, product.ID)
 				row.ProductOn = &on

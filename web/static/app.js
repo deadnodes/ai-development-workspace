@@ -19,7 +19,7 @@ function persistProductRoute(push=false,hash=location.hash){
 function restoreProductRoute(){
  productID=urlProduct() || localStorage.getItem('rc-product') || '';
  const f=selectedFeature();if(f)productID=f.product_id;
- render();refresh();
+ render();refresh();if(typeof refreshPlugins==='function')refreshPlugins();
 }
 const featureID = () => decodeURIComponent(location.hash.slice(1));
 const selectedFeature = () => list(state.features).find(f=>f.id===featureID());
@@ -31,6 +31,7 @@ function requireSignIn(){
  authExpired=true;authPrincipal=null;authCSRF='';state={};
  if(typeof resetWorkerHistory==='function')resetWorkerHistory();
  if(typeof resetOwnerWork==='function')resetOwnerWork();
+ if(typeof resetPluginPages==='function')resetPluginPages();
  if(typeof invalidateLive==='function')invalidateLive();
  $('#identity').textContent='Sign in';
  $('#notice').textContent='Your session has expired. Sign in to continue.';$('#notice').className='error';
@@ -67,7 +68,7 @@ function notice(message,error=false){$('#notice').textContent=message;$('#notice
 let statusMetadata={catalog:{},transitions:{}};
 let refreshInFlight=0;
 let refreshAllInFlight=false;
-function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
+function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions","settings"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
 async function refresh(){
  if(typeof invalidateOwnerWorkGraphs==='function')invalidateOwnerWorkGraphs();
  if(typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
@@ -93,7 +94,7 @@ async function refresh(){
   if(ticket!==null&&ticket!==liveEpoch)return;
   state=next;statusMetadata=metadata;if(next.projection?.product_id)productID=next.projection.product_id;
   if(!list(state.products).some(p=>p.id===productID))productID=state.products?.[0]?.id||'';
-  const f=selectedFeature();if(f)productID=f.product_id;render(typeof patchLiveHTML==='function');loaded=true;
+  const f=selectedFeature();if(f)productID=f.product_id;render(typeof patchLiveHTML==='function');loaded=true;if(typeof refreshPlugins==='function'&&pluginCatalogProduct!==productID)queueMicrotask(refreshPlugins);
  }catch(e){if(authExpired)return;notice(e.message,true);if(!list(state.products).length){$('#main').innerHTML='<div class="empty"><h2>Workspace unavailable</h2><p>Check the server connection and your access settings.</p><button id="retry">Try again</button></div>';$('#retry').onclick=refresh;}}
  finally{refreshInFlight--;if(loaded&&!authExpired&&typeof syncOwnerWork==='function')syncOwnerWork(featureID(),selectedFeature());}
 }
@@ -138,11 +139,10 @@ function render(preserve=false){
  const paint=(node,html)=>{if(preserve&&typeof patchLiveHTML==='function')patchLiveHTML(node,html);else node.innerHTML=html;};
  if(document.activeElement!==$('#product')){paint($('#product'),list(state.products).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')||'<option>No products yet</option>');$('#product').value=productID;}
  paint($('#feature-nav'),sortedFeatures().map(f=>`<a href="#${encodeURIComponent(f.id)}" class="${f.id===featureID()?'active':''}">${esc(f.title)}</a>`).join(''));
- const f=selectedFeature(), route=featureID();$('#breadcrumb').textContent=route==='questions'?'Questions':route==='configuration'?'Product configuration':route==='operations'?'Operations':route==='delivery'?'Environments & delivery':route==='pipelines'?'Pipelines':f?.title||'Overview';$('.nav-overview').classList.toggle('active',!f&&!['operations','delivery','configuration','pipelines','questions'].includes(route));$('.nav-pipelines')?.classList.toggle('active',route==='pipelines');$('.nav-delivery').classList.toggle('active',route==='delivery');$('.nav-operations').classList.toggle('active',route==='operations');$('.nav-questions')?.classList.toggle('active',route==='questions');
- if(typeof graphOpening==='function')graphOpening(f?.id||'');
+ const f=selectedFeature(), route=featureID();if(route!=='settings'&&typeof settingsOpened!=='undefined')settingsOpened=null;$('#breadcrumb').textContent=route==='settings'?'Settings':route==='questions'?'Questions':route==='configuration'?'Product configuration':route==='operations'?'Operations':route==='delivery'?'Environments & delivery':route==='pipelines'?'Pipelines':f?.title||'Overview';$('.nav-overview').classList.toggle('active',!f&&!['operations','delivery','configuration','pipelines','questions','settings'].includes(route));$('.nav-pipelines')?.classList.toggle('active',route==='pipelines');$('.nav-delivery').classList.toggle('active',route==='delivery');$('.nav-operations').classList.toggle('active',route==='operations');$('.nav-questions')?.classList.toggle('active',route==='questions');$('.nav-settings')?.classList.toggle('active',route==='settings');
  if(route!=='pipelines'&&typeof stopPipelines==='function')stopPipelines();
  $('.nav-configuration')?.classList.toggle('active',route==='configuration');
- paint($('#main'),route==='questions'&&typeof questionsView==='function'?questionsView():route==='pipelines'&&typeof pipelineView==='function'?pipelineView():route==='configuration'?productConfiguration():route==='delivery'&&typeof deliveryView==='function'?deliveryView():featureID()==='operations'&&typeof operationsView==='function'?operationsView():f?featureView(f):overview());
+ paint($('#main'),route==='settings'&&typeof settingsView==='function'?settingsView():route==='questions'&&typeof questionsView==='function'?questionsView():route==='pipelines'&&typeof pipelineView==='function'?pipelineView():route==='configuration'?productConfiguration():route==='delivery'&&typeof deliveryView==='function'?deliveryView():featureID()==='operations'&&typeof operationsView==='function'?operationsView():f?featureView(f):overview());
  if(state.projection){const hint=document.createElement('p');hint.className='muted projection-note';hint.textContent='Recent browser view and history excerpts · full history is retained in storage. '+(list(state.projection.truncated).length?'Some lists are limited; use scoped search/context for older records.':'');$('#main').prepend(hint);}
  if(typeof syncWorkerHistory==='function')syncWorkerHistory();
  if(typeof syncOwnerWork==='function')syncOwnerWork(route,f);
@@ -185,7 +185,7 @@ function repositoryView(xs){
  const groups=['APPLICATION','LIBRARY','MIXED','GITOPS'].map(role=>({role,items:xs.filter(r=>(r.role||'APPLICATION')===role)})).filter(group=>group.items.length);
  return `<div class="repository-catalog">${groups.map(group=>`<section class="repository-group"><div class="section-heading"><div><h3>${group.role}</h3><p class="meta">${descriptions[group.role]}</p></div><span class="meta">${group.items.length}</span></div>${group.items.map(r=>`<div class="repository-entry"><div><strong>${esc(r.name)}</strong><p class="meta">${esc(r.provider||'git')} · ${esc(r.url||r.id)}</p>${r.note?`<p>${esc(r.note)}</p>`:''}</div><div class="actions">${button('classify_repository','Change purpose',{id:r.id})}${button('detach_repository','Detach',{id:r.id})}</div></div>`).join('')}</section>`).join('')}</div>`;
 }
-function featureView(f){return (typeof featureOwnerWork==='function'?featureOwnerWork(f):'')+(typeof featureGraphView==='function'?featureGraphView(f):featureRecordView(f))+(typeof workerHistoryPanel==='function'&&!(typeof graphChoice==='function'&&graphChoice(f.id).tab==='why')?workerHistoryPanel(): '');}
+function featureView(f){return (typeof featureOwnerWork==='function'?featureOwnerWork(f):'')+(typeof featureGraphView==='function'?featureGraphView(f):featureRecordView(f))+(typeof workerHistoryPanel==='function'?workerHistoryPanel(): '');}
 // The Feature list carries only short records. Until the open Feature arrives in
 // full, its missing fields must not look empty.
 function featureLoading(f){return !!state.projection&&state.projection.feature_id!==f.id;}
@@ -257,7 +257,7 @@ $('#command-form').onsubmit=async e=>{e.preventDefault();if(!currentForm)return;
  $('#save').disabled=true;$('#save').textContent='Saving…';const result=await request('/api/commands',command);closeDialog();if(action==='move_feature'){productID=moveTargetID;persistProductRoute(true,location.hash);}if(action==='create_product'){productID=result.id;persistProductRoute(true,'');}if(action==='delete_product'){productID='';persistProductRoute(true,'');}
  if(action==='create_feature')location.hash=encodeURIComponent(result.id);await refresh();notice('Saved. Shared context and activity history are up to date.');
  }catch(error){$('#form-error').textContent=error.message;}finally{$('#save').disabled=false;if(currentForm)$('#save').textContent=currentForm.moveConfirmed?'Confirm move':forms[action].label;}};
-$('#product').onchange=e=>{productID=e.target.value;persistProductRoute(true,['configuration','delivery','operations','pipelines','questions'].includes(featureID())?location.hash:'');render();refresh();};
+$('#product').onchange=e=>{productID=e.target.value;persistProductRoute(true,['configuration','delivery','operations','pipelines','questions','settings'].includes(featureID())?location.hash:'');render();refresh();if(typeof refreshPlugins==='function')refreshPlugins();};
 $('#refresh').onclick=refreshEverything;
 $('.skip').onclick=e=>{e.preventDefault();$('#main').focus();};
 async function showAccount(){
@@ -277,7 +277,7 @@ async function showAccount(){
  $('#new-user').onclick=()=>form('Create user',opts('user-name','Name')+'<label>Role<select id="user-role"><option>member</option><option>admin</option></select></label>'+opts('user-products','Products (comma separated)',list(authPrincipal.products).join(','))+opts('user-perms','Permissions (comma separated)','read,write,deploy'),async()=>{await request('/auth/users',{name:$('#user-name').value,role:$('#user-role').value,products:$('#user-products').value.split(',').map(x=>x.trim()).filter(Boolean),permissions:$('#user-perms').value.split(',').map(x=>x.trim()).filter(Boolean)});await showAccount();},$('#new-user'));}
  }catch(error){if(!authExpired)$('#form-error').textContent=error.message;}
 }
-$('#identity').onclick=()=>{if(authMode==='oidc'||authMode==='builtin'){showAccount();return;}currentForm=null;$('#dialog-title').textContent='Settings';$('#form-help').textContent='Settings apply only to this browser tab. This is not a sign-in form.';$('#fields').innerHTML='<p class="hint">Web actions are recorded as human/local. API and MCP actions default to agent. These labels are attribution, not authentication.</p>'+inputField(field('token','Control Plane access token (optional)','password'),sessionStorage.getItem('rc-token')||'')+'<p id="token-help" class="hint">Enter the token configured by the Control Plane operator only if this server requires one. This is not a GitHub token. Leave blank for a local server without access protection.</p><button type="button" class="primary" id="save-identity">Save settings</button>';$('#save').hidden=true;$('#form-error').textContent='';$('#dialog').showModal();$('#input-token').setAttribute('aria-describedby','token-help');$('#save-identity').onclick=()=>{sessionStorage.setItem('rc-token',$('#input-token').value);closeDialog();refresh();};};
+$('#identity').onclick=()=>{if(authMode==='oidc'||authMode==='builtin'){showAccount();return;}currentForm=null;$('#dialog-title').textContent='Access token';$('#form-help').textContent='The token applies only to this browser tab. This is not a sign-in form.';$('#fields').innerHTML='<p class="hint">Web actions are recorded as human/local. API and MCP actions default to agent. These labels are attribution, not authentication.</p>'+inputField(field('token','Control Plane access token (optional)','password'),sessionStorage.getItem('rc-token')||'')+'<p id="token-help" class="hint">Enter the token configured by the Control Plane operator only if this server requires one. This is not a GitHub token. Leave blank for a local server without access protection.</p><button type="button" class="primary" id="save-identity">Save access token</button>';$('#save').hidden=true;$('#form-error').textContent='';$('#dialog').showModal();$('#input-token').setAttribute('aria-describedby','token-help');$('#save-identity').onclick=()=>{sessionStorage.setItem('rc-token',$('#input-token').value);closeDialog();refresh();};};
 document.addEventListener('click',async e=>{const tab=e.target.closest('[data-config-tab]');if(tab){configurationTab=tab.dataset.configTab||'topology';render();return;}const b=e.target.closest('[data-action]');if(b){if(b.dataset.action==="review_feature"){try{await request("/api/commands",{action:"review_feature",feature_id:b.dataset.feature,data:{}});await refresh();notice("Feature confirmed.");}catch(error){notice(error.message,true);}return;}openForm(b.dataset.action,b.dataset);return;}if(e.target.closest('[data-resume]')){try{const context=await request(`/api/features/${encodeURIComponent(featureID())}/context`);currentForm=null;$('#dialog-title').textContent='Agent resume context';$('#form-help').textContent='This deterministic context is also available to coding agents through MCP resume.';$('#fields').innerHTML=`<pre>${esc(JSON.stringify(context,null,2))}</pre>`;$('#form-error').textContent='';$('#save').hidden=true;$('#dialog').showModal();}catch(error){notice(error.message,true);}}});
 window.addEventListener('hashchange',restoreProductRoute);
 window.addEventListener('popstate',restoreProductRoute);

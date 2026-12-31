@@ -12,6 +12,7 @@ import (
 
 type Plugin struct {
 	ID, Title, About string
+	Page             string
 	InUse            func(*domain.State) bool
 	Connections      []ConnectionKind
 	Actions          []Action

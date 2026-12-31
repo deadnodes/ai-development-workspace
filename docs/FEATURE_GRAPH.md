@@ -1,6 +1,6 @@
 # Feature delivery graph
 
-Open any Feature in the web UI. Why is the default view; select Delivery graph for repository and deployment evidence.
+Open any Feature in the web UI. Delivery graph is the default view.
 
 - Each repository lane connects recorded source branches, linked PRs and target branches. Select a repository to see individual PR directions and merge SHAs; select a PR for timestamps, integration links and the original evidence record.
 - Filter by repository or PR state. Source slices show immutable integration revisions and environment compositions. Environments shows feature-scoped deployment operations, build/image evidence and runtime observations.

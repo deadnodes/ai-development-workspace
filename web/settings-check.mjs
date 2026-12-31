@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {JSDOM} from 'jsdom';
+
+const html=fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8');
+const module=await import('./static/plugins/jenkins.js');
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
+const product={id:'p',name:'Product <one>'};
+const plugin=(admin=true,on=false,productOn=on)=>({id:'jenkins',title:'Jenkins <img src=x onerror=alert(1)>',about:'Builds <script>bad()</script>',page:'plugins/jenkins.js',installation_on:on,product_on:productOn,can_set_installation:admin,can_set_product:admin,connection_kinds:[{title:'Jenkins',action:'create_jenkins_connection',fields:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true,hint:'HTTPS <only>'}]}],jobs:admin?[{name:'jenkins_poll',last_error:'Bad <token>'}]:[],existing_connections:admin?[{name:'Saved <connection>',url:'https://example.test/?x=<bad>',last_error:'Failed <test>'}]:[]});
+function browser(mode='none',admin=true,url='http://localhost/?product=p#settings'){
+ const dom=new JSDOM(html,{url,runScripts:'outside-only'}),w=dom.window;
+ const calls=[],imports=[];let rows=[plugin(admin)],reply=null,delayed=null,commandDelay=null,pipelinePage={items:[],jenkins_builds:[],jenkins_jobs:[]};
+ if(mode==='token')w.sessionStorage.setItem('rc-token','test-token');
+ w.fetch=(path,options={})=>{
+  calls.push({path:String(path),options});
+  if(path==='/auth/me')return Promise.resolve(mode==='none'||mode==='token'?response({},404):response({auth_mode:mode,principal:{id:admin?'admin':'member',role:admin?'admin':'member',products:['p'],permissions:['read']},csrf_token:'csrf'}));
+  if(String(path).startsWith('/api/ui-state?'))return Promise.resolve(response({products:[product,{id:'q',name:'Second'}],features:[]}));
+  if(path==='/api/statuses')return Promise.resolve(response({}));
+  if(String(path).startsWith('/api/plugins'))return delayed?.(path)||Promise.resolve(response(rows));
+  if(path==='/api/commands')return commandDelay?.(options)||Promise.resolve(reply?response({error:'Switch refused by server'},403):response({}));
+  if(String(path).startsWith('/api/pipelines?'))return Promise.resolve(response(pipelinePage));
+  return Promise.resolve(response({}));
+ };
+ w.testImport=path=>{imports.push(path);return Promise.resolve(module);};
+ const run=s=>vm.runInContext(s,dom.getInternalVMContext());
+ for(const name of ['app','settings','pipelines'])run(fs.readFileSync(new URL(`./static/${name}.js`,import.meta.url),'utf8'));
+ run('importPluginPage=path=>globalThis.testImport(path)');
+ return {dom,w,run,calls,imports,setRows(value){rows=value;},setPage(value){pipelinePage=value;},refuse(value){reply=value;},delay(value){delayed=value;},delayCommand(value){commandDelay=value;}};
+}
+async function settle(){for(let i=0;i<5;i++)await tick();}
+for(const mode of ['none','token','builtin','oidc'])for(const admin of [true,false]){
+ const b=browser(mode,admin);try{
+  await settle();
+  assert.equal(b.w.document.querySelector('.nav-settings').textContent,'Settings');
+  assert.equal(b.w.document.querySelector('#breadcrumb').textContent,'Settings');
+  assert.match(b.w.document.querySelector('#main').textContent,/Jenkins <img/);
+  assert.equal(b.w.document.querySelector('#main img'),null);assert.equal(b.w.document.querySelector('#main script'),null);
+  assert.equal(b.w.document.querySelector('#main [onerror]'),null);
+  assert.equal(b.w.document.querySelectorAll('[data-plugin-switch]').length,2);
+  assert.equal(b.w.document.querySelector('[data-plugin-switch=installation]').disabled,!admin);
+  assert.equal(b.w.document.querySelector('[data-plugin-switch=product]').disabled,true);
+  if(admin){assert.match(b.w.document.querySelector('#main').textContent,/Bad <token>/);assert.match(b.w.document.querySelector('#main').textContent,/Saved <connection>/);assert.match(b.w.document.querySelector('#main').textContent,/https:\/\/example.test\/\?x=<bad>/);assert.match(b.w.document.querySelector('#main').textContent,/Failed <test>/);}
+  assert.equal(b.imports.length,0,'an off plugin module is never requested');
+  assert.equal(b.w.document.querySelector('#identity').textContent,mode==='none'||mode==='token'?'Access token':admin?'admin':'member');
+  if(!admin)assert.match(b.w.document.querySelector('#main').textContent,/Only an instance administrator/);
+ }finally{b.dom.window.close();}
+}
+const b=browser();try{
+ await settle();
+ b.setRows([plugin(true,true,true)]);
+ const on=b.w.document.querySelector('[data-plugin-switch=installation]');on.checked=true;on.dispatchEvent(new b.w.Event('change',{bubbles:true}));assert.equal(on.disabled,true);await settle();
+ assert.ok(b.calls.some(c=>c.path==='/api/commands'&&JSON.parse(c.options.body).action==='set_plugin'));
+ assert.deepEqual(b.imports,['plugins/jenkins.js']);
+ b.setRows([plugin(true,true,false)]);
+ const productSwitch=b.w.document.querySelector('[data-plugin-switch=product]');productSwitch.checked=false;productSwitch.dispatchEvent(new b.w.Event('change',{bubbles:true}));await settle();
+ assert.equal(JSON.parse(b.calls.filter(c=>c.path==='/api/commands').at(-1).options.body).action,'set_product_plugin');
+ assert.equal(b.w.document.querySelector('[data-plugin-connection]'),null);
+ b.setRows([plugin(true,true,true)]);
+ const restore=b.w.document.querySelector('[data-plugin-switch=product]');restore.checked=true;restore.dispatchEvent(new b.w.Event('change',{bubbles:true}));await settle();
+ assert.ok(b.w.document.querySelector('[data-plugin-connection]'));
+ const form=b.w.document.querySelector('[data-plugin-connection]');
+ assert.equal(form.querySelector('[type=submit]').textContent,'Add connection for Product <one>');
+ assert.match(form.textContent,/Other Products get access in Product configuration, Providers\./);
+ assert.equal(form.querySelector('label[for]').textContent,'Name');assert.match(form.textContent,/HTTPS <only>/);
+ form.querySelector('[name=name]').value='New connection';form.querySelector('[name=base_url]').value='https://example.test';form.dispatchEvent(new b.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ const command=b.calls.filter(c=>c.path==='/api/commands').at(-1);assert.deepEqual(JSON.parse(command.options.body),{action:'create_jenkins_connection',product_id:'p',data:{name:'New connection',base_url:'https://example.test'}});
+ b.w.history.replaceState(null,'','/?product=p#pipelines');b.run('render()');await settle();
+ assert.ok(b.w.document.querySelector('#pipeline-source'));
+ b.setRows([plugin(true,false,false)]);b.w.history.replaceState(null,'','/?product=p#settings');b.run('render()');await b.run('refreshPlugins()');
+ assert.equal(b.w.document.querySelector('[data-plugin-switch=installation]').checked,false);
+ b.w.history.replaceState(null,'','/?product=p#pipelines');b.run('render()');await settle();assert.equal(b.w.document.querySelector('#pipeline-source'),null);
+ b.refuse(true);b.w.history.replaceState(null,'','/?product=p#settings');b.run('render()');await settle();
+ const refused=b.w.document.querySelector('[data-plugin-switch=installation]');refused.checked=true;refused.dispatchEvent(new b.w.Event('change',{bubbles:true}));await settle();
+ assert.equal(b.w.document.querySelector('[data-plugin-switch=installation]').checked,false);assert.match(b.w.document.querySelector('#notice').textContent,/Switch refused by server/);
+}finally{b.dom.window.close();}
+const late=browser('none',true,'http://localhost/?product=p&pipeline_source=jenkins#pipelines');try{
+ let release;late.w.testImport=path=>{late.imports.push(path);return new Promise(resolve=>{release=()=>resolve(module);});};
+ late.setRows([plugin(true,true,true)]);await settle();
+ assert.equal(late.w.document.querySelector('#pipeline-source'),null);
+ late.setPage({jenkins_jobs:[{job_path:'Job <img src=x onerror=alert(1)>',last_error:'Error <tag>'}],jenkins_builds:[{job_path:'Job',url:'javascript:alert(1)',number:1,status:'failed',sha:'abc',image:'Image <bad>'}]});
+ assert.ok(release);release();await settle();
+ assert.equal(late.w.document.querySelector('#pipeline-source').value,'jenkins');
+ assert.ok(late.calls.some(c=>c.path.includes('/api/pipelines?')&&c.path.includes('source=jenkins')));
+ assert.equal(late.w.document.querySelector('#main img'),null);
+ assert.equal(late.w.document.querySelector('.pipeline-data-table a'),null);
+ assert.match(late.w.document.querySelector('#main').textContent,/Job <img/);
+}finally{late.dom.window.close();}
+const switchedOff=browser('none',true,'http://localhost/?product=p&pipeline_source=jenkins&pipeline_status=skipped#pipelines');try{
+ await settle();
+ const fetch=switchedOff.w.fetch;
+ let failJenkins=true,jenkinsFailures=0,pluginReadsAtFailure=0,rcpReadsAtFailure=0;
+ switchedOff.w.fetch=(path,options)=>{
+  if(failJenkins&&String(path).startsWith('/api/pipelines?')&&new URL(String(path),'http://localhost').searchParams.get('source')==='jenkins'){
+   jenkinsFailures++;
+   pluginReadsAtFailure=switchedOff.calls.filter(c=>c.path.startsWith('/api/plugins')).length;
+   rcpReadsAtFailure=switchedOff.calls.filter(c=>c.path.startsWith('/api/pipelines?')&&new URL(c.path,'http://localhost').searchParams.get('source')==='rcp').length;
+   switchedOff.setRows([plugin(true,false,false)]);
+   return Promise.resolve(response({error:'Jenkins was switched off'},503));
+  }
+  return fetch(path,options);
+ };
+ switchedOff.setRows([plugin(true,true,true)]);await switchedOff.run('refreshPlugins()');await settle();
+ assert.equal(switchedOff.w.document.querySelector('#pipeline-source'),null);
+ assert.equal(switchedOff.w.location.search,'?product=p&pipeline_source=jenkins&pipeline_status=skipped');
+ const fallback=switchedOff.calls.filter(c=>c.path.startsWith('/api/pipelines?')&&new URL(c.path,'http://localhost').searchParams.get('source')==='rcp').at(-1);
+ assert.ok(fallback,'the page reloads the RCP source after the plugin disappears');
+ assert.ok(switchedOff.calls.filter(c=>c.path.startsWith('/api/pipelines?')&&new URL(c.path,'http://localhost').searchParams.get('source')==='rcp').length>rcpReadsAtFailure,'fallback requests RCP after Jenkins fails');
+ assert.equal(new URL(fallback.path,'http://localhost').searchParams.has('status'),false);
+ assert.equal(jenkinsFailures,1);
+ assert.equal(switchedOff.calls.filter(c=>c.path.startsWith('/api/plugins')).length,pluginReadsAtFailure+1,'one catalog reread follows the failed Jenkins request');
+ failJenkins=false;switchedOff.setRows([plugin(true,true,true)]);await switchedOff.run('refreshPlugins()');await settle();
+ const restored=switchedOff.calls.filter(c=>c.path.startsWith('/api/pipelines?')&&new URL(c.path,'http://localhost').searchParams.get('source')==='jenkins').at(-1);
+ assert.equal(new URL(restored.path,'http://localhost').searchParams.get('status'),'skipped');
+}finally{switchedOff.dom.window.close();}
+const stillOn=browser('none',true,'http://localhost/?product=p&pipeline_source=jenkins&pipeline_status=superseded#pipelines');try{
+ await settle();
+ const fetch=stillOn.w.fetch;
+ stillOn.w.fetch=(path,options)=>{
+  if(String(path).startsWith('/api/pipelines?')&&new URL(String(path),'http://localhost').searchParams.get('source')==='jenkins'){
+   stillOn.calls.push({path:String(path),options});return Promise.resolve(response({error:'Temporary Jenkins error'},503));
+  }
+  return fetch(path,options);
+ };
+ stillOn.setRows([plugin(true,true,true)]);await stillOn.run('refreshPlugins()');await settle();
+ assert.match(stillOn.w.document.querySelector('#main').textContent,/Temporary Jenkins error/);
+ assert.equal(stillOn.calls.filter(c=>c.path.startsWith('/api/pipelines?')&&new URL(c.path,'http://localhost').searchParams.get('source')==='jenkins').length,1,'a persistent source failure does not loop');
+ assert.equal(new URL(stillOn.calls.find(c=>c.path.includes('source=jenkins')).path,'http://localhost').searchParams.has('status'),false);
+ assert.equal(new URL(stillOn.w.location.href).searchParams.get('pipeline_status'),'superseded');
+}finally{stillOn.dom.window.close();}
+const empty=browser();try{
+ await settle();empty.w.history.replaceState(null,'','/#settings');empty.run("productID='';state={products:[],features:[]};render()");await settle();
+ assert.equal(empty.w.document.querySelector('#breadcrumb').textContent,'Settings');
+ assert.equal(empty.w.document.querySelectorAll('[data-plugin-switch]').length,1);
+ assert.ok(empty.calls.some(c=>c.path==='/api/plugins'));
+ empty.setRows([plugin(true,true,true)]);await empty.run('refreshPlugins()');
+ const form=empty.w.document.querySelector('[data-plugin-connection]');
+ assert.equal(form.querySelector('[type=submit]').textContent,'Add connection');
+ form.querySelector('[name=name]').value='Unassigned';form.querySelector('[name=base_url]').value='https://example.test';
+ form.dispatchEvent(new empty.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(JSON.parse(empty.calls.filter(c=>c.path==='/api/commands').at(-1).options.body),{action:'create_jenkins_connection',data:{name:'Unassigned',base_url:'https://example.test'}});
+}finally{empty.dom.window.close();}
+const stale=browser();try{
+ await settle();let resolveOld;
+ stale.delay(path=>path.includes('product_id=p')?new Promise(resolve=>{resolveOld=resolve;}):Promise.resolve(response([plugin(true,false,false)])));
+ const pending=stale.run('refreshPlugins()');await tick();
+ stale.w.document.querySelector('#product').value='q';stale.w.document.querySelector('#product').dispatchEvent(new stale.w.Event('change'));await settle();
+ resolveOld(response([plugin(true,false,false)]));await pending;await settle();
+ assert.equal(stale.run('pluginCatalogProduct'),'q');assert.equal(stale.w.document.querySelector('#product').value,'q');
+ assert.equal(stale.imports.length,0);
+}finally{stale.dom.window.close();}
+const staleSave=browser();try{
+ await settle();let finish;
+ staleSave.delayCommand(()=>new Promise(resolve=>{finish=resolve;}));
+ const control=staleSave.w.document.querySelector('[data-plugin-switch=installation]');control.checked=true;control.dispatchEvent(new staleSave.w.Event('change',{bubbles:true}));
+ staleSave.w.document.querySelector('#product').value='q';staleSave.w.document.querySelector('#product').dispatchEvent(new staleSave.w.Event('change'));await settle();
+ finish(response({error:'Old Product refusal'},403));await settle();
+ assert.doesNotMatch(staleSave.w.document.querySelector('#notice').textContent,/Old Product refusal/);
+ assert.equal(staleSave.w.document.querySelector('#product').value,'q');
+}finally{staleSave.dom.window.close();}
+const reentry=browser();try{
+ await settle();let finish;
+ reentry.delayCommand(()=>new Promise(resolve=>{finish=resolve;}));
+ const control=reentry.w.document.querySelector('[data-plugin-switch=installation]');control.checked=true;control.dispatchEvent(new reentry.w.Event('change',{bubbles:true}));
+ reentry.w.history.replaceState(null,'','/?product=p#delivery');reentry.run('render()');
+ reentry.w.history.replaceState(null,'','/?product=p#settings');reentry.run('render()');await settle();
+ assert.equal(reentry.w.document.querySelector('[data-plugin-switch=installation]').disabled,true);
+ finish(response({}));await settle();
+ assert.equal(reentry.w.document.querySelector('[data-plugin-switch=installation]').disabled,false);
+}finally{reentry.dom.window.close();}
+const left=browser();try{
+ await settle();let complete;left.delay(()=>new Promise(resolve=>{complete=resolve;}));
+ const pending=left.run('refreshPlugins()');await tick();
+ left.w.history.replaceState(null,'','/?product=p#delivery');left.run('render()');
+ complete(response([plugin(true,true,true)]));await pending;await settle();
+ assert.equal(left.w.document.querySelector('#breadcrumb').textContent,'Environments & delivery');
+ assert.equal(left.imports.length,0);
+}finally{left.dom.window.close();}
+const expired=browser('builtin');try{
+ await settle();expired.delay(()=>Promise.resolve(response({error:'expired'},401)));
+ await expired.run('refreshPlugins()');assert.match(expired.w.document.querySelector('#main').textContent,/Sign in to Release Control/);
+}finally{expired.dom.window.close();}
+console.log('Settings authentication, switches, connections, module loading and stale Product responses passed.');
