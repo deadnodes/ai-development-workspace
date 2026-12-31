@@ -27,7 +27,11 @@ func retrievalFixture() domain.State {
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Product"}, {Meta: domain.Meta{ID: "q"}, Name: "Other"}}
 	st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Быстрый поиск фичей", JiraKeys: []string{"RCP-123"}, Context: strings.Repeat("Память界 ", 3000), Status: "planned"}, {Meta: domain.Meta{ID: "foreign", ProductID: "q"}, Title: "FOREIGN поиск", Status: "planned"}}
 	st.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p", FeatureID: "f"}, Title: "Indexed search", JiraKeys: []string{"RCP-456"}, Objective: "Finding relevant context", Status: "planned", Dependencies: []string{"j", "foreign"}, Repositories: []string{"r"}}, {Meta: domain.Meta{ID: "j", ProductID: "p", FeatureID: "f"}, Title: "Dependency", Objective: "Cycle", Status: "planned", Dependencies: []string{"i"}}}
-	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "m", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", Kind: "progress", Title: "Search receipt", Body: "Cyrillic кириллица lookup"}}
+	st.Memories = []domain.Memory{{Meta: domain.Meta{ID: "m", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", Kind: "progress", Title: "Search receipt", Body: "Cyrillic кириллица lookup"},
+		{Meta: domain.Meta{ID: "plugins", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Плагин выключается", Body: "Плагинов больше нет"},
+		{Meta: domain.Meta{ID: "gitentry", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Git entry point"},
+		{Meta: domain.Meta{ID: "sha", ProductID: "p", FeatureID: "f"}, Kind: "progress", Title: "abcdef1234567890"}}
+	st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: "accounting", ProductID: "p", FeatureID: "f"}, Kind: "decision", Title: "Учёт ресурсов"})
 	st.Repositories = []domain.Repository{{Meta: domain.Meta{ID: "r", ProductID: "p"}, Name: "Source repository", Role: "APPLICATION", URL: "https://example.invalid/r", Provider: "git"}}
 	st.Events = []domain.Event{{ID: "audit", ProductID: "p", Data: domain.Command{Data: map[string]any{"body": strings.Repeat("AUDIT_ONLY_SECRET", 100000)}}}}
 	return st
@@ -87,6 +91,30 @@ func TestContextRetrievalStores(t *testing.T) {
 			intResult, intErr := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "RCP-456", Limit: 20})
 			if intErr != nil || len(intResult.Items) != 1 || intResult.Items[0].ID != "i" {
 				t.Fatalf("integration Jira key search: %+v %v", intResult, intErr)
+			}
+			for _, tc := range []struct{ query, id string }{
+				{"почему плагины выключаются", "plugins"}, {"why git entry point", "gitentry"},
+				{"RCP-123", "f"}, {"abcdef1", "sha"}, {"why this decision", ""},
+				{"учёт", "accounting"},
+			} {
+				got, e := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: tc.query, Limit: 20})
+				if e != nil {
+					t.Fatalf("%q: %v", tc.query, e)
+				}
+				if tc.id == "" {
+					if len(got.Items) != 0 {
+						t.Fatalf("%q: %+v", tc.query, got.Items)
+					}
+					continue
+				}
+				if len(got.Items) == 0 || got.Items[0].ID != tc.id {
+					t.Fatalf("%q: %+v", tc.query, got.Items)
+				}
+			}
+			for _, query := range []string{`"`, `:*&|!()<->`, `back\slash`, `NEAR`, `AND`, `group/project!12`, `s3`, `v1.2`, `x"y7`} {
+				if _, e := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: query, Limit: 20}); e != nil {
+					t.Fatalf("quoted query %q: %v", query, e)
+				}
 			}
 			result, e := store.SearchContext(ctx, domain.ContextSearchRequest{ProductID: "p", Query: "поиск", Limit: 1})
 			if e != nil {

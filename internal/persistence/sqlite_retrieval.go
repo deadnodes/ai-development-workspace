@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/searchwords"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,11 +30,51 @@ func (s *SQLiteStore) SearchContext(ctx context.Context, q domain.ContextSearchR
 	if !visible {
 		return out, domain.ErrReadScopeNotFound
 	}
-	rows, err := tx.Query(ctx, `WITH matches AS (SELECT rowid FROM retrieval_search WHERE retrieval_search MATCH $5) SELECT `+sqliteRetrievalColumns+`,substr(body,max(1,instr(rcp_lower(body),rcp_lower($3))-96),384),
- CASE WHEN d.rowid IN (SELECT rowid FROM matches) THEN 1 ELSE 0 END + CASE WHEN instr(rcp_lower(title),rcp_lower($3))>0 THEN 2 ELSE 0 END
- FROM retrieval_documents d WHERE product_id=$1 AND ($2='' OR feature_id=$2 OR id=$2)
- AND (d.rowid IN (SELECT rowid FROM matches) OR instr(rcp_lower(body),rcp_lower($3))>0)
- ORDER BY 10 DESC,id COLLATE BINARY LIMIT $4`, q.ProductID, q.FeatureID, q.Query, q.Limit+1, sqliteFTSQuery(q.Query))
+	words := searchwords.Parse(q.Query)
+	args := []any{q.ProductID, q.FeatureID, q.Query, q.Limit + 1}
+	branches := make([]string, 0, len(words))
+	for i, word := range words {
+		args = append(args, searchwords.FTS5(word))
+		p := fmt.Sprintf("$%d", len(args))
+		branch := fmt.Sprintf("SELECT rowid,%d n FROM retrieval_search WHERE retrieval_search MATCH %s", i, p)
+		if word.Digit {
+			args = append(args, strings.ToLower(word.Text))
+			v := fmt.Sprintf("$%d", len(args))
+			branch = `SELECT h.rowid,h.n FROM (` + branch + `) h JOIN retrieval_documents d ON d.rowid=h.rowid WHERE instr(rcp_lower(d.title),` + v + `)>0 OR instr(rcp_lower(d.body),` + v + `)>0`
+		}
+		branches = append(branches, branch)
+	}
+	if len(branches) == 0 {
+		branches = []string{`SELECT NULL rowid,0 n WHERE 0`}
+	}
+	wordHits := `SELECT rowid,count(*) words FROM (` + strings.Join(branches, " UNION ALL ") + `) GROUP BY rowid`
+	phrase := `SELECT NULL rowid WHERE 0`
+	if strings.IndexFunc(q.Query, func(r rune) bool {
+		return r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r > 127
+	}) >= 0 {
+		args = append(args, `"`+strings.ReplaceAll(q.Query, `"`, `""`)+`"`)
+		phrase = fmt.Sprintf(`SELECT rowid FROM retrieval_search WHERE retrieval_search MATCH $%d`, len(args))
+	}
+	query := `WITH word_hits AS MATERIALIZED (
+ ` + wordHits + `
+), phrase_hits AS MATERIALIZED (` + phrase + `), base AS MATERIALIZED (
+ SELECT d.rowid,d.id,coalesce(w.words,0) words,
+ (instr(rcp_lower(d.title),rcp_lower($3))>0) in_title,(p.rowid IS NOT NULL) phrase
+ FROM retrieval_documents d LEFT JOIN word_hits w ON w.rowid=d.rowid
+ LEFT JOIN phrase_hits p ON p.rowid=d.rowid
+ WHERE d.product_id=$1 AND ($2='' OR d.feature_id=$2 OR d.id=$2)
+), scored AS MATERIALIZED (
+ SELECT b.* FROM base b JOIN retrieval_documents d ON d.rowid=b.rowid
+ WHERE b.words>0 OR b.phrase OR b.in_title OR instr(rcp_lower(d.body),rcp_lower($3))>0
+), limited AS MATERIALIZED (
+ SELECT * FROM scored ORDER BY words DESC,in_title DESC,phrase DESC,id COLLATE BINARY LIMIT $4
+)
+ SELECT d.id,d.kind,d.product_id,d.feature_id,substr(d.title,1,128),substr(d.recorded_status,1,64),length(d.body),(length(d.title)>128),
+ substr(d.body,max(1,instr(rcp_lower(d.body),rcp_lower($3))-96),384),
+ (l.words+2*l.in_title+2*l.phrase) score
+ FROM limited l JOIN retrieval_documents d ON d.rowid=l.rowid
+ ORDER BY l.words DESC,l.in_title DESC,l.phrase DESC,d.id COLLATE BINARY`
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return out, err
 	}
@@ -160,17 +201,4 @@ func (s *SQLiteStore) GraphNeighbors(ctx context.Context, q domain.GraphNeighbor
 		return out, err
 	}
 	return out, nil
-}
-
-func sqliteFTSQuery(query string) string {
-	tokens := strings.FieldsFunc(query, func(char rune) bool {
-		return !unicode.IsLetter(char) && !unicode.IsNumber(char) && !unicode.IsMark(char)
-	})
-	for index, token := range tokens {
-		tokens[index] = `"` + token + `"`
-	}
-	if len(tokens) == 0 {
-		return `""`
-	}
-	return strings.Join(tokens, " AND ")
 }

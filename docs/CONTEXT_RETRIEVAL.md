@@ -19,6 +19,12 @@ context remains a separate operator contract. Search cards and excerpts carry
 source IDs and explicit limits/truncation; search rank is not factual certainty,
 release readiness or execution authorization.
 
+For a why question, read `decisions` before search cards or code. Search matches
+ordinary word forms, so a question need not repeat a recorded title exactly.
+`decisions_missing_words` names terms absent from the matched decisions; a partial
+match may concern another subject. `decisions_note` says when no answer is recorded
+or text was shortened. Use `get_context_excerpt` with the decision ID for full text.
+
 PostgreSQL full-text indexing covers curated Feature, Integration and Memory
 text, never arbitrary event payloads, credentials or provider logs. Typed graph
 edges derive from existing ownership, parent and dependency/repository references.
