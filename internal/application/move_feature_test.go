@@ -27,6 +27,130 @@ func copyMoveState(t *testing.T, state domain.State) domain.State {
 	return copy
 }
 
+func TestMoveFeatureMergeRequestPreviewAndAttach(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		for _, attach := range []bool{false, true} {
+			t.Run(map[bool]string{false: "without_attach", true: "with_attach"}[attach], func(t *testing.T) {
+				seedMoveMergeRequests(t, store)
+				service := New(store)
+				preview := exec(t, service, domain.Command{Action: "move_feature", FeatureID: "moving", ProductID: "target", Data: map[string]any{"dry_run": true, "attach_repositories": attach}}).(domain.MoveFeatureResult)
+				if len(preview.UnlinkedMergeRequests) != map[bool]int{false: 2, true: 1}[attach] || len(preview.NewlyLinkedMergeRequests) != 1 || preview.NewlyLinkedMergeRequests[0].Number != 2 {
+					t.Fatalf("preview merge requests = %+v", preview)
+				}
+				if !containsMergeRequestNumber(preview.UnlinkedMergeRequests, 5) {
+					t.Fatalf("ambiguous target link was not listed as unlinked: %+v", preview.UnlinkedMergeRequests)
+				}
+				for _, item := range preview.UnlinkedMergeRequests {
+					if item.Number == 3 || item.Number == 4 {
+						t.Fatalf("manual or ambiguous merge request listed as lost: %+v", item)
+					}
+				}
+				status := "links_lost"
+				if attach {
+					status = "to_attach"
+				}
+				if !containsMoveStatus(preview.Repositories, status) {
+					t.Fatalf("repository status %q missing: %+v", status, preview.Repositories)
+				}
+				if !attach && containsMoveStatus(preview.Repositories, "missing") {
+					t.Fatalf("warning-only repository was marked missing: %+v", preview.Repositories)
+				}
+				moved := exec(t, service, domain.Command{Action: "move_feature", FeatureID: "moving", ProductID: "target", Data: map[string]any{"dry_run": false, "attach_repositories": attach}}).(domain.MoveFeatureResult)
+				if !reflect.DeepEqual(moved.UnlinkedMergeRequests, preview.UnlinkedMergeRequests) || !reflect.DeepEqual(moved.NewlyLinkedMergeRequests, preview.NewlyLinkedMergeRequests) {
+					t.Fatalf("move differs from preview: preview=%+v move=%+v", preview, moved)
+				}
+				state, err := store.Read(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				linker := newHistoryLinker(&state)
+				for i := range state.MergeRequestObservations {
+					mr := &state.MergeRequestObservations[i]
+					if mr.IID == 3 {
+						link := linker.mergeRequest(mr)
+						if link.FeatureID != "moving" || link.LinkRule != "manual" {
+							t.Fatalf("manual link did not survive: %+v", link)
+						}
+					}
+					if mr.IID == 4 {
+						link := linker.mergeRequest(mr)
+						if link.FeatureID != "" || len(link.Candidates) != 2 {
+							t.Fatalf("ambiguous target link = %+v", link)
+						}
+					}
+					if mr.IID == 5 && attach {
+						link := linker.mergeRequest(mr)
+						if link.FeatureID != "" || len(link.Candidates) != 2 {
+							t.Fatalf("source request became a unique target link: %+v", link)
+						}
+					}
+				}
+				if attach && !containsMoveStatus(moved.Repositories, "attached") {
+					t.Fatalf("attached repository status missing: %+v", moved.Repositories)
+				}
+				repeat := exec(t, service, domain.Command{Action: "move_feature", FeatureID: "moving", ProductID: "target", Data: map[string]any{"dry_run": false, "attach_repositories": attach}}).(domain.MoveFeatureResult)
+				if len(repeat.UnlinkedMergeRequests) != 0 || len(repeat.NewlyLinkedMergeRequests) != 0 {
+					t.Fatalf("repeat move changed merge request links: %+v", repeat)
+				}
+			})
+		}
+	})
+}
+
+func seedMoveMergeRequests(t *testing.T, store Store) {
+	t.Helper()
+	if err := store.Update(context.Background(), func(st *domain.State) error {
+		*st = domain.EmptyState()
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "source"}, Name: "Source", Visibility: "shared"}, domain.Product{Meta: domain.Meta{ID: "target"}, Name: "Target", Visibility: "shared"})
+		st.Features = append(st.Features,
+			domain.Feature{Meta: domain.Meta{ID: "moving", ProductID: "source"}, Title: "Moving", Status: "active", JiraKeys: []string{"ABC-1", "ABC-2"}},
+			domain.Feature{Meta: domain.Meta{ID: "other", ProductID: "target"}, Title: "Other", Status: "active", JiraKeys: []string{"ABC-1"}},
+		)
+		st.RegisteredRepositories = append(st.RegisteredRepositories,
+			domain.RegisteredRepository{Meta: domain.Meta{ID: "registered-source"}, FullName: "group/source"},
+			domain.RegisteredRepository{Meta: domain.Meta{ID: "registered-target"}, FullName: "group/target"},
+		)
+		st.Repositories = append(st.Repositories,
+			domain.Repository{Meta: domain.Meta{ID: "repo-source", ProductID: "source"}, RegisteredRepositoryID: "registered-source", Name: "group/source", Role: "APPLICATION"},
+			domain.Repository{Meta: domain.Meta{ID: "repo-target", ProductID: "target"}, RegisteredRepositoryID: "registered-target", Name: "group/target", Role: "APPLICATION"},
+		)
+		st.GitHubConnections = append(st.GitHubConnections, domain.GitHubConnection{Meta: domain.Meta{ID: "conn"}, Connected: true, Config: delivery.Connection{ID: "conn", Owner: "group"}})
+		st.ConnectionGrants = append(st.ConnectionGrants, domain.ConnectionGrant{Meta: domain.Meta{ID: "grant", ProductID: "target"}, ConnectionID: "conn"})
+		st.RepositoryBindings = append(st.RepositoryBindings,
+			domain.RepositoryBinding{Meta: domain.Meta{ID: "binding-source", ProductID: "source"}, RepositoryID: "repo-source", ConnectionID: "conn", FullName: "group/source", Role: "APPLICATION", BaseBranch: "main", DefaultBranch: "main"},
+			domain.RepositoryBinding{Meta: domain.Meta{ID: "binding-target", ProductID: "target"}, RepositoryID: "repo-target", ConnectionID: "conn", FullName: "group/target", Role: "APPLICATION", BaseBranch: "main", DefaultBranch: "main"},
+		)
+		for _, row := range []struct {
+			id, registered, title string
+			number                int
+		}{{"source-linked", "registered-source", "ABC-2 change", 1}, {"target-new", "registered-target", "ABC-2 change", 2}, {"target-ambiguous", "registered-target", "ABC-1 change", 4}, {"source-manual", "registered-source", "unkeyed change", 3}, {"source-ambiguous", "registered-source", "ABC-1 change", 5}} {
+			st.MergeRequestObservations = append(st.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: row.id}, RegisteredRepositoryID: row.registered, IID: row.number, URL: "https://git.example/merge_requests/" + row.id, Title: row.title, State: "opened"})
+		}
+		st.HistoryLinks = append(st.HistoryLinks, domain.HistoryLink{Meta: domain.Meta{ID: "manual", ProductID: "source", FeatureID: "moving"}, RegisteredRepositoryID: "registered-source", MergeRequest: 3})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func containsMoveStatus(repositories []domain.MoveFeatureRepository, status string) bool {
+	for _, repository := range repositories {
+		if repository.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
+func containsMergeRequestNumber(items []domain.MoveFeatureMergeRequest, number int) bool {
+	for _, item := range items {
+		if item.Number == number {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMoveFeatureCollectionPolicyCoversState(t *testing.T) {
 	typeOfState := reflect.TypeOf(domain.State{})
 	for i := 0; i < typeOfState.NumField(); i++ {

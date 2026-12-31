@@ -137,7 +137,7 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 			}
 		}
 		meta := domain.Meta{ID: id(), ProductID: op.ProductID, FeatureID: featureID, Actor: "worker/git-inventory", CreatedAt: now, UpdatedAt: now}
-		observations = append(observations, domain.GitObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: op.RepositoryID, Branch: branch.Name, HeadCommit: branch.SHA, MainCommit: base.SHA, Ahead: comparison.Ahead, Behind: comparison.Behind, Status: comparison.Status, Commits: comparison.Commits, ObservedAt: now})
+		observations = append(observations, domain.GitObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: op.RepositoryID, Branch: branch.Name, HeadCommit: branch.SHA, MainCommit: base.SHA, Ahead: comparison.Ahead, Behind: comparison.Behind, BehindTruncated: comparison.BehindTruncated, Status: comparison.Status, Commits: comparison.Commits, ObservedAt: now})
 	}
 	s.branchFailures.set(repositoryKey, stillFailing)
 	if ctx.Err() != nil {

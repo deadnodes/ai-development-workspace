@@ -316,35 +316,30 @@ type gitCommit struct {
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-const compareCommitPageBound = 100
+const (
+	compareCommitPageBound = 100
+	compareCommitPageSize  = 100
+)
 
-func (p *Provider) compareRefs(ctx context.Context, c delivery.Connection, repo, from, to string, includeCommits bool) ([]gitCommit, int, error) {
+func (p *Provider) commitRangePage(ctx context.Context, c delivery.Connection, repo, from, to string, page int) ([]gitCommit, error) {
+	var rows []gitCommit
+	err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/repository/commits?ref_name="+url.QueryEscape(from+".."+to)+"&per_page="+strconv.Itoa(compareCommitPageSize)+"&page="+strconv.Itoa(page), &rows)
+	return rows, err
+}
+
+func (p *Provider) commitRange(ctx context.Context, c delivery.Connection, repo, from, to string) ([]gitCommit, error) {
 	var commits []gitCommit
-	count := 0
 	for page := 1; page <= compareCommitPageBound; page++ {
-		ep := "/projects/" + projectPath(repo) + "/repository/commits?ref_name=" + url.QueryEscape(from+".."+to) + "&per_page=100&page=" + strconv.Itoa(page)
-		if includeCommits {
-			var rows []gitCommit
-			if err := p.request(ctx, c, "GET", ep, &rows); err != nil {
-				return nil, 0, err
-			}
-			count += len(rows)
-			commits = append(commits, rows...)
-			if len(rows) < 100 {
-				return commits, count, nil
-			}
-		} else {
-			var rows []json.RawMessage
-			if err := p.request(ctx, c, "GET", ep, &rows); err != nil {
-				return nil, 0, err
-			}
-			count += len(rows)
-			if len(rows) < 100 {
-				return nil, count, nil
-			}
+		rows, err := p.commitRangePage(ctx, c, repo, from, to, page)
+		if err != nil {
+			return nil, err
+		}
+		commits = append(commits, rows...)
+		if len(rows) < compareCommitPageSize {
+			return commits, nil
 		}
 	}
-	return nil, 0, errors.New("GitLab GET /projects/:id/repository/commits: pagination exceeded 100 pages")
+	return nil, errors.New("GitLab GET /projects/:id/repository/commits: pagination exceeded 100 pages")
 }
 
 func (p *Provider) resolveRef(ctx context.Context, c delivery.Connection, repo, ref string) (string, error) {
@@ -370,15 +365,17 @@ func (p *Provider) Compare(ctx context.Context, c delivery.Connection, repo, bas
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	forward, ahead, e := p.compareRefs(ctx, c, repo, baseSHA, headSHA, true)
+	forward, e := p.commitRange(ctx, c, repo, baseSHA, headSHA)
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	_, behind, e := p.compareRefs(ctx, c, repo, headSHA, baseSHA, false)
+	// One page is enough: callers only need to know whether the head is behind,
+	// and an old branch may be thousands of commits behind.
+	missing, e := p.commitRangePage(ctx, c, repo, headSHA, baseSHA, 1)
 	if e != nil {
 		return delivery.CompareResult{}, e
 	}
-	out := delivery.CompareResult{Commits: []delivery.CommitInfo{}, BaseSHA: baseSHA, HeadSHA: headSHA, Ahead: ahead, Behind: behind}
+	out := delivery.CompareResult{Commits: []delivery.CommitInfo{}, BaseSHA: baseSHA, HeadSHA: headSHA, Ahead: len(forward), Behind: len(missing), BehindTruncated: len(missing) == compareCommitPageSize}
 	switch {
 	case out.Ahead > 0 && out.Behind > 0:
 		out.Status = "diverged"

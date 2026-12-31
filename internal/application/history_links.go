@@ -37,7 +37,7 @@ func commitTarget(repositoryID, sha string) string {
 func branchTarget(repositoryID, branch string) string { return repositoryID + "\x00/" + branch }
 
 func newHistoryLinker(st *domain.State) *historyLinker {
-	l := &historyLinker{features: map[string]bool{}, products: map[string]string{}, repoIDs: map[string]string{}, repoProducts: map[string]map[string]bool{}, attachments: map[string][]string{}, usual: map[string]string{}, bindings: map[string]*domain.RepositoryBinding{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
+	l := &historyLinker{features: map[string]bool{}, products: map[string]string{}, repoProducts: map[string]map[string]bool{}, bindings: map[string]*domain.RepositoryBinding{}, manual: map[string]string{}, existing: map[string]map[string]string{}, jira: map[string]map[string]string{}, resolved: map[string]domain.HistoryLinkResult{}}
 	add := func(index map[string]map[string]string, key, featureID, integrationID string) {
 		if index[key] == nil {
 			index[key] = map[string]string{}
@@ -57,29 +57,8 @@ func newHistoryLinker(st *domain.State) *historyLinker {
 			add(l.jira, key, f.ID, "")
 		}
 	}
-	for _, repo := range st.Repositories {
-		registeredID := repo.ID
-		if repo.RegisteredRepositoryID != "" {
-			registeredID = repo.RegisteredRepositoryID
-		}
-		l.repoIDs[repo.ID] = registeredID
-		if repo.DetachedAt == nil {
-			l.attachments[registeredID] = append(l.attachments[registeredID], repo.ProductID)
-		}
-	}
-	registeredDefaults := make(map[string]string, len(st.RegisteredRepositories))
-	for _, registered := range st.RegisteredRepositories {
-		registeredDefaults[registered.ID] = registered.DefaultProductID
-	}
-	for registeredID, products := range l.attachments {
-		slices.Sort(products)
-		l.attachments[registeredID] = slices.Compact(products)
-		if usual := registeredDefaults[registeredID]; slices.Contains(products, usual) {
-			l.usual[registeredID] = usual
-		} else if len(products) == 1 {
-			l.usual[registeredID] = products[0]
-		}
-	}
+	l.repoIDs, l.attachments = historyRepositoryIDs(st), repositoryAttachments(st)
+	l.usual = usualProducts(st)
 	base := map[string]string{}
 	registered := l.repoIDs
 	for _, b := range currentRepositoryBindings(st) {
@@ -136,6 +115,53 @@ func newHistoryLinker(st *domain.State) *historyLinker {
 		l.manual[target] = link.FeatureID
 	}
 	return l
+}
+
+// repositoryAttachments lists the Products of every registered repository.
+func repositoryAttachments(st *domain.State) map[string][]string {
+	registered := historyRepositoryIDs(st)
+	attachments := map[string][]string{}
+	for _, repo := range st.Repositories {
+		if repo.DetachedAt == nil {
+			attachments[registered[repo.ID]] = append(attachments[registered[repo.ID]], repo.ProductID)
+		}
+	}
+	for registeredID, products := range attachments {
+		slices.Sort(products)
+		attachments[registeredID] = slices.Compact(products)
+	}
+	return attachments
+}
+
+// usualProducts needs the authoritative State. A State filtered for a caller
+// has neither registered repositories nor attachments of unreadable Products.
+func usualProducts(st *domain.State) map[string]string {
+	defaults := make(map[string]string, len(st.RegisteredRepositories))
+	for _, registered := range st.RegisteredRepositories {
+		defaults[registered.ID] = registered.DefaultProductID
+	}
+	usual := map[string]string{}
+	for registeredID, products := range repositoryAttachments(st) {
+		if product := defaults[registeredID]; slices.Contains(products, product) {
+			usual[registeredID] = product
+		} else if len(products) == 1 {
+			usual[registeredID] = products[0]
+		}
+	}
+	return usual
+}
+
+// moveFeature makes the linker answer as if the Feature were in another Product
+// with these repositories attached there.
+func (l *historyLinker) moveFeature(featureID, productID string, registeredIDs []string) {
+	l.products[featureID] = productID
+	for _, registeredID := range registeredIDs {
+		if l.repoProducts[registeredID] == nil {
+			l.repoProducts[registeredID] = map[string]bool{}
+		}
+		l.repoProducts[registeredID][productID] = true
+	}
+	l.resolved = map[string]domain.HistoryLinkResult{}
 }
 
 func (l *historyLinker) attachedProducts(registeredID string) []string {

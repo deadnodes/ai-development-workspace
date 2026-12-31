@@ -16,7 +16,7 @@ Test the connection, discover repositories, and attach the required repositories
 
 ## Source binding and builds
 
-Bind an existing Integration to its Product's Component, attached SOURCE repository, feature branch and base branch. Refresh Git reads actual branches and pins both comparison ends. CURRENT means not behind the observed base; BEHIND/DIVERGED/UNKNOWN remain explicit. Observation timestamps are evidence freshness, not proof that a branch will never move.
+Bind an existing Integration to its Product's Component, attached SOURCE repository, feature branch and base branch. Refresh Git reads actual branches and pins both comparison ends. CURRENT means not behind the observed base; BEHIND/DIVERGED/UNKNOWN remain explicit. `behind` is a lower bound when `behind_truncated` is true. Observation timestamps are evidence freshness, not proof that a branch will never move.
 
 Configure a Component's build workflow and dispatch ref. `rebuild_missing` is an explicit opt-in (default false); missing or unverifiable artifacts cannot trigger a workflow unless enabled. The repository attachment's optional `base_branch` selects the comparison base independently of its observed default branch. A workflow definition must be reachable on the configured ref and registered on the repository's default branch. Pin/review that workflow independently of the source being built. The controlled workflow must build the exact `source_sha`, never just the latest feature branch. The initial workflow repository is the component's source repository.
 

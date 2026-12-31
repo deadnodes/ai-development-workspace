@@ -70,15 +70,16 @@ type EnvironmentBinding struct {
 type GitObservation struct {
 	Commits []delivery.CommitInfo `json:"commits"`
 	Meta
-	IntegrationID string    `json:"integration_id"`
-	RepositoryID  string    `json:"repository_id"`
-	Branch        string    `json:"branch"`
-	HeadCommit    string    `json:"head_commit"`
-	MainCommit    string    `json:"main_commit"`
-	Ahead         int       `json:"ahead"`
-	Behind        int       `json:"behind"`
-	Status        string    `json:"status"`
-	ObservedAt    time.Time `json:"observed_at"`
+	IntegrationID   string    `json:"integration_id"`
+	RepositoryID    string    `json:"repository_id"`
+	Branch          string    `json:"branch"`
+	HeadCommit      string    `json:"head_commit"`
+	MainCommit      string    `json:"main_commit"`
+	Ahead           int       `json:"ahead"`
+	Behind          int       `json:"behind"`
+	BehindTruncated bool      `json:"behind_truncated,omitempty"`
+	Status          string    `json:"status"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 type MergeRequestObservation struct {

@@ -3175,7 +3175,7 @@ Configure the Product's stalled-execution timeout.
 
 Move a Feature and its allowed planning history to another Product.
 
-**When:** Run a dry run first and inspect moved counts, blockers and repository attachments; then repeat with dry_run false.
+**When:** Run a dry run first and inspect moved counts, blockers, repository attachments, and merge requests whose links change; then repeat with dry_run false.
 
 **Inputs:**
 
@@ -3184,7 +3184,7 @@ Move a Feature and its allowed planning history to another Product.
 - `dry_run` (boolean, required): true previews without writing, false moves
 - `attach_repositories` (boolean, optional): Attach missing repositories in the target; default false
 
-**Output:** Feature and per-collection move counts, blockers and repository status.
+**Output:** Feature and per-collection move counts, blockers, repository statuses, unlinked_merge_requests, and newly_linked_merge_requests. links_lost is a warning when an unlinked merge request's repository will not be attached; it does not block the move.
 
 **Errors:**
 
@@ -3262,7 +3262,7 @@ Read recorded provider observations for an Integration's branch, pull request, a
 
 - `integration_id` (string, required): Exact Integration ID
 
-**Output:** Stored branches, the latest merge request snapshots, and up to 50 exact-SHA commit/pipeline summaries with observed_at and last_seen_at; missing or stale check data is unknown, never passed.
+**Output:** Stored branches, the latest merge request snapshots, and up to 50 exact-SHA commit/pipeline summaries with observed_at and last_seen_at; behind is a lower bound when behind_truncated is true; missing or stale check data is unknown, never passed.
 
 **Errors:**
 
@@ -6891,7 +6891,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty.
+**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty. Give the person the created Feature list to confirm in the web UI.
 
 **Inputs:**
 
@@ -6901,7 +6901,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; context and requirements are optional; completed_at is required when status is completed.
 
-**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await review.
+**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await confirmation by a person in the web UI.
 
 **Errors:**
 
@@ -6918,7 +6918,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use after confirming a filled Feature, or to mark an earlier Feature as not reviewed before reviewing it.
+**When:** Use reviewed:false to put an earlier Feature into review. The person confirms filled Features by pressing Confirm on each Feature page in the web UI; the agent never confirms, including after agreement in chat.
 
 **Inputs:**
 
@@ -6926,7 +6926,7 @@ Mark a Feature reviewed or not reviewed by the acting identity.
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `feature_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
-- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed.
+- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed; only the person confirms it in the web UI.
 
 **Output:** Review time and identity; repeated calls leave the current review state unchanged.
 

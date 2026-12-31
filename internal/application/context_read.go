@@ -162,13 +162,20 @@ func (s *Service) ProjectContextSummary(ctx context.Context, product string) (an
 		return nil, missing("product", product)
 	}
 	k := knowledgeFor(st, product)
+	var usual map[string]string
+	if err := s.view(ctx, func(authoritative *domain.State) error {
+		usual = usualProducts(authoritative)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	repos := []map[string]any{}
 	apps := []map[string]any{}
 	envs := []map[string]any{}
 	nodes := []map[string]any{}
 	for _, r := range st.Repositories {
 		if r.ProductID == product && repositoryAttached(&st, r.ID) && len(repos) < 50 {
-			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role, "note": contextExcerpt(r.Note, 500), "usual": usualProduct(&st, historyRepositoryID(&st, r.ID)) == product})
+			repos = append(repos, map[string]any{"id": r.ID, "name": contextExcerpt(r.Name, 256), "url": contextExcerpt(r.URL, 512), "role": r.Role, "note": contextExcerpt(r.Note, 500), "usual": usual[historyRepositoryID(&st, r.ID)] == product})
 		}
 	}
 	for _, a := range st.Applications {

@@ -1,6 +1,7 @@
 package application
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -138,7 +139,7 @@ func planMoveFeature(st domain.State, featureID, targetID string, attach bool) (
 	if plan.target.ID == "" {
 		return plan, missing("product", targetID)
 	}
-	plan.result = domain.MoveFeatureResult{Feature: *source, FromProductID: source.ProductID, ToProductID: targetID, Moves: []domain.MoveFeatureCollection{}, BlockedBy: []domain.MoveFeatureCollection{}, Repositories: []domain.MoveFeatureRepository{}}
+	plan.result = domain.MoveFeatureResult{Feature: *source, FromProductID: source.ProductID, ToProductID: targetID, Moves: []domain.MoveFeatureCollection{}, BlockedBy: []domain.MoveFeatureCollection{}, Repositories: []domain.MoveFeatureRepository{}, UnlinkedMergeRequests: []domain.MoveFeatureMergeRequest{}, NewlyLinkedMergeRequests: []domain.MoveFeatureMergeRequest{}}
 	if source.ProductID == targetID {
 		return plan, nil
 	}
@@ -241,8 +242,59 @@ func planMoveFeature(st domain.State, featureID, targetID string, attach bool) (
 	}
 	slices.SortFunc(plan.result.Moves, func(a, b domain.MoveFeatureCollection) int { return strings.Compare(a.Kind, b.Kind) })
 	slices.SortFunc(plan.result.BlockedBy, func(a, b domain.MoveFeatureCollection) int { return strings.Compare(a.Kind, b.Kind) })
-	planRepositories(&plan, &st, attach)
+	linker := newHistoryLinker(&st)
+	before := linkedMergeRequestObservations(&st, linker, source.ID)
+	planRepositories(&plan, &st, linker, before, attach)
+	planMergeRequestLinks(&plan, &st, linker, before)
 	return plan, nil
+}
+
+// linkedMergeRequestObservations maps the shared merge request records of a
+// Feature to the rule that links them.
+func linkedMergeRequestObservations(st *domain.State, linker *historyLinker, featureID string) map[*domain.MergeRequestObservation]string {
+	linked := map[*domain.MergeRequestObservation]string{}
+	for i := range st.MergeRequestObservations {
+		mr := &st.MergeRequestObservations[i]
+		if mr.ProductID != "" || mr.IntegrationID != "" {
+			continue
+		}
+		if link := linker.mergeRequest(mr); link.FeatureID == featureID {
+			linked[mr] = link.LinkRule
+		}
+	}
+	return linked
+}
+
+// planMergeRequestLinks compares the links before and after the move. They are
+// decided when read, among the repositories of the Feature's Product, so a move
+// changes them although no record does.
+func planMergeRequestLinks(plan *moveFeaturePlan, st *domain.State, linker *historyLinker, before map[*domain.MergeRequestObservation]string) {
+	attached := make([]string, 0, len(plan.attach))
+	for _, repository := range plan.attach {
+		attached = append(attached, linker.repoIDs[repository.ID])
+	}
+	linker.moveFeature(plan.feature.ID, plan.target.ID, attached)
+	after := linkedMergeRequestObservations(st, linker, plan.feature.ID)
+	names := map[string]string{}
+	for _, repository := range st.Repositories {
+		if repository.ProductID == plan.source.ID || repository.ProductID == plan.target.ID {
+			names[linker.repoIDs[repository.ID]] = repository.Name
+		}
+	}
+	changed := func(from, to map[*domain.MergeRequestObservation]string) []domain.MoveFeatureMergeRequest {
+		items := []domain.MoveFeatureMergeRequest{}
+		for mr := range from {
+			if _, kept := to[mr]; !kept {
+				items = append(items, domain.MoveFeatureMergeRequest{Repository: names[mr.RegisteredRepositoryID], Number: mr.IID, URL: mr.URL})
+			}
+		}
+		slices.SortFunc(items, func(a, b domain.MoveFeatureMergeRequest) int {
+			return cmp.Or(strings.Compare(a.Repository, b.Repository), a.Number-b.Number, strings.Compare(a.URL, b.URL))
+		})
+		return items
+	}
+	plan.result.UnlinkedMergeRequests = changed(before, after)
+	plan.result.NewlyLinkedMergeRequests = changed(after, before)
 }
 
 func integrationExecutionFinished(st *domain.State, execution domain.IntegrationExecution) bool {
@@ -331,7 +383,10 @@ func hasForeignIntegration(integrations []string, owned map[string]bool) bool {
 	return false
 }
 
-func planRepositories(plan *moveFeaturePlan, st *domain.State, attach bool) {
+// planRepositories lists the repositories which the moved records name and those
+// which only keep merge requests linked. The records need theirs in the target;
+// for the others the move only warns.
+func planRepositories(plan *moveFeaturePlan, st *domain.State, history *historyLinker, linked map[*domain.MergeRequestObservation]string, attach bool) {
 	repoIDs := map[string]bool{}
 	collectMoveRepositoryIDs(reflect.ValueOf(plan.feature), repoIDs, "")
 	for _, repositoryID := range plan.feature.Repositories {
@@ -343,7 +398,12 @@ func planRepositories(plan *moveFeaturePlan, st *domain.State, attach bool) {
 			collectMoveRepositoryIDs(rows.Index(i), repoIDs, "")
 		}
 	}
-	history := newHistoryLinker(st)
+	linkedRepositories := map[string]bool{}
+	for mr, rule := range linked {
+		if rule != "manual" && !history.repoProducts[mr.RegisteredRepositoryID][plan.target.ID] {
+			linkedRepositories[mr.RegisteredRepositoryID] = true
+		}
+	}
 	registered := historyRepositoryIDs(st)
 	bindings := map[string]domain.RepositoryBinding{}
 	for _, b := range currentRepositoryBindings(st) {
@@ -351,7 +411,8 @@ func planRepositories(plan *moveFeaturePlan, st *domain.State, attach bool) {
 	}
 	seen := map[string]bool{}
 	for _, source := range st.Repositories {
-		if source.ProductID != plan.source.ID || !repoIDs[source.ID] {
+		linksOnly := !repoIDs[source.ID]
+		if source.ProductID != plan.source.ID || linksOnly && (source.DetachedAt != nil || !linkedRepositories[registered[source.ID]]) {
 			continue
 		}
 		seen[source.ID] = true
@@ -396,6 +457,8 @@ func planRepositories(plan *moveFeaturePlan, st *domain.State, attach bool) {
 		status := "missing"
 		if attach {
 			status = "to_attach"
+		} else if linksOnly {
+			status = "links_lost"
 		}
 		plan.result.Repositories = append(plan.result.Repositories, domain.MoveFeatureRepository{ID: rid, Name: source.Name, Status: status})
 		if attach {
