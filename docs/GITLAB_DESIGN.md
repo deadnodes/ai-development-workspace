@@ -233,14 +233,14 @@ Integration prevents creation, including archived and unreadable records.
 Completed Features without Integrations require at least one linked merged
 merge request and no linked open merge request when `filled_from.marked` is
 false. Creation stores server-owned `filled_from` provenance and leaves review
-fields empty. The person confirms each filled Feature by pressing Confirm on its
-Feature page in the web UI. The agent never confirms it, including after the
-person agrees in chat. RCP cannot identify whether the person or an agent is
-using a token and does not enforce this distinction. For a Feature created
-earlier, the agent may call `review_feature` with `reviewed: false` to add
-provenance and put it into the not-reviewed state; the person then confirms it
-on the Feature page. Until confirmed, the Feature is absent from work queues,
-cannot become ready for execution, and does not raise staffing events. A marked
+fields empty. A person confirms filled Features in the chat with the agent: the
+agent shows a short list and, after the person agrees, calls `review_feature`,
+which records the acting identity. The Confirm button in the web UI does the
+same. RCP cannot tell an agent from the person whose token it uses, so it does
+not enforce the agreement. For a Feature created earlier, `review_feature` with
+`reviewed: false` adds provenance and puts it into the not-reviewed state. Until
+confirmed, the Feature is absent from work queues, cannot become ready for
+execution, and does not raise staffing events. A marked
 Feature must use Integrations to complete. To correct the date of a completed
 Feature, call `update_feature` with only `completed_at`; the event keeps the old
 and the new date, and the date stays when the Feature is archived and restored.

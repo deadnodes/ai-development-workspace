@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -493,6 +494,10 @@ func TestCrossProductLinkVisibilityAndRulePrecedence(t *testing.T) {
 	}
 	if _, err := s.Execute(noBWrite, domain.Command{Action: "unlink_repository_history", ProductID: "p", Data: map[string]any{"repository_id": "source", "merge_request": 30, "automatic": true}}); err == nil || strings.Contains(err.Error(), "product-b") {
 		t.Fatalf("cross Product unlink refusal: %v", err)
+	}
+	registered := historyRepositoryID(&m.state, "source")
+	if _, err := s.Execute(noBWrite, domain.Command{Action: "unlink_repository_history", ProductID: "p", Data: map[string]any{"repository_id": registered, "merge_request": 30}}); !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "list_merge_requests") {
+		t.Fatalf("registered repository ID refusal: %v", err)
 	}
 	withBoth := auth.WithPrincipal(context.Background(), auth.Principal{ID: "writer", Kind: "human", Products: []string{"p", "product-b"}, Permissions: []string{"read", "write"}})
 	if _, err := s.Execute(withBoth, domain.Command{Action: "link_repository_history", ProductID: "product-b", FeatureID: "feature-b", Data: map[string]any{"repository_id": "repo-b", "merge_request": 30}}); err != nil {

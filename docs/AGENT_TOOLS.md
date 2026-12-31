@@ -3230,7 +3230,7 @@ Link one recorded merge request or base branch commit to a Feature.
 
 State that a recorded merge request or base branch commit belongs to no Feature.
 
-**When:** Use when a rule linked it wrongly. With automatic=true drop the manual decision instead, so the rules apply again.
+**When:** Use when a rule linked it wrongly, or when the record needs no Feature: list_unlinked_work then leaves the merge request out. With automatic=true drop the manual decision instead, so the rules apply again.
 
 **Inputs:**
 
@@ -6871,7 +6871,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `goal` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `context` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
-- `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 
 **Output:** Created Feature ID.
@@ -6891,7 +6891,7 @@ Create a Feature with problem, goal, and optional repository scope.
 
 Create up to twenty Features from issue and merge request text with server-owned provenance.
 
-**When:** Use after reading each issue and merge request; show the first five to the person and batch the rest by up to twenty. Give the person the created Feature list to confirm in the web UI.
+**When:** Use after reading each issue and merge request, and only for an idea no Feature has yet: add further issues of the same idea with update_feature add_jira_keys. Show the first five to the person and batch the rest by up to twenty.
 
 **Inputs:**
 
@@ -6901,7 +6901,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 - `product_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
 - `items` (array[object], required): Inside data. Each item requires title, problem, goal, jira_keys, and status; context and requirements are optional; completed_at is required when status is completed.
 
-**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await confirmation by a person in the web UI.
+**Output:** One result per item; data.items holds the proposals. filled_from.actor is the signed-in identity, not the supplied actor. Existing keys are idempotent across the instance, and new Features await review_feature.
 
 **Errors:**
 
@@ -6918,7 +6918,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use reviewed:false to put an earlier Feature into review. The person confirms filled Features by pressing Confirm on each Feature page in the web UI; the agent never confirms, including after agreement in chat.
+**When:** Use after the person agreed in the chat to the filled Features you showed, never without that, or with reviewed:false to put an earlier Feature into review.
 
 **Inputs:**
 
@@ -6926,7 +6926,7 @@ Mark a Feature reviewed or not reviewed by the acting identity.
 - `actor` (string, optional): Attribution; not authentication
 - `data` (object, required): Action-specific values; see GET /api/schema
 - `feature_id` (string, required): Action-specific value; exact constraints are enforced by GET /api/schema
-- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed; only the person confirms it in the web UI.
+- `reviewed` (boolean, optional): Defaults to true. Set false to mark a Feature not reviewed.
 
 **Output:** Review time and identity; repeated calls leave the current review state unchanged.
 
@@ -6960,8 +6960,9 @@ Update a Feature's editable descriptive fields, status, or completion date.
 - `status` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `completed_at` (string, optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
-- `acceptance_criteria` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
+- `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
+- `add_jira_keys` (array[string], optional): Keys to add; the keys already on the Feature stay. One Feature can hold many issues
 
 **Output:** Updated Feature record.
 

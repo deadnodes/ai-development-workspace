@@ -168,6 +168,63 @@ func TestVisibleAmbiguousHistoryLinkDoesNotMutateLinkerCache(t *testing.T) {
 	}
 }
 
+func TestAddJiraKeysKeepsExistingKeys(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 74, func(r *domain.MergeRequestObservation) { r.Title = "NEW-1 follow-up" })
+	done := feature(&m.state, "alpha")
+	done.Goal, done.Status, done.CompletedAt = "g", "completed", &historyNow
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"new-1", "ABC-12"}}})
+	got := feature(&m.state, "alpha")
+	if !slices.Equal(got.JiraKeys, []string{"ABC-12", "MY_APP-7", "NEW-1"}) || got.Status != "completed" || !got.CompletedAt.Equal(historyNow) {
+		t.Fatalf("feature = %+v", got)
+	}
+	if link := linkOf(t, s, 74); link != "alpha||jira_key|" {
+		t.Fatalf("link = %s", link)
+	}
+	full := []string{}
+	for i := range 50 {
+		full = append(full, fmt.Sprintf("FULL-%d", i+1))
+	}
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"jira_keys": full}})
+	exec(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"FULL-1"}}})
+	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"FULL-51"}}})
+	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"A-1"}, "jira_keys": []string{"A-2"}}})
+	reject(t, s, domain.Command{Action: "update_feature", FeatureID: "alpha", Data: map[string]any{"add_jira_keys": []string{"not a key"}}})
+}
+
+func TestListUnlinkedWorkSkipsMergeRequestsThatNeedNoFeature(t *testing.T) {
+	s, m := linkFixture(t)
+	addMR(m, 73, func(r *domain.MergeRequestObservation) { r.Title = "Autotest for login" })
+	listed := func() bool {
+		t.Helper()
+		page, err := s.ListUnlinkedWork(context.Background(), domain.ListUnlinkedWorkRequest{ProductID: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(page.Items, func(g domain.UnlinkedWorkGroup) bool {
+			return slices.ContainsFunc(g.MergeRequests, func(r domain.UnlinkedMergeRequest) bool { return r.Number == 73 })
+		})
+	}
+	unlink := func(data map[string]any) {
+		t.Helper()
+		data["repository_id"], data["merge_request"] = "source", 73
+		if _, err := s.Execute(context.Background(), domain.Command{Action: "unlink_repository_history", Actor: "agent", ProductID: "p", Data: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !listed() {
+		t.Fatal("unlinked merge request is missing")
+	}
+	unlink(map[string]any{})
+	if listed() {
+		t.Fatal("merge request without a needed Feature is still listed")
+	}
+	unlink(map[string]any{"automatic": true})
+	if !listed() {
+		t.Fatal("merge request returned to the rules is missing")
+	}
+}
+
 func TestListUnlinkedWorkIncludesAmbiguousLinkCandidates(t *testing.T) {
 	s, m := linkFixture(t)
 	addMR(m, 72, func(r *domain.MergeRequestObservation) { r.Title = "SHARED-1" })

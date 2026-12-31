@@ -972,6 +972,25 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			}
 			featureData = copyData
 		}
+		if added, present := featureData["add_jira_keys"]; present && old != nil {
+			if _, both := featureData["jira_keys"]; both {
+				return nil, invalid("give either jira_keys or add_jira_keys")
+			}
+			var in struct {
+				Keys []string `json:"add_jira_keys"`
+			}
+			if err := decode(map[string]any{"add_jira_keys": added}, &in); err != nil {
+				return nil, err
+			}
+			copyData := make(map[string]any, len(featureData))
+			for key, value := range featureData {
+				if key != "add_jira_keys" {
+					copyData[key] = value
+				}
+			}
+			copyData["jira_keys"] = append(slices.Clone(old.JiraKeys), in.Keys...)
+			featureData = copyData
+		}
 		if e := decodeWritable(featureData, &v, "title", "problem", "goal", "requirements", "constraints", "context", "repositories", "owner", "status", "priority", "jira_keys"); e != nil {
 			return nil, e
 		}

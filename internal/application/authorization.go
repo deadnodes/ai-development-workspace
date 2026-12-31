@@ -382,6 +382,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		}
 		return nil
 	}
+	if c.Action == "link_repository_history" || c.Action == "unlink_repository_history" {
+		if id, _ := c.Data["repository_id"].(string); registeredRepositoryByID(&st, id) != nil && repositoryByID(&st, id) == nil {
+			return fmt.Errorf("%w: repository %q is not attached to a Product; use repository_id from list_merge_requests or list_commits", ErrNotFound, id)
+		}
+	}
 	refs, restrictedFields, err := commandAuthorizationInputs(c)
 	if err != nil {
 		return err
