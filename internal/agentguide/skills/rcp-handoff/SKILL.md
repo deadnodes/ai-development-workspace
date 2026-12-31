@@ -48,7 +48,8 @@ commit SHA. Separate what the index shows from what you infer.
 ## Link Jira issues
 
 Features and Integrations can store Jira issue numbers in `jira_keys`, for
-example `["PROJ-123"]`. RCP only stores the keys and never calls Jira; read,
+example `["PROJ-123"]`. Only the optional Jira plugin reads titles and
+statuses for granted Products. RCP never writes to Jira; for other work, read,
 comment on or move issues with your own Jira tools.
 
 - **Work comes from a Jira issue:** call `search_context` with its key first. If

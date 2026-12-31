@@ -11,10 +11,6 @@ import (
 	"releasecontrol/internal/providers/jira"
 )
 
-type JiraReader interface {
-	ReadIssues(ctx context.Context, keys []string) (map[string]jira.Issue, error)
-}
-
 const missingJiraIssue = "Jira did not return this issue: unknown key, moved to another project, or no access"
 
 func jiraWants(issue domain.JiraIssue) bool {
@@ -60,9 +56,11 @@ func jiraCategory(value string) string {
 }
 
 // ReadJiraIssues fills missing Jira titles and statuses, and refreshes the ones RCP
-// filled itself, for at most 100 issues of the given Products. No schedule calls it yet.
+// filled itself, for at most 100 issues of the given Products.
+// allowed is asked again when the answer is saved: a Product may lose the plugin or
+// the connection while Jira answers.
 // A reader error changes nothing, so the caller must wait before the next call.
-func (s *Service) ReadJiraIssues(ctx context.Context, reader JiraReader, productIDs []string, now time.Time) error {
+func (s *Service) ReadJiraIssues(ctx context.Context, reader jira.Reader, productIDs []string, allowed func(st *domain.State, productID string) bool, now time.Time) error {
 	products := make(map[string]bool, len(productIDs))
 	for _, id := range productIDs {
 		products[id] = true
@@ -126,6 +124,9 @@ func (s *Service) ReadJiraIssues(ctx context.Context, reader JiraReader, product
 	}
 	now = now.UTC()
 	apply := func(st *domain.State) error {
+		for id := range products {
+			products[id] = allowed(st, id)
+		}
 		for fi := range st.Features {
 			f := &st.Features[fi]
 			if !products[f.ProductID] || f.Status == "archived" {

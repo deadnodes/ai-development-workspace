@@ -435,6 +435,19 @@ func TestDecisionCommitAmbiguityIsAboutDifferentSHAs(t *testing.T) {
 	}
 }
 
+func TestDecisionShortSHACombinesHistoryAndDecisionCandidates(t *testing.T) {
+	_, m := linkFixture(t)
+	addMR(m, 92, func(r *domain.MergeRequestObservation) {
+		r.FeatureRefs = []string{"alpha"}
+		r.HeadSHA = "abcdef1234567890"
+	})
+	m.state.Memories = append(m.state.Memories, domain.Memory{Meta: domain.Meta{ID: "beta-choice", ProductID: "p", FeatureID: "beta"}, Kind: "decision", Title: "Beta choice", Reason: "Reason", Commit: "abcdef1999999999"})
+	got, err := New(&historySearchStore{memoryStore: m}).SearchContext(context.Background(), domain.ContextSearchRequest{ProductID: "p", Commit: "abcdef1"})
+	if err != nil || len(got.Decisions) != 0 || !strings.Contains(got.DecisionsNote, "give the full SHA") {
+		t.Fatalf("combined candidates: %+v %v", got, err)
+	}
+}
+
 func TestDecisionReplacementCurrentSurvivesLimit(t *testing.T) {
 	st := domain.EmptyState()
 	st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}

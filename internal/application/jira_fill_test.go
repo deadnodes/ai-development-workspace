@@ -110,7 +110,7 @@ func TestJiraFillAllStores(t *testing.T) {
 			}
 			return map[string]jira.Issue{"PROJ-1": {Title: "Issue", Status: "Open", Category: "new"}}, nil
 		})
-		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, now); err != nil {
+		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, everyProduct, now); err != nil {
 			t.Fatal(err)
 		}
 		st, err := s.State(ctx)
@@ -170,13 +170,13 @@ func TestJiraFillAllStores(t *testing.T) {
 				t.Fatalf("get_state: %+v %v", page, err)
 			}
 		}
-		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, now.Add(30*time.Minute)); err != nil {
+		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, everyProduct, now.Add(30*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 1 {
 			t.Fatalf("calls=%d", calls)
 		}
-		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, now.Add(time.Hour)); err != nil {
+		if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, everyProduct, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		st, err = s.State(ctx)
@@ -189,7 +189,7 @@ func TestJiraFillAllStores(t *testing.T) {
 		categoryReader := jiraReaderFunc(func(context.Context, []string) (map[string]jira.Issue, error) {
 			return map[string]jira.Issue{"PROJ-1": {Title: "Issue", Status: "Open", Category: "done"}}, nil
 		})
-		if err := s.ReadJiraIssues(ctx, categoryReader, []string{"p"}, now.Add(2*time.Hour)); err != nil {
+		if err := s.ReadJiraIssues(ctx, categoryReader, []string{"p"}, everyProduct, now.Add(2*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		st, err = s.State(ctx)
@@ -218,7 +218,7 @@ func TestJiraFillConflictErrorAndBatch(t *testing.T) {
 	before := store.state
 	if err := s.ReadJiraIssues(ctx, jiraReaderFunc(func(context.Context, []string) (map[string]jira.Issue, error) {
 		return nil, errors.New("reader failed")
-	}), []string{"p"}, now); err == nil {
+	}), []string{"p"}, everyProduct, now); err == nil {
 		t.Fatal("expected error")
 	}
 	if !reflect.DeepEqual(before, store.state) {
@@ -236,7 +236,7 @@ func TestJiraFillConflictErrorAndBatch(t *testing.T) {
 		}
 		return out, nil
 	})
-	if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, now); err != nil {
+	if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, everyProduct, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(batches[0]) != 100 || batches[0][0] != "PROJ-1" {
@@ -254,7 +254,7 @@ func TestJiraFillConflictErrorAndBatch(t *testing.T) {
 	if i := jiraIssueForKey(store.state.Features[3], "PROJ-1"); i.Title != "Old" || i.Status != "Done" || !i.ReadAt.Equal(completedRead) {
 		t.Fatalf("completed issue reread: %+v", i)
 	}
-	if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, now); err != nil {
+	if err := s.ReadJiraIssues(ctx, reader, []string{"p"}, everyProduct, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(batches) != 2 || len(batches[1]) != 1 {
@@ -271,7 +271,7 @@ func TestJiraFillCompletedAndMissing(t *testing.T) {
 	s := New(store)
 	if err := s.ReadJiraIssues(ctx, jiraReaderFunc(func(context.Context, []string) (map[string]jira.Issue, error) {
 		return map[string]jira.Issue{"PROJ-1": {Title: "  Issue  ", Status: "Done", Category: "done"}}, nil
-	}), []string{"p"}, now); err != nil {
+	}), []string{"p"}, everyProduct, now); err != nil {
 		t.Fatal(err)
 	}
 	f := store.state.Features[0]
@@ -288,7 +288,7 @@ func TestJiraFillCompletedAndMissing(t *testing.T) {
 		t.Fatalf("found issue: %+v", i)
 	}
 	called := false
-	if err := s.ReadJiraIssues(ctx, jiraReaderFunc(func(context.Context, []string) (map[string]jira.Issue, error) { called = true; return nil, nil }), []string{"p"}, now.Add(time.Hour)); err != nil {
+	if err := s.ReadJiraIssues(ctx, jiraReaderFunc(func(context.Context, []string) (map[string]jira.Issue, error) { called = true; return nil, nil }), []string{"p"}, everyProduct, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if called {
@@ -315,3 +315,5 @@ func TestJiraSummaryKeepsFiftyEnrichedIssues(t *testing.T) {
 		t.Fatalf("only %d issues fit", len(issueRows))
 	}
 }
+
+func everyProduct(*domain.State, string) bool { return true }

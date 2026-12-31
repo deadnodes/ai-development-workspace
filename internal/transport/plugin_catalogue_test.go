@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -228,5 +229,60 @@ func TestPluginToolCatalogue(t *testing.T) {
 	}
 	if len(added) != 3 || !added["create_jenkins_connection"] || !added["watch_jenkins_job"] || !added["unwatch_jenkins_job"] {
 		t.Fatalf("plugin action delta: %v", added)
+	}
+}
+
+func TestJiraCatalogueSwitchAndConnectionlessBaseline(t *testing.T) {
+	ctx := context.Background()
+	store, err := persistence.OpenSQLite(ctx, filepath.Join(t.TempDir(), "jira-catalogue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := application.New(store)
+	handler := New(service, Options{LocalAdmin: true})
+	fingerprint := func() string {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/healthz", nil))
+		var value struct {
+			Fingerprint string `json:"mcp_tools_fingerprint"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &value) != nil {
+			t.Fatalf("health: %d %s", rec.Code, rec.Body.String())
+		}
+		return value.Fingerprint
+	}
+	before := fingerprint()
+	active, err := service.ActivePlugins(ctx)
+	if err != nil || len(active) != 0 || len(pluginGuides(active)) != 0 || !equalJSON(CommandSchemaFor(active), CommandSchemaFor(nil)) {
+		t.Fatalf("connectionless baseline: %v %+v", err, active)
+	}
+	if _, err := service.Execute(ctx, domain.Command{Action: "set_plugin", Data: map[string]any{"plugin_id": "jira", "enabled": true}}); err != nil {
+		t.Fatal(err)
+	}
+	on := fingerprint()
+	if on == before {
+		t.Fatal("fingerprint did not change")
+	}
+	active, err = service.ActivePlugins(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := fmt.Sprint(pluginGuides(active))
+	if !strings.Contains(guide, "create_jira_connection") || !strings.Contains(guide, "one granted Jira connection") {
+		t.Fatalf("guide: %s", guide)
+	}
+	if !strings.Contains(fmt.Sprint(CommandSchemaFor(active)), "create_jira_connection") {
+		t.Fatal("Jira action missing")
+	}
+	if _, err := service.Execute(ctx, domain.Command{Action: "set_plugin", Data: map[string]any{"plugin_id": "jira", "enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if fingerprint() != before {
+		t.Fatal("off fingerprint differs from baseline")
+	}
+	active, err = service.ActivePlugins(ctx)
+	if err != nil || len(active) != 0 || len(pluginGuides(active)) != 0 {
+		t.Fatalf("off catalogue: %v %+v", err, active)
 	}
 }

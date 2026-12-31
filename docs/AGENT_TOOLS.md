@@ -2421,6 +2421,30 @@ Stop observing a watched Jenkins job and remove its stored build observations.
 
 **Authority:** Stops polling and removes local observations; does not change Jenkins.
 
+### `create_jira_connection` — execute_action
+
+Register a read-only Jira connection.
+
+**When:** Use one granted Jira connection per Product; an instance administrator creates it.
+
+**Inputs:**
+
+- `action` (string, required): create_jira_connection
+- `data` (object, required): name, HTTPS base_url, kind (cloud or server), token_ref, Cloud email_ref, optional ca_ref
+- `product_id` (string, optional): Optional initial Product grant
+
+**Output:** Instance Jira connection with an optional Product grant.
+
+**Errors:**
+
+- `VALIDATION`: Invalid URL, kind, email or secret reference.
+
+**Example:** `{"action":"create_jira_connection","data":{"name":"Issues","base_url":"https://jira.example.com","kind":"server","token_ref":"file:/run/secrets/jira"}}`
+
+**Related:** `grant_connection`
+
+**Authority:** Reads issue titles and statuses; never writes to Jira.
+
 ## discovery
 
 ### `get_status_schema` — mcp_tool
@@ -6987,7 +7011,7 @@ Create a Feature with problem, goal, and optional repository scope.
 - `repositories` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
-- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text; the optional Jira plugin can read title and status, never write to Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
 
 **Output:** Created Feature ID.
 
@@ -7078,7 +7102,7 @@ Update a Feature's editable descriptive fields, Jira issue details, status, or c
 - `requirements` (array[string], optional): Action-specific value; exact constraints are enforced by GET /api/schema
 - `jira_keys` (array[string], optional): Jira issue keys for matching tracked work; keys only, not links
 - `add_jira_keys` (array[string], optional): Keys to add; the keys already on the Feature stay. One Feature can hold many issues
-- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text read from Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
+- `jira_issues` (array[object], optional): Issue details keyed by Jira issue key: optional title, role (idea, part, fix, test), and status text; the optional Jira plugin can read title and status, never write to Jira; status_at is server-owned; title_source or status_source "jira" without the value hands the stored value over to RCP
 
 **Output:** Updated Feature record.
 

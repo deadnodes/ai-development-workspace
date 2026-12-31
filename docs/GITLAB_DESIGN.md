@@ -103,7 +103,7 @@ checking whether they already exist. Unknown item fields are named in the
 per-item error. `filled_from.actor` is the signed-in identity, not the supplied
 actor. Feature `jira_issues` stores the title, role, free-text Jira status and
 server timestamp for each supplied status; `resume` excerpts titles to 160
-characters. RCP never calls Jira. The embedded `rcp-fill-features` skill reports rejected issues whose
+characters. Only the optional Jira plugin reads titles and statuses; RCP never writes to Jira. The embedded `rcp-fill-features` skill reports rejected issues whose
 merge requests closed without merging and creates a Feature for a merge request
 without an issue key only when the person asks. `resume` includes a completed
 Feature's `completed_at`.

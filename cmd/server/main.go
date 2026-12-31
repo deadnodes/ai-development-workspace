@@ -255,7 +255,14 @@ func run() error {
 			return fmt.Errorf("RCP_JENKINS_POLL_INTERVAL must be 0 or a duration of at least 30s")
 		}
 	}
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention})
+	jiraInterval := time.Minute
+	if raw := os.Getenv("RCP_JIRA_POLL_INTERVAL"); raw != "" {
+		jiraInterval, err = time.ParseDuration(raw)
+		if err != nil || jiraInterval < 0 || jiraInterval > 0 && jiraInterval < 30*time.Second {
+			return fmt.Errorf("RCP_JIRA_POLL_INTERVAL must be 0 or a duration of at least 30s")
+		}
+	}
+	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval})
 	operationRetention := 720 * time.Hour
 	if raw := os.Getenv("RCP_OPERATION_RETENTION"); raw != "" {
 		operationRetention, err = time.ParseDuration(raw)
@@ -586,7 +593,7 @@ func runLocalMCP(ctx context.Context, data, workspace string, in io.Reader, out 
 	}
 	defer store.Close()
 	service := application.NewStandalone(store)
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New()})
+	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JiraRead: service.ReadJiraIssues})
 	if workspace == "" {
 		workspace = os.Getenv("RCP_WORKSPACE_ROOT")
 	}

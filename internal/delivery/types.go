@@ -11,6 +11,8 @@ type Connection struct {
 	OperatorAPIURL        bool   `json:"-"`
 	ID                    string `json:"id"`
 	ProviderKind          string `json:"provider_kind,omitempty"`
+	EmailRef              string `json:"email_ref,omitempty"`
+	JiraKind              string `json:"jira_kind,omitempty"`
 	TokenRef              string `json:"token_ref,omitempty"`
 	CARef                 string `json:"ca_ref,omitempty"`
 	AppID                 int64  `json:"app_id"`
