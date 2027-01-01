@@ -3,18 +3,31 @@ package auth
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // An emergency session disables everybody; the holder of the bootstrap token
 // brings back an administrator whose account is linked to human/admin.
 func TestEmergencyLockoutRecoveryThroughBuiltin(t *testing.T) {
+	lockoutRecovery(t, nil)
+}
+
+func lockoutRecovery(t *testing.T, storage func(*Config)) {
+	t.Helper()
 	f := newIssuer(t)
 	f.claims = map[string]any{"realm_access": map[string]any{"roles": []string{"rcp-user", "rcp-admin"}}}
 	c := configFor(t, f.server.URL)
+	if storage != nil {
+		storage(&c)
+	}
 	c.EmergencyToken = testEmergencyToken
-	bc := Config{Mode: "builtin", PublicURL: c.PublicURL, BootstrapToken: strings.Repeat("b", 40), Products: c.Products, EncryptionKey: c.EncryptionKey, FilePath: c.FilePath, SessionTTL: c.SessionTTL}
+	bc := Config{Mode: "builtin", PublicURL: c.PublicURL, BootstrapToken: strings.Repeat("b", 40), Products: c.Products, EncryptionKey: c.EncryptionKey, DatabaseURL: c.DatabaseURL, FilePath: c.FilePath, SessionTTL: c.SessionTTL}
 	m := makeManager(t, f, c)
 	want := func(m *Manager, cookie string, name, method, path, body string, code int) map[string]any {
 		t.Helper()
@@ -90,4 +103,44 @@ func TestEmergencyLockoutRecoveryThroughBuiltin(t *testing.T) {
 		t.Fatalf("recovered principal: %v", back)
 	}
 	key(m, 200)
+}
+
+func TestEmergencyLockoutRecoveryPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not configured; PostgreSQL not verified")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	schema := "auth_recovery_test_" + strings.ToLower(hash(randomToken())[:16])
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); err != nil {
+			t.Errorf("drop PostgreSQL test schema: %v", err)
+		}
+	})
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme == "" {
+		t.Fatal("TEST_DATABASE_URL must be URL syntax")
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	lockoutRecovery(t, func(c *Config) {
+		c.DatabaseURL = u.String()
+		c.FilePath = ""
+	})
+	var exists bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{schema, "rcp_auth_private"}.Sanitize()+" WHERE id=1)").Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("PostgreSQL auth state row missing")
+	}
 }
