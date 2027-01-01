@@ -38,10 +38,6 @@ func uiStateSnapshot(service Service) http.HandlerFunc {
 			respond(w, nil, e)
 			return
 		}
-		if len(b) > 8<<20 {
-			write(w, 422, map[string]string{"error": "browser projection exceeds response budget"})
-			return
-		}
 		h := sha256.Sum256(b)
 		tag := `"` + hex.EncodeToString(h[:]) + `"`
 		w.Header().Set("ETag", tag)

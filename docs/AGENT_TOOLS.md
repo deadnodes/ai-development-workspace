@@ -963,6 +963,29 @@ Read a Feature delivery graph including repository, PR, revision, artifact and d
 
 **Authority:** Read-only evidence; historical reports are not live runtime proof and this does not authorize delivery.
 
+### `GET /api/features/{id}/branch-state` — http_route
+
+Read the latest saved branch state for a Feature's Integrations without commit lists.
+
+**When:** Use when opening Work & history for a Feature.
+
+**Inputs:**
+
+- `id` (string, required): Feature ID path parameter
+
+**Output:** Items with repository, branch, heads, ahead/behind counts, status and observation time; always an array.
+
+**Errors:**
+
+- `NOT_FOUND`: Feature missing or unavailable; refresh scoped context.
+- `VALIDATION`: Invalid Feature ID; supply an exact ID.
+
+**Example:** `GET /api/features/FEATURE/branch-state`
+
+**Related:** `GET /api/features/{id}/context`, `GET /api/integrations/{id}/git`
+
+**Authority:** Read-only saved observations; does not fetch or mutate remote Git.
+
 ### `GET /api/integrations/{id}/context` — http_route
 
 **Same operation:** `mcp_tool:get_integration_context`

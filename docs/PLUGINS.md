@@ -91,7 +91,7 @@ Plain ES modules need no build step. The security policy allows scripts from the
 The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Jira exports `jiraIssues` for the source, read time and error column. Settings shows one list with switches, jobs and connection forms built from fields.
 The first paint waits up to 0.7 seconds for the plugin catalogue and applies a later answer when it comes; later switch changes update the page without a reload. Builds and Delivery sections and requests appear only while their plugin works for the selected Product; Git branches and merge requests remain available.
 
-Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
+Tabs load their own data when opened. `/api/ui-state` no longer carries execution events or branch observations. Branch state loads with Work & history. Above the size limit, the heaviest lists are shortened and named in `projection.truncated`. A gate that looks passed on shortened lists is shown as unknown.
 
 The Feature page opens on Delivery graph. Work & history keeps the goal, decisions, constraints, handoff and worker history. Jira issues has its own tab when keys exist.
 

@@ -107,6 +107,7 @@ func newServer(service Service, options Options, register func(string)) http.Han
 		v, e := service.Resume(r.Context(), r.PathValue("id"))
 		respond(w, v, e)
 	})
+	mux.HandleFunc("GET /api/features/{id}/branch-state", featureBranchState(service))
 	mux.HandleFunc("POST /api/commands", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			write(w, 415, map[string]string{"error": "Use Content-Type: application/json"})
