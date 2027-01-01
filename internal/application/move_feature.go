@@ -655,6 +655,12 @@ func applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, d
 	f := feature(st, c.FeatureID)
 	rewriteMoveFields(reflect.ValueOf(f).Elem(), plan.source.ID, plan.target.ID, repoMap)
 	f.ProductID = plan.target.ID
+	if f.Status == "idea" && plan.source.Owner != plan.target.Owner {
+		// The open request is addressed to the previous owner, who cannot answer
+		// it any more. Withdraw it, so that the new owner can be asked.
+		f.Revision++
+		supersedeIdeaDecisions(st, f, c.Actor, nowUTC())
+	}
 	severMovedDecisionLinks(st, f.ID, plan.target.ID, true)
 	plan.result.Feature = *f
 	for i := range plan.result.Repositories {
