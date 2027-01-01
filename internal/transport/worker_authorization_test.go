@@ -32,7 +32,7 @@ func TestOIDCAndWorkerCredentialsRemainIsolated(t *testing.T) {
 	defer manager.Close()
 	server := httptest.NewServer(New(s, Options{Auth: manager, Token: "control-only", Workers: authority}))
 	defer server.Close()
-	for _, path := range []string{"/api/state", "/api/commands", "/api/backups/export", "/mcp", "/auth/me", "/", "/api/worker/unknown", "/api/worker/claim/", "/api/worker/../commands", "/api/worker/%2e%2e/commands"} {
+	for _, path := range []string{"/api/ui-state", "/api/commands", "/api/backups/export", "/mcp", "/auth/me", "/", "/api/worker/unknown", "/api/worker/claim/", "/api/worker/../commands", "/api/worker/%2e%2e/commands"} {
 		if code := workerHTTP(t, server, path, testWorkerCredential, `{}`); code != 401 {
 			t.Fatalf("worker escaped %s: %d", path, code)
 		}
@@ -47,7 +47,7 @@ func TestOIDCAndWorkerCredentialsRemainIsolated(t *testing.T) {
 			t.Fatalf("OIDC bypass: %d", code)
 		}
 	}
-	request, _ := http.NewRequest("GET", server.URL+"/api/state", nil)
+	request, _ := http.NewRequest("GET", server.URL+"/api/ui-state", nil)
 	request.Header.Set("Authorization", "Bearer "+bootstrap)
 	response, err := server.Client().Do(request)
 	if err != nil {

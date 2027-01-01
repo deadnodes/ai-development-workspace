@@ -49,7 +49,9 @@ for private product artifacts. Never place registry credentials in project knowl
 
 Before applying:
 
-1. Inspect the full operator `/api/state` snapshot; MCP `get_state` is only a bounded navigation index and cannot establish idle operations. Defer while Operations are PENDING or
+1. Check for active Operations with the [bounded query below](#check-active-operations);
+   MCP `get_state` is only a navigation index and cannot establish idle operations.
+   Save the Product and Feature IDs for step 6. Defer while Operations are PENDING or
    RUNNING. Coordinate a short maintenance window so users/agents do not start
    writes between this check and shutdown.
 2. Record maintenance intent and the current image/commit outside the container.
@@ -57,14 +59,46 @@ Before applying:
    contents. Verify the checksum and retain the file outside the container.
 4. Build/pull the candidate before stopping the service.
 5. Stop only the app, take the storage backup below, then replace the app.
-6. Verify health, `/api/state` and a known Feature through MCP `resume`; compare
-   Product/Feature IDs with the pre-update snapshot. Health alone is insufficient.
+6. Verify health, MCP `get_state` and a known Feature through MCP `resume`; compare
+   Product/Feature IDs with the list saved in step 1. Health alone is insufficient.
 7. Record the installed image/commit, backup path and verification result. Refresh
    the browser. Re-run `connect` when the agent instruction kit changed.
 
 The service does not update itself. Daily checking/application is performed by an
 operator agent or external scheduler, according to this runbook. Do not install
 a container auto-updater that bypasses backups and active-operation checks.
+
+### Check active operations
+
+With PostgreSQL, ask the database. The answer covers every Product and stays small
+however long the history is. No rows means no active Operations:
+
+```sh
+docker compose exec -T db psql -U releasecontrol -d releasecontrol -At -c \
+  "SELECT product_id, document->>'kind', document->>'status', count(*)
+     FROM records
+    WHERE kind='operations' AND document->>'status' IN ('PENDING','RUNNING')
+    GROUP BY 1,2,3"
+```
+
+On Kubernetes run the same `SELECT` against the installation's database.
+
+Without database access (for example embedded storage), query each Product:
+
+```sh
+curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" \
+  "http://127.0.0.1:8090/api/ui-state?product_id=PRODUCT_ID" |
+  jq '{truncated: .projection.truncated,
+       active: [.operations[]? | select(.status=="PENDING" or .status=="RUNNING") | {id, kind, status}]}'
+```
+
+This view shows only Products visible to the credential and recent Operations. If
+`truncated` contains `operations`, an older active Operation may be missing.
+Repository-wide Git scans (`REFRESH_REPOSITORY_GIT`) are never listed; they only read.
+
+List IDs with MCP `get_state {}` and `get_state {"product_id":"…"}`, following
+`pagination.next_cursor`. Over HTTP send the same arguments to
+`POST /api/tools/get_state`.
 
 ## Source Compose installation
 

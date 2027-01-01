@@ -40,7 +40,7 @@ var privateMCPReads = map[string]string{
 var privateHTTPReads = map[string]string{
 	"GET /api/plugins":        "Plugins",
 	"GET /api/questions/{id}": "get_question", "GET /api/questions": "list_questions", "GET /api/products/{id}/dependency-graph": "get_dependency_graph", "GET /api/next-work": "next_work", "GET /api/status-overview": "status_overview",
-	"GET /api/state": "State", "GET /api/ui-state": "UIState UIStateProduct UIStateFeature",
+	"GET /api/ui-state":              "UIState UIStateProduct UIStateFeature",
 	"GET /api/products/{id}/context": "ProjectContext", "GET /api/features/{id}/context": "Resume",
 	"GET /api/products/{id}/knowledge/search": "SearchKnowledge", "GET /api/products/{id}/workspace-config": "ExportWorkspace",
 	"GET /api/context/search": "SearchContext", "GET /api/context/excerpt": "ContextExcerpt", "GET /api/context/graph": "GraphNeighbors",

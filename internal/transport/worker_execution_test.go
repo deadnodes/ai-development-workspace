@@ -75,7 +75,7 @@ func workerHTTP(t *testing.T, server *httptest.Server, path, token, body string)
 }
 func TestWorkerChannelIsolationAndTypedClient(t *testing.T) {
 	_, _, server := workerTransportFixture(t)
-	for _, path := range []string{"/api/state", "/api/commands", "/api/backups/export", "/api/backups/restore", "/api/schema", "/mcp", "/"} {
+	for _, path := range []string{"/api/ui-state", "/api/commands", "/api/backups/export", "/api/backups/restore", "/api/schema", "/mcp", "/"} {
 		if code := workerHTTP(t, server, path, testWorkerCredential, `{}`); code != 401 {
 			t.Fatalf("worker escaped %s: %d", path, code)
 		}

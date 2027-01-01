@@ -208,7 +208,7 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("member listed users: %d", w.Code)
 	}
-	if got := call(t, m, nil, "GET", "/api/state", "", nil, token); got.Code != 200 {
+	if got := call(t, m, nil, "GET", "/api/ui-state", "", nil, token); got.Code != 200 {
 		t.Fatalf("issued key rejected: %d %s", got.Code, got.Body.String())
 	}
 	// Revoking the key invalidates browser sessions created by that key.
@@ -603,16 +603,16 @@ func TestDeviceConcurrentRecoveryRevokeLogoutAndRestart(t *testing.T) {
 		t.Fatalf("got %d agents", len(list))
 	}
 	id := list[0].(map[string]any)["id"].(string)
-	if w = call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	if w = call(t, m, f, "POST", "/auth/logout", "{}", human, ""); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	if w = call(t, m, f, "GET", "/api/state", "", human, ""); w.Code != 401 {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", human, ""); w.Code != 401 {
 		t.Fatal("logout session still works")
 	}
-	if w = call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatal("logout revoked independent agent")
 	}
 	if e := m.Close(); e != nil {
@@ -628,7 +628,7 @@ func TestDeviceConcurrentRecoveryRevokeLogoutAndRestart(t *testing.T) {
 		}
 	}
 	m2 := makeManager(t, f, c)
-	if w = call(t, m2, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m2, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatal("agent did not survive restart")
 	}
 	human2 := loginHuman(t, m2, f)
@@ -636,7 +636,7 @@ func TestDeviceConcurrentRecoveryRevokeLogoutAndRestart(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w = call(t, m2, f, "GET", "/api/state", "", nil, token); w.Code != 401 {
+	if w = call(t, m2, f, "GET", "/api/ui-state", "", nil, token); w.Code != 401 {
 		t.Fatal("revoked token accepted")
 	}
 	if w = call(t, m2, f, "POST", "/auth/device/token", tokenBody(d), nil, ""); parseBody(t, w)["error"] != "access_denied" {
@@ -731,7 +731,7 @@ func TestConfigFailsClosedAndWrongKey(t *testing.T) {
 func TestUnauthenticatedBoundaryAndReturnURL(t *testing.T) {
 	f := newIssuer(t)
 	m := makeManager(t, f, configFor(t, f.server.URL))
-	for _, path := range []string{"/api/state", "/api/commands", "/mcp", "/auth/me"} {
+	for _, path := range []string{"/api/ui-state", "/api/commands", "/mcp", "/auth/me"} {
 		w := call(t, m, f, "GET", path, "", nil, "")
 		if w.Code != 401 {
 			t.Fatalf("unauthenticated %s: %d", path, w.Code)

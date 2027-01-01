@@ -45,7 +45,7 @@ func TestScopedHTTPAndMCPUseSameApplicationPolicy(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{"GET", "/api/state", "", 200},
+		{"GET", "/api/ui-state", "", 200},
 		{"GET", "/api/products/private/workspace-config", "", 403},
 		{"POST", "/api/backups/export", "{}", 403},
 		{"POST", "/api/workspaces/import", `{"actor":"admin","configuration":{}}`, 403},
@@ -67,7 +67,7 @@ func TestScopedHTTPAndMCPUseSameApplicationPolicy(t *testing.T) {
 		if res.StatusCode != tc.status {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, res.StatusCode, body)
 		}
-		if tc.path == "/api/state" {
+		if tc.path == "/api/ui-state" {
 			if strings.Contains(string(body), "private") {
 				t.Fatal("HTTP state leak")
 			}
@@ -207,7 +207,7 @@ func TestEmergencySessionTransportGateAndPrivateReads(t *testing.T) {
 	if string(beforeJSON) != string(afterJSON) {
 		t.Fatal("denied requests changed application state")
 	}
-	state := call(http.MethodGet, "/api/state", "", cookie)
+	state := call(http.MethodGet, "/api/ui-state", "", cookie)
 	if state.Code != http.StatusOK || !strings.Contains(state.Body.String(), "shared") || strings.Contains(state.Body.String(), `"id":"private"`) {
 		t.Fatalf("state: %d %s", state.Code, state.Body.String())
 	}
@@ -288,7 +288,7 @@ func TestConfiguredAuthIsMandatoryAndLegacyTokenCannotBypass(t *testing.T) {
 		path, token string
 		status      int
 	}{
-		{"/api/state", "", 401}, {"/api/state", "old-token", 401}, {"/mcp", "", 401}, {"/api/state", "test-bootstrap-token-at-least-32-characters", 200}, {"/", "", 200},
+		{"/api/ui-state", "", 401}, {"/api/ui-state", "old-token", 401}, {"/mcp", "", 401}, {"/api/ui-state", "test-bootstrap-token-at-least-32-characters", 200}, {"/", "", 200},
 	} {
 		req := httptest.NewRequest("GET", "http://localhost"+tc.path, nil)
 		if tc.token != "" {
@@ -313,7 +313,7 @@ func TestConfiguredAuthIsMandatoryAndLegacyTokenCannotBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	localHandler := transport.New(application.New(store), transport.Options{Auth: local, Token: "old-token"})
-	req = httptest.NewRequest("GET", "http://localhost/api/state", nil)
+	req = httptest.NewRequest("GET", "http://localhost/api/ui-state", nil)
 	rec = httptest.NewRecorder()
 	localHandler.ServeHTTP(rec, req)
 	if rec.Code != 401 {

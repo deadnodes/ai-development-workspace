@@ -124,7 +124,7 @@ func TestCurrentPersonRefusalsAndNarrowing(t *testing.T) {
 				token  string
 				want   int
 			}{{"human", cookie, "", tc.human}, {"agent", nil, token, tc.agent}} {
-				w := call(t, m, nil, "GET", "/api/state", "", subject.cookie, subject.token)
+				w := call(t, m, nil, "GET", "/api/ui-state", "", subject.cookie, subject.token)
 				if w.Code != subject.want {
 					t.Fatalf("%s status %d, want %d: %s", subject.name, w.Code, subject.want, w.Body.String())
 				}
@@ -177,19 +177,19 @@ func TestOwnerDeadlineBoundaryAndRevival(t *testing.T) {
 		st.Agents["agent/revival"] = agentRecord{Info: agent{ID: "agent/revival", Products: []string{"p"}, Permissions: []string{"read"}, CreatedAt: now}, Owner: ownerID, Verifier: hash(token)}
 	})
 	m.now = func() time.Time { return clock }
-	if w := call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w := call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("one step before: %d", w.Code)
 	}
 	clock = now.Add(24 * time.Hour)
-	if w := call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 401 || parseBody(t, w)["reason"] != "owner_sign_in_required" {
+	if w := call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 401 || parseBody(t, w)["reason"] != "owner_sign_in_required" {
 		t.Fatalf("at deadline: %d %s", w.Code, w.Body.String())
 	}
 	loginHuman(t, m, f)
-	if w := call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w := call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("sign-in did not revive same key: %d", w.Code)
 	}
 	clock = clock.Add(24 * time.Hour)
-	if w := call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 401 {
+	if w := call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 401 {
 		t.Fatalf("second deadline: %d", w.Code)
 	}
 	code := randomToken()
@@ -202,7 +202,7 @@ func TestOwnerDeadlineBoundaryAndRevival(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("approval did not revive all keys: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -236,7 +236,7 @@ func TestOwnerLimitValidationAndZero(t *testing.T) {
 	m, now := peopleManager(t, "oidc", 0)
 	token, _ := seedPeople(t, m, now)
 	m.now = func() time.Time { return now.Add(100 * 365 * 24 * time.Hour) }
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("zero limit refused key: %d", w.Code)
 	}
 	if w := call(t, m, nil, "GET", "/auth/agents", "", nil, token); w.Code != 403 {
@@ -247,7 +247,7 @@ func TestOwnerLimitValidationAndZero(t *testing.T) {
 func TestAgentWarningWindow(t *testing.T) {
 	m, now := peopleManager(t, "oidc", 24*time.Hour)
 	token, cookie := seedPeople(t, m, now)
-	request := httptest.NewRequest("GET", "https://rcp.example/api/state", nil)
+	request := httptest.NewRequest("GET", "https://rcp.example/api/ui-state", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	deadline := now.Add(24 * time.Hour)
 	window := 6 * time.Hour
@@ -374,7 +374,7 @@ func TestOwnerLimitOffOnResetsIdleSinceOnce(t *testing.T) {
 		t.Fatalf("idle start not reset: %s", first)
 	}
 	active := &Manager{config: c, store: s, now: time.Now}
-	if w := call(t, active, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w := call(t, active, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("old key stopped at limit activation: %d", w.Code)
 	}
 	if err = s.Close(); err != nil {
@@ -435,7 +435,7 @@ func TestUnauthorizedGeneralBytesAndMatchedReasons(t *testing.T) {
 	m, now := peopleManager(t, "oidc", 24*time.Hour)
 	token, _ := seedPeople(t, m, now)
 	request := func(header, cookie string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", "https://rcp.example/api/state", nil)
+		r := httptest.NewRequest("GET", "https://rcp.example/api/ui-state", nil)
 		if header != "" {
 			r.Header.Set("Authorization", header)
 		}
@@ -481,7 +481,7 @@ func TestUnauthorizedGeneralBytesAndMatchedReasons(t *testing.T) {
 			mm, n := peopleManager(t, "oidc", 24*time.Hour)
 			known, _ := seedPeople(t, mm, n)
 			updatePerson(t, mm, tc.mutate)
-			w := call(t, mm, nil, "GET", "/api/state", "", nil, known)
+			w := call(t, mm, nil, "GET", "/api/ui-state", "", nil, known)
 			body := parseBody(t, w)
 			if w.Code != 401 || body["reason"] != tc.reason || body["message"] != tc.message {
 				t.Fatalf("matched reason: %d %#v", w.Code, body)
@@ -489,7 +489,7 @@ func TestUnauthorizedGeneralBytesAndMatchedReasons(t *testing.T) {
 			if tc.reason == "owner_sign_in_required" && body["sign_in_url"] != "https://rcp.example/auth/login" {
 				t.Fatalf("missing sign-in URL: %#v", body)
 			}
-			wrong := call(t, mm, nil, "GET", "/api/state", "", nil, "rcpa_wrong")
+			wrong := call(t, mm, nil, "GET", "/api/ui-state", "", nil, "rcpa_wrong")
 			if parseBody(t, wrong)["reason"] != nil {
 				t.Fatalf("wrong verifier disclosed reason: %s", wrong.Body.String())
 			}
@@ -508,14 +508,14 @@ func TestBuiltinEnableClearsOnlyDisabled(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("builtin disable: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, token); parseBody(t, w)["reason"] != "owner_disabled" {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token); parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("builtin agent did not stop: %s", w.Body.String())
 	}
 	w = call(t, m, nil, "POST", "/auth/users/enable", `{"id":"human/owner"}`, admin, "")
 	if w.Code != 200 {
 		t.Fatalf("builtin enable: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("builtin agent did not resume: %d", w.Code)
 	}
 }
@@ -576,7 +576,7 @@ func TestPeopleEndpointsAndAgentStatuses(t *testing.T) {
 	if w = call(t, m, nil, "GET", "/auth/me", "", ownerCookie, ""); w.Code != 401 {
 		t.Fatalf("disabled session: %d", w.Code)
 	}
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, token); parseBody(t, w)["reason"] != "owner_disabled" {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token); parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("disabled agent: %s", w.Body.String())
 	}
 	w = call(t, m, nil, "GET", "/auth/agents", "", adminCookie, "")
@@ -588,7 +588,7 @@ func TestPeopleEndpointsAndAgentStatuses(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("enable owner: %d", w.Code)
 	}
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("enabled owner agent: %d", w.Code)
 	}
 	updatePerson(t, m, func(st *authState) {
@@ -601,7 +601,7 @@ func TestPeopleEndpointsAndAgentStatuses(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("enable no-access person: %d", w.Code)
 	}
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, token); parseBody(t, w)["reason"] != "owner_no_access" {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token); parseBody(t, w)["reason"] != "owner_no_access" {
 		t.Fatalf("enable cleared no-access: %s", w.Body.String())
 	}
 }
@@ -899,7 +899,7 @@ func TestVersionOneUpgradeSQLiteAndReturn(t *testing.T) {
 				t.Fatal(err)
 			}
 			upgradedManager := &Manager{config: c, store: upgraded, now: time.Now, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(rate.Inf, 1000)}
-			if w := call(t, upgradedManager, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+			if w := call(t, upgradedManager, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 				t.Fatalf("v1 agent stopped: %d %s", w.Code, w.Body.String())
 			}
 			wantSession := 401
@@ -1049,7 +1049,7 @@ func TestVersionOneOIDCUpgradeWithoutUsers(t *testing.T) {
 			}
 			defer s.Close()
 			upgraded := &Manager{config: c, store: s, now: func() time.Time { return now }, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(rate.Inf, 1000)}
-			if w := call(t, upgraded, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+			if w := call(t, upgraded, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 				t.Fatalf("legacy agent unavailable: %d %s", w.Code, w.Body.String())
 			}
 			st, err := s.decode(sqliteAuthBytes(t, c.FilePath))
@@ -1083,7 +1083,7 @@ func TestVersionTwoReadAllowsFutureFieldsButRequiresMaps(t *testing.T) {
 			if _, err := m.store.db.Exec(`UPDATE rcp_auth_private SET payload=$1 WHERE id=1`, payload); err != nil {
 				t.Fatal(err)
 			}
-			w := call(t, m, nil, "GET", "/api/state", "", &http.Cookie{Name: sessionCookie, Value: "dead"}, "")
+			w := call(t, m, nil, "GET", "/api/ui-state", "", &http.Cookie{Name: sessionCookie, Value: "dead"}, "")
 			if w.Code != tc.wantStatus {
 				t.Fatalf("read status %d for %s: %s", w.Code, tc.name, w.Body.String())
 			}
@@ -1209,7 +1209,7 @@ func TestVersionOnePostgresCopyUpgradeAndReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &Manager{config: c, store: upgraded, now: time.Now, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(rate.Inf, 1000)}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("migrated Postgres key: %d", w.Code)
 	}
 	var v2 []byte
@@ -1318,7 +1318,7 @@ func TestOIDCRoleLossAndRegainUsesCurrentPerson(t *testing.T) {
 	if w = call(t, m, f, "GET", "/auth/me", "", first, ""); w.Code != 401 {
 		t.Fatalf("old session retained lost role: %d", w.Code)
 	}
-	if w = call(t, m, f, "GET", "/api/state", "", nil, token); parseBody(t, w)["reason"] != "owner_no_access" {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", nil, token); parseBody(t, w)["reason"] != "owner_no_access" {
 		t.Fatalf("agent retained lost role: %s", w.Body.String())
 	}
 	var firstNoAccess time.Time
@@ -1344,7 +1344,7 @@ func TestOIDCRoleLossAndRegainUsesCurrentPerson(t *testing.T) {
 	})
 	f.claims = nil
 	second := loginHuman(t, m, f)
-	if w = call(t, m, f, "GET", "/api/state", "", nil, token); w.Code != 200 {
+	if w = call(t, m, f, "GET", "/api/ui-state", "", nil, token); w.Code != 200 {
 		t.Fatalf("sign-in did not revive same agent: %d %s", w.Code, w.Body.String())
 	}
 	updatePerson(t, m, func(st *authState) {

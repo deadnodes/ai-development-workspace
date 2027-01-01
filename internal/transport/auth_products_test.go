@@ -134,7 +134,7 @@ func productPost(t *testing.T, m *auth.Manager, next http.Handler, path, cookie,
 
 func productVisible(t *testing.T, m *auth.Manager, next http.Handler, issuer *productIssuer, cookie, key string, want bool) {
 	t.Helper()
-	w := productRequest(t, m, next, issuer, "/api/state", cookie, key)
+	w := productRequest(t, m, next, issuer, "/api/ui-state", cookie, key)
 	if w.Code != 200 {
 		t.Fatalf("state: %d %s", w.Code, w.Body.String())
 	}

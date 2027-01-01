@@ -119,7 +119,7 @@ func TestIntelligenceActualHTTPMCPAndLocalRestart(t *testing.T) {
 	if e != nil || result.IsError {
 		t.Fatalf("MCP draft query failed: %v %+v", e, result)
 	}
-	r, e = http.Get(server.URL + "/api/state")
+	r, e = http.Get(server.URL + "/api/ui-state")
 	if e != nil {
 		t.Fatal(e)
 	}

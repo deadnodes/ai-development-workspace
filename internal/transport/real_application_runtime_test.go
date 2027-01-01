@@ -217,7 +217,7 @@ sys.exit('admitted actual RCP image never became healthy')`, base)
 		if actualCA != fmt.Sprintf("%x", sha1.Sum(blob)) {
 			t.Fatalf("public CA identity mismatch: git=%q expected=%x public_bytes=%d", actualCA, sha1.Sum(blob), len(publicCA))
 		}
-		status, _ := request(base, "GET", "/api/state", nil, false)
+		status, _ := request(base, "GET", "/api/ui-state", nil, false)
 		if status != 401 {
 			t.Fatalf("unprotected runtime API:%d", status)
 		}

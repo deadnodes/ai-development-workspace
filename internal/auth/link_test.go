@@ -115,7 +115,7 @@ func TestLinkPointerPreviewSessionsAgentsAndUnlink(t *testing.T) {
 		t.Fatalf("effective identity: %s", me.Body.String())
 	}
 	for _, token := range []string{"rcpa_old", "rcpa_new"} {
-		w := call(t, m, nil, "GET", "/api/state", "", nil, token)
+		w := call(t, m, nil, "GET", "/api/ui-state", "", nil, token)
 		if w.Code != 200 || parseBody(t, w)["principal"].(map[string]any)["owner"] != linkPersonID {
 			t.Fatalf("linked agent %s: %d %s", token, w.Code, w.Body.String())
 		}
@@ -149,7 +149,7 @@ func TestLinkPointerPreviewSessionsAgentsAndUnlink(t *testing.T) {
 	if w := call(t, m, nil, "GET", "/auth/me", "", accountCookie, ""); w.Code != 200 || parseBody(t, w)["principal"].(map[string]any)["id"] != linkAccount {
 		t.Fatalf("unlinked session: %d %s", w.Code, w.Body.String())
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_old"); w.Code != 200 || parseBody(t, w)["principal"].(map[string]any)["owner"] != linkPersonID {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_old"); w.Code != 200 || parseBody(t, w)["principal"].(map[string]any)["owner"] != linkPersonID {
 		t.Fatalf("old agent: %d %s", w.Code, w.Body.String())
 	}
 	rows, err := m.store.listChanges(context.Background(), 0)
@@ -249,7 +249,7 @@ func TestDisabledOtherLinkAndAdministratorSelfUnlink(t *testing.T) {
 	if w := call(t, m, nil, "GET", "/auth/me", "", &http.Cookie{Name: sessionCookie, Value: "account-session"}, ""); w.Code != 401 {
 		t.Fatalf("disabled link enabled account: %d", w.Code)
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("disabled link agent: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`"}`, admin, ""); w.Code != 200 {
@@ -779,7 +779,7 @@ func TestModeSwitchRefusesOldBrowserSessionsAndKeepsAgentGrace(t *testing.T) {
 	if w := call(t, m, nil, "GET", "/auth/me", "", &http.Cookie{Name: sessionCookie, Value: "provider-browser"}, ""); w.Code != 401 {
 		t.Fatalf("account browser in builtin: %d", w.Code)
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_provider"); w.Code != 200 || len(parseBody(t, w)["principal"].(map[string]any)["permissions"].([]any)) != 1 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_provider"); w.Code != 200 || len(parseBody(t, w)["principal"].(map[string]any)["permissions"].([]any)) != 1 {
 		t.Fatalf("account agent in builtin: %d %s", w.Code, w.Body.String())
 	}
 	c := m.config
@@ -808,7 +808,7 @@ func TestModeSwitchRefusesOldBrowserSessionsAndKeepsAgentGrace(t *testing.T) {
 	if w := call(t, m, nil, "GET", "/auth/me", "", &http.Cookie{Name: sessionCookie, Value: "old-browser"}, ""); w.Code != 401 {
 		t.Fatalf("builtin browser in oidc: %d", w.Code)
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_legacy"); w.Code != 200 || len(parseBody(t, w)["principal"].(map[string]any)["permissions"].([]any)) != 1 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_legacy"); w.Code != 200 || len(parseBody(t, w)["principal"].(map[string]any)["permissions"].([]any)) != 1 {
 		t.Fatalf("builtin agent grace: %d %s", w.Code, w.Body.String())
 	}
 }

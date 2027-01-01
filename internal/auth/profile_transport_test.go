@@ -198,17 +198,17 @@ func TestProviderProfileStaysOutsideProductAndMCPData(t *testing.T) {
 			t.Fatalf("%s leaked profile: %s", label, data)
 		}
 	}
-	status, unauthorized, _ := request("GET", "/api/state", "", nil, "unknown-key")
+	status, unauthorized, _ := request("GET", "/api/ui-state", "", nil, "unknown-key")
 	if status != 401 {
 		t.Fatalf("unknown key %d %s", status, unauthorized)
 	}
 	assertClean("401", unauthorized)
-	status, agentState, _ := request("GET", "/api/state", "", nil, agentToken)
+	status, agentState, _ := request("GET", "/api/ui-state", "", nil, agentToken)
 	if status != 200 {
 		t.Fatalf("agent state %d %s", status, agentState)
 	}
 	assertClean("agent state", agentState)
-	for _, path := range []string{"/api/state", "/api/ui-state?product_id=p", "/api/products/p/context", "/api/features/f/context", "/api/products/p/workspace-config", "/api/context/search?product_id=p&query=profile"} {
+	for _, path := range []string{"/api/ui-state", "/api/ui-state?product_id=p", "/api/products/p/context", "/api/features/f/context", "/api/products/p/workspace-config", "/api/context/search?product_id=p&query=profile"} {
 		status, data, _ := request("GET", path, "", session, "")
 		if status != 200 {
 			t.Fatalf("human %s %d %s", path, status, data)

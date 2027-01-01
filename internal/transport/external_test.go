@@ -21,9 +21,6 @@ type boundaryService struct {
 	queries  chan [2]string
 }
 
-func (s *boundaryService) State(context.Context) (domain.State, error) {
-	return domain.EmptyState(), nil
-}
 func (s *boundaryService) Resume(context.Context, string) (any, error) {
 	return map[string]string{"context": "feature"}, nil
 }

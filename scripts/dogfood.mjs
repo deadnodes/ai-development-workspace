@@ -12,12 +12,15 @@ async function command(action, refs, data) {
   if (!response.ok) throw new Error(JSON.stringify(value));
   return value;
 }
-const response = await fetch(`${endpoint}/api/state`, { headers });
-if (!response.ok) throw new Error(`Cannot read application state: ${response.status}`);
-const state = await response.json();
-const exists = id => Object.values(state).some(rows => Array.isArray(rows) && rows.some(row => row.id === id));
+// One bounded lookup per seed record: 404 means the record is not there yet.
+async function exists(id) {
+  const response = await fetch(`${endpoint}/api/context/excerpt?product_id=rcp&id=${encodeURIComponent(id)}&max_chars=1`, { headers });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`Cannot look up ${id}: ${response.status}`);
+  return true;
+}
 async function create(action, id, refs, data) {
-  if (!exists(id)) await command(action, { id, ...refs }, data);
+  if (!await exists(id)) await command(action, { id, ...refs }, data);
 }
 await create('create_product', 'rcp', {}, { name: 'Release Control Plane', description: 'Semantic development state for humans and autonomous coding agents.' });
 await create('create_feature', 'rcp-bootstrap', { product_id: 'rcp' }, {

@@ -89,7 +89,7 @@ URL должен быть доступен из процесса агента: �
 
 По умолчанию возвращается до 25 карточек; `limit` принимает целое число от 1 до 100. Для продолжения передай `pagination.next_cursor` как `cursor`, сохранив тот же Product/Feature scope. Ответ может содержать меньше `limit` из-за ограничения размера: JSON проекции ≤32 КиБ, полный MCP-результат ≤128 КиБ. Названия ограничены 256 байтами UTF-8; `truncated: true` отмечает сокращение. ID не сокращаются. Cursor задаёт живой порядок по ID, а не фиксирует снимок; это не токен авторизации.
 
-`get_state` не возвращает историю, контекст, логи, результаты проверок, операции или credentials и не подтверждает готовность/деплой. Для деталей используй `get_project_context`, `resume` выбранной Feature и специализированные queries, например `get_operation`; `resume` содержит историю и также может быть большим. Полный экспорт выполняется через operator backup. Автоматический выбор Product использует только MCP `get_state {"limit":2}` и принимает ровно один Product при явно указанном `has_more:false`, корректном scope и pagination. Весь discovery HTTP body (JSON, SSE или ошибка) ограничен 128 КиБ, отдельное SSE-событие также ограничено 128 КиБ; redirects и standalone SSE выключены. При неоднозначности или недоступности bounded metadata укажи `--product-id` явно: fallback к `/api/state` отсутствует. Явный Product сразу проверяется через scoped context (предел 2 МиБ), без запроса списка.
+`get_state` не возвращает историю, контекст, логи, результаты проверок, операции или credentials и не подтверждает готовность/деплой. Для деталей используй `get_project_context`, `resume` выбранной Feature и специализированные queries, например `get_operation`; `resume` содержит историю и также может быть большим. Полный экспорт выполняется через operator backup. Автоматический выбор Product использует только MCP `get_state {"limit":2}` и принимает ровно один Product при явно указанном `has_more:false`, корректном scope и pagination. Весь discovery HTTP body (JSON, SSE или ошибка) ограничен 128 КиБ, отдельное SSE-событие также ограничено 128 КиБ; redirects и standalone SSE выключены. При неоднозначности или недоступности bounded metadata укажи `--product-id` явно: fallback к полному состоянию отсутствует. Явный Product сразу проверяется через scoped context (предел 2 МиБ), без запроса списка.
 
 Основные MCP-вызовы:
 
@@ -148,7 +148,7 @@ Merge requests подключённых GitLab-репозиториев запи
 
 ## 3. API вместо MCP
 
-Схема команд: `GET /api/schema`. Состояние: `GET /api/state`. Контекст: `GET /api/features/{id}/context`.
+Схема команд: `GET /api/schema`. Навигация: `POST /api/tools/get_state` с теми же аргументами, что у MCP `get_state` (`{}` — список Products). Полного экспорта состояния одним GET нет: для архива используй [backup](BACKUP.md). Контекст: `GET /api/features/{id}/context`.
 
 Тот же JSON, что принимает MCP `execute`, отправляется в `POST /api/commands`:
 

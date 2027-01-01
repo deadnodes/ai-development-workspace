@@ -151,7 +151,7 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			} {
 				call(args, true)
 			}
-			// The browser/operator snapshot retains full state and its ETag contract.
+			// The unbounded state export is gone; authorized callers get 404, not history.
 			response, err := http.Get(server.URL + "/api/state")
 			if err != nil {
 				t.Fatal(err)
@@ -161,18 +161,8 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.StatusCode != 200 || !strings.Contains(string(body), "PRIVATE_AUDIT") || response.Header.Get("ETag") == "" {
-				t.Fatal("full HTTP snapshot regressed")
-			}
-			req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/state", nil)
-			req.Header.Set("If-None-Match", response.Header.Get("ETag"))
-			unchanged, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			unchanged.Body.Close()
-			if unchanged.StatusCode != http.StatusNotModified {
-				t.Fatal("HTTP ETag regressed")
+			if response.StatusCode != http.StatusNotFound || len(body) > 1<<10 {
+				t.Fatalf("full HTTP snapshot is served again: %d, %d bytes", response.StatusCode, len(body))
 			}
 		})
 	}

@@ -70,7 +70,7 @@ func TestServiceAgentApprovalIssueAndAudit(t *testing.T) {
 		t.Fatalf("issue: %d %s", w.Code, w.Body.String())
 	}
 	token := parseBody(t, w)["access_token"].(string)
-	w = call(t, m, nil, "GET", "/api/state", "", nil, token)
+	w = call(t, m, nil, "GET", "/api/ui-state", "", nil, token)
 	if w.Code != 200 {
 		t.Fatalf("service key: %d %s", w.Code, w.Body.String())
 	}
@@ -245,7 +245,7 @@ func TestServiceAgentTransferKeepsAndNarrowsKey(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("transfer: %d %s", w.Code, w.Body.String())
 	}
-	w = call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new")
+	w = call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new")
 	if w.Code != 200 || parseBody(t, w)["principal"].(map[string]any)["owner"] != linkOther {
 		t.Fatalf("same key stopped: %d %s", w.Code, w.Body.String())
 	}
@@ -259,7 +259,7 @@ func TestServiceAgentTransferKeepsAndNarrowsKey(t *testing.T) {
 		u.Role = "admin"
 		st.Users[linkOther] = u
 	})
-	w = call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new")
+	w = call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new")
 	if got := parseBody(t, w)["principal"].(map[string]any)["permissions"].([]any); len(got) != 1 || got[0] != "read" {
 		t.Fatalf("key widened: %s", w.Body.String())
 	}
@@ -269,12 +269,12 @@ func TestServiceAgentTransferKeepsAndNarrowsKey(t *testing.T) {
 		u.DisabledAt = &n
 		st.Users[linkOther] = u
 	})
-	w = call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new")
+	w = call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new")
 	if w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("disabled owner key: %d %s", w.Code, w.Body.String())
 	}
 	updatePerson(t, m, func(st *authState) { u := st.Users[linkOther]; u.DisabledAt = nil; st.Users[linkOther] = u })
-	if w = call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new"); w.Code != 200 {
+	if w = call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new"); w.Code != 200 {
 		t.Fatalf("same key did not recover: %d %s", w.Code, w.Body.String())
 	}
 	updatePerson(t, m, func(st *authState) { u := st.Users[linkOther]; u.Role = "member"; st.Users[linkOther] = u })
@@ -284,7 +284,7 @@ func TestServiceAgentTransferKeepsAndNarrowsKey(t *testing.T) {
 	if w := call(t, m, nil, "POST", "/auth/agents/revoke", `{"id":"agent/new"}`, &http.Cookie{Name: sessionCookie, Value: "other-session"}, ""); w.Code != 200 {
 		t.Fatalf("responsible could not revoke: %d %s", w.Code, w.Body.String())
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new"); w.Code != 401 || parseBody(t, w)["reason"] != "agent_revoked" {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new"); w.Code != 401 || parseBody(t, w)["reason"] != "agent_revoked" {
 		t.Fatalf("revoked key works: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -314,7 +314,7 @@ func TestServiceAgentCannotBecomeAdministratorOrSignIn(t *testing.T) {
 		st.Version = 4
 		st.Agents["agent/service"] = agentRecord{Info: agent{ID: "agent/service", Products: []string{"*"}, Permissions: []string{"read", "admin"}, SignIn: true}, Owner: linkAdmin, Verifier: hash("rcpa_service"), Service: true, Purpose: "ops"}
 	})
-	w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_service")
+	w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_service")
 	if w.Code != 200 || strings.Contains(w.Body.String(), `"admin"`) {
 		t.Fatalf("service admin: %d %s", w.Code, w.Body.String())
 	}
@@ -328,7 +328,7 @@ func TestServiceAgentCannotBecomeAdministratorOrSignIn(t *testing.T) {
 	}
 	m.config.Mode = "builtin"
 	m.store.mode = "builtin"
-	w = call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_service")
+	w = call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_service")
 	if w.Code != 200 || strings.Contains(w.Body.String(), `"admin"`) || parseBody(t, w)["principal"].(map[string]any)["service"] != true {
 		t.Fatalf("service rights after mode return: %d %s", w.Code, w.Body.String())
 	}
@@ -365,7 +365,7 @@ func TestServiceAgentStopsForResponsiblePerson(t *testing.T) {
 				tc.mutate(&u, m.now())
 				st.Users[linkAccount] = u
 			})
-			w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_new")
+			w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_new")
 			if w.Code != 401 || parseBody(t, w)["reason"] != tc.reason {
 				t.Fatalf("service did not stop: %d %s", w.Code, w.Body.String())
 			}
@@ -382,7 +382,7 @@ func TestServiceAgentStopsForResponsiblePerson(t *testing.T) {
 		u.LastSignIn = &withinWarning
 		st.Users[linkAccount] = u
 	})
-	r := httptest.NewRequest("GET", "/api/state", nil)
+	r := httptest.NewRequest("GET", "/api/ui-state", nil)
 	r.Header.Set("Authorization", "Bearer rcpa_new")
 	p, _, reason, err := m.authenticate(r)
 	if err != nil || reason != "" || p.AgentAccessWarning == nil || p.AgentAccessWarning.Owner != linkAccount || !strings.Contains(p.AgentAccessWarning.Message, "Ask the responsible person") || strings.Contains(p.AgentAccessWarning.Message, "person who connected") {

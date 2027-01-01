@@ -293,7 +293,7 @@ GET /api/integrations/{id}/git | GET /api/intelligence-tasks/{id} | GET /api/mer
 GET /api/pipelines | GET /api/plugins | GET /api/products/{id}/configuration | GET /api/products/{id}/context | GET /api/products/{id}/dependency-graph
 GET /api/products/{id}/execution-events | GET /api/products/{id}/executions | GET /api/products/{id}/knowledge/search | GET /api/products/{id}/local-checkouts/{checkout}/git | GET /api/products/{id}/supervisor-orchestrators
 GET /api/products/{id}/unlinked-git-commits | GET /api/products/{id}/workspace-config | GET /api/questions | GET /api/questions/{id} | GET /api/repositories/{id}/branches
-GET /api/schema | GET /api/state | GET /api/status-overview | GET /api/statuses | GET /api/tools
+GET /api/schema | GET /api/status-overview | GET /api/statuses | GET /api/tools
 GET /api/ui-state | GET /api/unlinked-work | GET /healthz | POST /api/backups/export | POST /api/backups/restore
 POST /api/code/index | POST /api/commands | POST /api/connections/{id}/test | POST /api/local-git/plan | POST /api/local-git/record
 POST /api/products/{id}/knowledge | POST /api/products/{id}/knowledge/nodes | POST /api/reviews/sync | POST /api/tools/{name} | POST /api/workspaces/import

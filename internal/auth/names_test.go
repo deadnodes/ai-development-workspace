@@ -622,7 +622,7 @@ func TestAgentWarningOmitsOwnerProfile(t *testing.T) {
 	const name, email = "Unique Owner Profile", "unique.owner@example.test"
 	updatePerson(t, m, func(st *authState) { u := st.Users["human/owner"]; u.Name = name; u.Email = email; st.Users[u.ID] = u })
 	m.now = func() time.Time { return now.Add(20 * time.Hour) }
-	r := httptest.NewRequest("GET", "https://rcp.example/api/state", nil)
+	r := httptest.NewRequest("GET", "https://rcp.example/api/ui-state", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	p, _, _, err := m.authenticate(r)
 	if err != nil || p.AgentAccessWarning == nil {
