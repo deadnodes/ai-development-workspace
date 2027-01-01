@@ -24,5 +24,45 @@ const ci=w.document.querySelector('.pipeline-detail');assert.match(ci.textConten
 assert.equal(ci.querySelector('img'),null);assert.equal(ci.querySelector('b'),null);assert.match(ci.textContent,/fix <img src=x onerror=alert\(1\)>/);
 assert.ok(ci.querySelector('[data-copy="feat-1"]')&&ci.querySelector('[data-copy="int-1"]'));
 assert.ok([...ci.querySelectorAll('a')].some(a=>a.href==='https://git.example/org/repo/pulls/7'));
+// Names arriving after the page is open update every build actor without closing it.
+let answerNames;
+w.fetch=(path,options={})=>{calls.push({path,options});if(path==='/auth/names')return new Promise(resolve=>{answerNames=resolve;});return Promise.resolve({ok:true,status:200,json:async()=>page});};
+build.actor='human/builder';deployment.actor='agent/deployer';build.ci_triage.handoffs[0].actor='agent/deployer';
+page.items[0].stages[0].allowed_actions=['close_build'];
+run("authMode='oidc';render()");await tick();
+assert.equal(w.document.querySelector('.pipeline-detail').hidden,false);
+assert.equal(w.document.querySelector('.pipeline-title .meta').textContent,'feature · human/builder');
+assert.ok(calls.some(c=>c.path==='/auth/names'));
+answerNames({ok:true,status:200,json:async()=>({names:{'human/builder':{name:'<b>Builder</b>'},'agent/deployer':{name:'Deploy Bot',owner:'human/owner',owner_name:'Owner'}}})});
+await tick();await tick();
+const named=w.document.querySelector('.pipeline-row');
+const actorRow=(root)=>[...root.querySelectorAll('dt')].find(x=>x.textContent==='Actor')?.nextElementSibling;
+const handoff=[...named.querySelectorAll('li')].find(x=>x.textContent.includes('sess-42'));
+assert.equal(named.querySelector('.pipeline-title .meta').textContent,'feature · <b>Builder</b>');
+assert.equal(named.querySelector('.pipeline-title .meta [title="human/builder"]').textContent,'<b>Builder</b>');
+assert.equal(actorRow(named.querySelector('.pipeline-build')).textContent,'<b>Builder</b>');
+assert.equal(actorRow(named.querySelector('.pipeline-build')).querySelector('[title="human/builder"]').textContent,'<b>Builder</b>');
+assert.equal(actorRow(named.querySelector('.pipeline-deployment')).textContent,'Deploy Bot · Owner');
+assert.equal(actorRow(named.querySelector('.pipeline-deployment')).querySelector('[title="agent/deployer"]').textContent,'Deploy Bot · Owner');
+assert.match(handoff.textContent,/Deploy Bot · Owner/);
+assert.equal(handoff.querySelector('[title="agent/deployer"]').textContent,'Deploy Bot · Owner');
+assert.equal(named.querySelector('b'),null);
+assert.equal(named.querySelector('.pipeline-detail').hidden,false);
+const namedLink=named.querySelector('[data-pipeline-detail]');namedLink.click();assert.equal(named.querySelector('.pipeline-detail').hidden,true);namedLink.click();assert.equal(named.querySelector('.pipeline-detail').hidden,false);
+named.querySelector('[data-pipeline-action="close_build"]').click();assert.ok(named.querySelector('.pipeline-reason'));named.querySelector('.pipeline-reason button[type=button]').click();assert.equal(named.querySelector('.pipeline-reason'),null);
+let copied='';Object.defineProperty(w.navigator,'clipboard',{configurable:true,value:{writeText:async value=>{copied=value;}}});named.querySelector('[data-copy-link]').click();await tick();assert.match(copied,/pipeline_q=build/);
+// Missing and refused names retain the identifier.
+build.actor='human/missing';run('render()');await tick();answerNames({ok:true,status:200,json:async()=>({names:{}})});await tick();await tick();
+assert.equal(w.document.querySelector('.pipeline-title .meta').textContent,'feature · human/missing');
+build.actor='human/refused';run('render()');await tick();answerNames({ok:false,status:403,json:async()=>({})});await tick();await tick();
+assert.equal(w.document.querySelector('.pipeline-title .meta').textContent,'feature · human/refused');
+// Local mode makes no name request; empty actors keep the original row rules.
+const nameCalls=calls.filter(c=>c.path==='/auth/names').length;run("authMode='local';render()");await tick();
+assert.equal(w.document.querySelector('.pipeline-title .meta').textContent,'feature · human/refused');
+assert.equal(calls.filter(c=>c.path==='/auth/names').length,nameCalls);
+build.actor='';deployment.actor='';run('render()');await tick();
+assert.equal(w.document.querySelector('.pipeline-title .meta').textContent,'feature · —');
+assert.equal(actorRow(w.document.querySelector('.pipeline-build')),undefined);
+assert.equal(actorRow(w.document.querySelector('.pipeline-deployment')),undefined);
 fs.writeFileSync(process.env.PIPELINES_SNAPSHOT||'/dev/null',w.document.documentElement.outerHTML);
 await tick();await tick();run("stopPipelines()");await tick();dom.window.close();console.log('Pipelines page renders its independent GET, escapes pipeline data and persists shareable filters.');
