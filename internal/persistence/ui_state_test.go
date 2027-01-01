@@ -38,6 +38,9 @@ func TestUIStateLargeInstallationReadOnly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if len(b) > 8<<20 {
+		t.Fatalf("UI projection exceeds 8 MiB: %d bytes", len(b))
+	}
 	var sizes map[string]json.RawMessage
 	_ = json.Unmarshal(b, &sizes)
 	for k, v := range sizes {
@@ -49,17 +52,12 @@ func TestUIStateLargeInstallationReadOnly(t *testing.T) {
 	if len(out.RuntimeObservations) != 0 || len(out.Events) != 0 || len(out.Memories) != 0 {
 		t.Fatal("unrequested raw history loaded")
 	}
-	if len(b) > 8<<20 {
-		t.Fatal("oversize browser projection")
-	}
 }
 
 func TestUIBudgetIncludesAppendedHistory(t *testing.T) {
 	groups := map[string][]json.RawMessage{"products": {json.RawMessage(`{"id":"p","name":"P"}`)}, "events": {json.RawMessage(`{"id":"e","data":"` + strings.Repeat("x", 8<<20) + `"}`)}}
 	p := uiProjection(domain.UIStateRequest{ProductID: "p"})
-	if e := budgetUIGroups(groups, &p); e != nil {
-		t.Fatal(e)
-	}
+	budgetUIGroups(groups, &p, 0)
 	if len(groups["events"]) != 0 || len(groups["products"]) != 1 || !slices.Contains(p.Truncated, "events") {
 		t.Fatal("appended audit escaped budget or mutable record removed")
 	}
@@ -71,12 +69,132 @@ func TestUIBudgetMarksDroppedMemoryKind(t *testing.T) {
 		"memories": {json.RawMessage(`{"id":"d","kind":"decision","body":"` + strings.Repeat("x", 8<<20) + `"}`)},
 	}
 	p := uiProjection(domain.UIStateRequest{ProductID: "p"})
-	if err := budgetUIGroups(groups, &p); err != nil {
-		t.Fatal(err)
-	}
+	budgetUIGroups(groups, &p, 0)
 	if len(groups["memories"]) != 0 || !slices.Contains(p.Truncated, "memories:decision") || slices.Contains(p.Truncated, "memories") {
 		t.Fatalf("dropped decision truncation: %v", p.Truncated)
 	}
+}
+
+func TestUIBudgetDropsHeaviestAndProtectsSelection(t *testing.T) {
+	t.Run("heaviest and tie", func(t *testing.T) {
+		old := json.RawMessage(`{"id":"old","body":"` + strings.Repeat("x", 4<<20) + `"}`)
+		groups := map[string][]json.RawMessage{
+			"findings":     {old},
+			"integrations": {json.RawMessage(`{"id":"new","body":"` + strings.Repeat("y", 4<<20) + `"}`)},
+			"products":     {json.RawMessage(`{"id":"p"}`)},
+		}
+		backing := groups["findings"]
+		p := uiProjection(domain.UIStateRequest{ProductID: "p"})
+		budgetUIGroups(groups, &p, 0)
+		if len(groups["findings"]) != 0 || len(groups["integrations"]) != 1 || !slices.Equal(p.Truncated, []string{"findings"}) {
+			t.Fatalf("tie did not drop the alphabetically first heaviest kind: %v", p.Truncated)
+		}
+		if backing[0] != nil {
+			t.Fatal("dropped slot retains document bytes")
+		}
+	})
+	t.Run("selected feature", func(t *testing.T) {
+		selected := json.RawMessage(`{"id":"selected","goal":"` + strings.Repeat("s", 5<<20) + `"}`)
+		groups := map[string][]json.RawMessage{
+			"features": {json.RawMessage(`{"id":"old","goal":"` + strings.Repeat("o", 3<<20) + `"}`)},
+			"products": {json.RawMessage(`{"id":"p"}`)},
+		}
+		p := uiProjection(domain.UIStateRequest{ProductID: "p", FeatureID: "selected"})
+		budgetUIGroups(groups, &p, len(selected))
+		groups["features"] = append(groups["features"], selected)
+		if len(groups["features"]) != 1 || uiDocumentID(groups["features"][0]) != "selected" || !slices.Contains(p.Truncated, "features") {
+			t.Fatal("selected feature was dropped or older feature survived")
+		}
+	})
+	t.Run("only protected records", func(t *testing.T) {
+		selected := json.RawMessage(`{"id":"selected","goal":"` + strings.Repeat("s", 5<<20) + `"}`)
+		groups := map[string][]json.RawMessage{"products": {json.RawMessage(`{"id":"p","description":"` + strings.Repeat("p", 5<<20) + `"}`)}}
+		p := uiProjection(domain.UIStateRequest{ProductID: "p", FeatureID: "selected"})
+		budgetUIGroups(groups, &p, len(selected))
+		groups["features"] = append(groups["features"], selected)
+		if len(groups["products"]) != 1 || len(groups["features"]) != 1 || len(p.Truncated) != 0 {
+			t.Fatal("protected records changed")
+		}
+	})
+}
+
+func TestUIStateTrimsLargeOrdinaryCollection(t *testing.T) {
+	uiTestStores(t, func(t *testing.T, store uiTestStore) {
+		ctx := context.Background()
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "Full product"}}
+			st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Selected", Goal: "Full selected goal", Status: "active"}}
+			st.Findings = []domain.Finding{
+				{Meta: domain.Meta{ID: "old", ProductID: "p"}, Title: "Old", Status: "open", Body: strings.Repeat("o", 5<<20)},
+				{Meta: domain.Meta{ID: "new", ProductID: "p"}, Title: "New", Status: "open", Body: strings.Repeat("n", 5<<20)},
+			}
+			st.Environments = []domain.Environment{{Meta: domain.Meta{ID: "small", ProductID: "p"}, Name: "Small environment"}}
+			st.ExecutionEvents = []domain.ExecutionEvent{{ID: "event", ProductID: "p", Reason: "private event"}}
+			st.GitObservations = []domain.GitObservation{{Meta: domain.Meta{ID: "observation", ProductID: "p"}, IntegrationID: "i", RepositoryID: "r", Branch: "work", HeadCommit: "private branch", Status: "unknown"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		out, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p", FeatureID: "f"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(out.Projection.Truncated, "findings") || len(out.Findings) != 1 || out.Findings[0].ID != "new" {
+			t.Fatalf("newest finding not preserved: %v, %d", out.Projection.Truncated, len(out.Findings))
+		}
+		if len(out.Environments) != 1 || out.Environments[0].ID != "small" || len(out.Products) != 1 || out.Products[0].Name != "Full product" || len(out.Features) != 1 || out.Features[0].Goal != "Full selected goal" {
+			t.Fatal("small collection or protected record was removed")
+		}
+		if len(out.ExecutionEvents) != 0 || len(out.GitObservations) != 0 {
+			t.Fatal("omitted histories appeared in UI state")
+		}
+	})
+}
+
+func TestUIStateTrimsLargeOperations(t *testing.T) {
+	uiTestStores(t, func(t *testing.T, store uiTestStore) {
+		ctx := context.Background()
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+			st.Operations = []domain.ExternalOperation{
+				{Meta: domain.Meta{ID: "old", ProductID: "p"}, Kind: "DEPLOY", Status: "SUCCEEDED", Detail: strings.Repeat("o", 4<<20)},
+				{Meta: domain.Meta{ID: "new", ProductID: "p"}, Kind: "DEPLOY", Status: "SUCCEEDED", Detail: strings.Repeat("n", 4<<20)},
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		out, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Operations) != 1 || out.Operations[0].ID != "new" || !slices.Contains(out.Projection.Truncated, "operations") {
+			t.Fatalf("operation byte window: %d operations, truncated %v", len(out.Operations), out.Projection.Truncated)
+		}
+	})
+}
+
+func TestUIStateStopsLargeOperationStepWindow(t *testing.T) {
+	uiTestStores(t, func(t *testing.T, store uiTestStore) {
+		ctx := context.Background()
+		if err := store.Update(ctx, func(st *domain.State) error {
+			st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+			st.Operations = []domain.ExternalOperation{{Meta: domain.Meta{ID: "op", ProductID: "p"}, Kind: "DEPLOY", Status: "SUCCEEDED"}}
+			for _, id := range []string{"old", "new"} {
+				st.OperationSteps = append(st.OperationSteps, domain.OperationStep{Meta: domain.Meta{ID: id, ProductID: "p"}, OperationID: "op", Status: "SUCCEEDED", Evidence: map[string]string{"large": strings.Repeat(id[:1], 4<<20)}})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		out, err := store.ReadUIState(ctx, domain.UIStateRequest{ProductID: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.OperationSteps) != 1 || out.OperationSteps[0].ID != "new" || !slices.Contains(out.Projection.Truncated, "operation_steps") {
+			t.Fatalf("operation step byte window: %d steps, truncated %v", len(out.OperationSteps), out.Projection.Truncated)
+		}
+	})
 }
 
 func TestUIStateMemoryWindowPerKind(t *testing.T) {
@@ -162,7 +280,7 @@ func TestUIStateMemoryWindowPerKind(t *testing.T) {
 }
 
 func TestUIStateOmitsGitObservationHistories(t *testing.T) {
-	for _, collection := range []string{"git_observations", "merge_request_observations", "commit_status_observations"} {
+	for _, collection := range []string{"git_observations", "execution_events", "merge_request_observations", "commit_status_observations"} {
 		if !slices.Contains(uiOmitted, collection) {
 			t.Fatalf("UI state must omit scoped Git history collection %q", collection)
 		}

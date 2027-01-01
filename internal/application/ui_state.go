@@ -43,5 +43,14 @@ func (s *Service) UIState(ctx context.Context, product, feature string) (domain.
 		return domain.UIState{}, err
 	}
 	derive(&out.State)
+	if slices.Contains(out.Projection.Truncated, "checks") || slices.Contains(out.Projection.Truncated, "results") ||
+		slices.Contains(out.Projection.Truncated, "findings") || slices.Contains(out.Projection.Truncated, "external_scopes") {
+		// Missing gate evidence can make a derived pass look authoritative.
+		for i := range out.Gates {
+			if out.Gates[i].Result == "passed" {
+				out.Gates[i].Result = "unknown"
+			}
+		}
+	}
 	return out, nil
 }

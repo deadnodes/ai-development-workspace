@@ -64,6 +64,7 @@ function browserToken(){return authMode==='oidc'||authMode==='builtin'?null:sess
 function requireSignIn(){
  authExpired=true;authPrincipal=null;authCSRF='';authEmergencyUntil='';state={};syncEmergencyNotice();
  if(typeof resetWorkerHistory==='function')resetWorkerHistory();
+ if(typeof resetBranchState==='function')resetBranchState();
  if(typeof resetOwnerWork==='function')resetOwnerWork();
  if(typeof resetPluginPages==='function')resetPluginPages();
  if(typeof invalidateLive==='function')invalidateLive();
@@ -106,6 +107,7 @@ let refreshInFlight=0;
 let refreshAllInFlight=false;
 function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions","settings"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
 async function refresh(){
+ if(typeof refreshBranchState==='function')refreshBranchState();
  if(typeof invalidateOwnerWorkGraphs==='function')invalidateOwnerWorkGraphs();
  if(typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
  if(authExpired){await loadIdentity();if(authExpired)return;}
@@ -186,6 +188,7 @@ function render(preserve=false){
  if(document.activeElement!==$('#product')){paint($('#product'),list(state.products).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')||'<option>No products yet</option>');$('#product').value=productID;}
  paint($('#feature-nav'),sortedFeatures().map(f=>`<a href="#${encodeURIComponent(f.id)}" class="${f.id===featureID()?'active':''}">${esc(f.title)}</a>`).join(''));
  const f=selectedFeature(), route=featureID();if(route!=='settings'&&typeof settingsOpened!=='undefined')settingsOpened=null;$('#breadcrumb').textContent=route==='settings'?'Settings':route==='questions'?'Questions':route==='configuration'?'Product configuration':route==='operations'?'Operations':route==='delivery'?'Environments & delivery':route==='pipelines'?'Pipelines':f?.title||'Overview';$('.nav-overview').classList.toggle('active',!f&&!['operations','delivery','configuration','pipelines','questions','settings'].includes(route));$('.nav-pipelines')?.classList.toggle('active',route==='pipelines');$('.nav-delivery').classList.toggle('active',route==='delivery');$('.nav-operations').classList.toggle('active',route==='operations');$('.nav-questions')?.classList.toggle('active',route==='questions');$('.nav-settings')?.classList.toggle('active',route==='settings');
+ if(typeof syncBranchStateView==='function')syncBranchStateView(f);
  $('.nav-pipelines').hidden=!pipelinePageOn();
  $('.nav-delivery').hidden=!pluginOn('delivery');
  $('#refresh').setAttribute('aria-label',pluginOn('delivery')?'Queue Git, runtime and provider refresh':'Queue Git refresh');
