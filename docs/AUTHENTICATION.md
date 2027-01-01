@@ -280,7 +280,19 @@ agent's own `agent/…` ID as a member. A person who may change that Product can
 add the member. Work assignments and questions continue to identify the
 responsible person. A service agent cannot create a private Product or change
 a Product's visibility, members, or ownership. A shared Product it creates is
-owned by the responsible person. Handover leaves direct private Product
+owned by the responsible person.
+
+A service agent takes work of the responsible person but does not speak for
+them: RCP trusts a personal agent to relay its owner's chat, and a service agent
+has no such chat. It cannot answer questions addressed to the person, relay
+decisions, confirm a filled Feature, name a person in `decided_by`, or use the
+person's rights as Product owner over the work of others. The answer is 403
+`PERSON_REQUIRED`: the person or their personal agent must do it. It can ask
+questions, withdraw its own, mark a Feature not reviewed, and close an owner
+action with a consistent verification result in its own name. Where the owner set
+`idea_promotion` to `agent_allowed`, that setting covers service agents too.
+
+Handover leaves direct private Product
 memberships with the agent key; its preview shows their count.
 
 The encrypted auth record becomes version 4 when the first service agent is

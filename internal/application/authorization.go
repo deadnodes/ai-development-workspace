@@ -376,10 +376,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		if source, target := productByID(st, feature.ProductID), productByID(st, c.ProductID); source != nil && target != nil && source.Visibility == "private" && targetMayReadNonReaders(ctx, st, source, target) {
 			if p, ok := auth.FromContext(ctx); ok {
 				caller := p.ID
-				if p.Kind == "agent" {
+				if p.Kind == "agent" && !p.Service {
 					caller = p.Owner
 				}
-				if caller != source.Owner && !workUserMatches(ctx, source.Owner) {
+				// Showing a private Feature to more people is the owner's decision.
+				if caller != source.Owner && (p.Service || !workUserMatches(ctx, source.Owner)) {
 					return missing("feature", c.FeatureID)
 				}
 			}

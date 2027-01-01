@@ -1375,6 +1375,11 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			if err := validateDecision(&v); err != nil {
 				return nil, err
 			}
+			if v.DecidedBy != "" && v.DecidedBy != c.Actor {
+				if err := requirePersonsWord(ctx); err != nil {
+					return nil, fmt.Errorf("decided_by: %w", err)
+				}
+			}
 			if v.Replaces != "" {
 				old := decisionMemory(st, v.Replaces)
 				if old == nil || old.Kind != "decision" || old.ProductID != m.ProductID {

@@ -40,6 +40,7 @@ type QuestionAnswer struct {
 	OptionID   string `json:"option_id,omitempty"`
 	AnsweredBy string `json:"answered_by"`
 	// AnsweredByUser is the human the answer speaks for (the agent owner for a relayed chat answer).
+	// It is empty when a service agent closed a verified owner action itself.
 	AnsweredByUser string           `json:"answered_by_user,omitempty"`
 	AnsweredAt     time.Time        `json:"answered_at"`
 	Validation     AnswerValidation `json:"validation"`

@@ -200,6 +200,11 @@ func (s *Service) ReviewFeature(ctx context.Context, featureID, actor string, re
 		if err := authorizeScopedMutation(ctx, st, "write", f.ProductID); err != nil {
 			return err
 		}
+		if reviewed {
+			if err := requirePersonsWord(ctx); err != nil {
+				return err
+			}
+		}
 		if reviewed && f.FilledFrom == nil {
 			return invalid("feature was not filled from unlinked work")
 		}
