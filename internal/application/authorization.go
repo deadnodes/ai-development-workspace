@@ -27,6 +27,9 @@ func instanceAdmin(p auth.Principal) bool {
 }
 
 func maySetProductVisibility(ctx context.Context, product *domain.Product) bool {
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.Service {
+		return false
+	}
 	if bootstrapPrincipal(ctx) {
 		return true
 	}
@@ -407,6 +410,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		return ErrNotFound
 	}
 	if c.Action == "create_product" {
+		if p.Kind == "agent" && p.Service {
+			if visibility, _ := c.Data["visibility"].(string); visibility == "private" {
+				return auth.ErrForbidden
+			}
+		}
 		if pr := productByID(st, c.ID); pr != nil && !productVisibleTo(ctx, pr) {
 			return ErrNotFound
 		}

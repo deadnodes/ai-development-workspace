@@ -116,7 +116,7 @@ func (m *Manager) linkPerson(w http.ResponseWriter, r *http.Request, p Principal
 			result = m.linkPreview(st, q.Account, q.Person)
 			return previewOnly
 		}
-		st.Version = 3
+		st.Version = max(st.Version, 3) // never lower a record that already has service agents
 		result = m.linkPreview(st, q.Account, q.Person)
 		return st.appendChange(link.At, current.ID, "link", map[string]any{"account": q.Account, "person": q.Person})
 	})
@@ -289,6 +289,7 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 	}
 	code := ""
 	var result map[string]any
+	serviceTransfer := false
 	err := m.store.update(r.Context(), func(st *authState) error {
 		current, c := m.currentPeopleAdmin(st, r, p)
 		if c != "" {
@@ -304,7 +305,8 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 			code = "agent_revoked"
 			return nil
 		}
-		if m.livingOwner(st, a.Owner) {
+		serviceTransfer = a.Service
+		if !a.Service && m.livingOwner(st, a.Owner) {
 			code = "owner_is_living"
 			return nil
 		}
@@ -313,9 +315,13 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 			return nil
 		}
 		to, _ := m.personRights(st, q.To)
+		if owner, _ := m.resolvePerson(st, a.Owner); a.Service && owner.ID == to.ID {
+			code = "same_person"
+			return nil
+		}
 		products := intersection(a.Info.Products, to.Products)
 		permissions := intersection(a.Info.Permissions, to.Permissions)
-		if to.Role != "admin" {
+		if to.Role != "admin" || a.Service {
 			permissions = removeString(permissions, "admin")
 		}
 		if len(products) == 0 || len(permissions) == 0 {
@@ -346,6 +352,17 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 	if code != "" {
 		m.fail(w, transferStatus(code), code)
 		return
+	}
+	if serviceTransfer {
+		result["private_products"] = nil
+	}
+	if serviceTransfer && m.privateProductCounter != nil {
+		// The counter uses agent membership for service agents and exact ownership
+		// for people. It is read outside the private-auth transaction.
+		count, err := m.privateProductCounter(r.Context(), q.ID)
+		if err == nil {
+			result["private_products"] = count
+		}
 	}
 	jsonResponse(w, 200, result)
 }

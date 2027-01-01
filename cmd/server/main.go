@@ -175,6 +175,7 @@ func run() error {
 	authManager.SetPrivateProductCounter(store.CountPrivateProducts)
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
+	service.ConfigureServiceAgentAttention(authManager)
 	service.ConfigureGitLabProvider(gitlab.New())
 	buildsConfigured := false
 	deliveryConfigured := false

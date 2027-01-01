@@ -45,6 +45,8 @@ type agent struct {
 type agentRecord struct {
 	Info            agent
 	Owner, Verifier string
+	Service         bool   `json:"service,omitempty"`
+	Purpose         string `json:"purpose,omitempty"`
 }
 type userRecord struct {
 	ID   string `json:"id"`
@@ -76,6 +78,8 @@ type authChange struct {
 }
 type device struct {
 	Name, UserHash, Status, AgentID, Owner string
+	Service                                bool
+	Purpose, ApprovedBy                    string
 	Products, Permissions                  []string
 	Expires, LastPoll                      time.Time
 	Interval                               int
@@ -303,6 +307,9 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 			return authState{}, errors.New("invalid auth state schema")
 		}
 		st := authState{Version: 1, Flows: old.Flows, Sessions: map[string]session{}, Agents: old.Agents, Devices: old.Devices, Users: map[string]userRecord{}, Links: map[string]linkRecord{}}
+		if hasServiceAgent(st) {
+			return authState{}, errors.New("invalid auth state schema")
+		}
 		for id, u := range old.Users {
 			st.Users[id] = userRecord{ID: u.ID, Name: u.Name, Role: u.Role, Products: u.Products, ProductsAssigned: true, Permissions: u.Permissions, CreatedAt: u.CreatedAt, DisabledAt: u.DisabledAt}
 		}
@@ -316,13 +323,30 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 	var st authState
 	// A version 2 reader ignores unknown fields and drops them on write. The
 	// first link raises the version so an older program refuses the record.
-	if (envelope.Version != 2 && envelope.Version != 3) || json.Unmarshal(plain, &st) != nil || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil || st.Users == nil {
+	if (envelope.Version != 2 && envelope.Version != 3 && envelope.Version != 4) || json.Unmarshal(plain, &st) != nil || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil || st.Users == nil {
+		return authState{}, errors.New("invalid auth state schema")
+	}
+	if st.Version < 4 && hasServiceAgent(st) {
 		return authState{}, errors.New("invalid auth state schema")
 	}
 	if st.Links == nil {
 		st.Links = map[string]linkRecord{}
 	}
 	return st, nil
+}
+
+func hasServiceAgent(st authState) bool {
+	for _, a := range st.Agents {
+		if a.Service {
+			return true
+		}
+	}
+	for _, d := range st.Devices {
+		if d.Service && (d.Status == "approved" || d.Status == "issued") {
+			return true
+		}
+	}
+	return false
 }
 func (s *privateStore) update(ctx context.Context, fn func(*authState) error) error {
 	apply := func(b []byte) ([]byte, []authChange, error) {
@@ -336,8 +360,13 @@ func (s *privateStore) update(ctx context.Context, fn func(*authState) error) er
 		} else {
 			st.prune(time.Now())
 		}
+		version := st.Version
 		if e = fn(&st); e != nil {
 			return nil, nil, e
+		}
+		// A lower version would make the next read refuse the record for everybody.
+		if st.Version < version {
+			return nil, nil, errors.New("auth state version cannot go down")
 		}
 		encoded, e := s.encode(st)
 		if e != nil {

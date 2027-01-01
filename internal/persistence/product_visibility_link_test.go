@@ -41,6 +41,7 @@ func TestPrivateProductLinkedIdentityAcrossStores(t *testing.T) {
 			person := auth.WithPrincipal(context.Background(), auth.Principal{ID: "human/person000", Kind: "human", FormerIDs: []string{"human/account000"}})
 			account := auth.WithPrincipal(context.Background(), auth.Principal{ID: "human/account000", Kind: "human"})
 			linkedAgent := auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/linked", Kind: "agent", Owner: "human/person000", FormerIDs: []string{"human/account000"}})
+			serviceAgent := auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/service", Kind: "agent", Service: true, Owner: "human/person000", FormerIDs: []string{"human/account000"}})
 			third := auth.WithPrincipal(context.Background(), auth.Principal{ID: "human/third0000", Kind: "human"})
 			unknown := auth.WithPrincipal(context.Background(), auth.Principal{ID: "human/person000", Kind: "unknown"})
 			for _, tc := range []struct {
@@ -51,6 +52,7 @@ func TestPrivateProductLinkedIdentityAcrossStores(t *testing.T) {
 				{"before-link-account", account, map[string]bool{"account-product": true, "member-product": true}},
 				{"linked-person", person, map[string]bool{"person-product": true, "account-product": true, "member-product": true}},
 				{"linked-agent", linkedAgent, map[string]bool{"person-product": true, "account-product": true, "member-product": true}},
+				{"service-agent-without-explicit-membership", serviceAgent, map[string]bool{}},
 				{"unlinked-person", auth.WithPrincipal(context.Background(), auth.Principal{ID: "human/person000", Kind: "human"}), map[string]bool{"person-product": true}},
 				{"after-unlink-account", account, map[string]bool{"account-product": true, "member-product": true}},
 				{"third", third, map[string]bool{"third-product": true}},
@@ -70,6 +72,29 @@ func TestPrivateProductLinkedIdentityAcrossStores(t *testing.T) {
 				if err != nil || count != 1 {
 					t.Fatalf("count for %s = %d, error=%v", owner, count, err)
 				}
+			}
+			if !auth.PersonIDMatches(serviceAgent, "human/person000") || !auth.PersonIDMatches(serviceAgent, "human/account000") {
+				t.Fatal("service work identity lost its responsible person's IDs")
+			}
+			if err := store.Update(context.Background(), func(st *domain.State) error {
+				st.Products[2].Members = []string{"agent/service"}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"person-product", "account-product", "member-product"} {
+				visible, err := store.ReadProductAccess(serviceAgent, id)
+				if err != nil || visible {
+					t.Fatalf("service agent gained implicit private access to %s: visible=%v error=%v", id, visible, err)
+				}
+			}
+			visible, err := store.ReadProductAccess(serviceAgent, "third-product")
+			if err != nil || !visible {
+				t.Fatalf("explicit agent membership did not open private Product: visible=%v error=%v", visible, err)
+			}
+			count, err := store.CountPrivateProducts(serviceAgent, "agent/service")
+			if err != nil || count != 1 {
+				t.Fatalf("service agent private membership count=%d error=%v", count, err)
 			}
 		})
 	}

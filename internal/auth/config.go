@@ -23,6 +23,7 @@ type Principal struct {
 	ID                 string              `json:"id"`
 	Owner              string              `json:"owner"`
 	Kind               string              `json:"kind"`
+	Service            bool                `json:"service,omitempty"`
 	Role               string              `json:"role"`
 	Products           []string            `json:"products"`
 	Permissions        []string            `json:"permissions"`

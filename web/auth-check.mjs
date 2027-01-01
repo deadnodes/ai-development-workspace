@@ -89,6 +89,45 @@ run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p
 run('closeDialog()');
 run("authPrincipal={id:'human/member',kind:'human',role:'member',products:['p'],permissions:['read']};");oidcPaths=[];
 await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));assert.ok(!oidcPaths.includes('/auth/changes'));run('closeDialog()');
+// Service agents have their own administrator section and a handover choice before disablement.
+run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p'],permissions:['read','admin']};authMode='oidc';authExpired=false;");
+const soon=new Date(Date.now()+2*86400000).toISOString(),later=new Date(Date.now()+30*86400000).toISOString();
+const servicePeople=[{id:'human/oidc-admin',kind:'account',role:'admin',living:true},{id:'human/active',kind:'account',name:'Responsible',role:'member',living:true},{id:'human/next',kind:'account',name:'Next owner',role:'member',living:true}];
+const serviceRows=[
+ {id:'agent/later',name:'Later',service:true,purpose:'Scheduled export',owner:'human/active',status:'active',stops_at:later,products:['p']},
+ {id:'agent/soon',name:'Soon',service:true,purpose:'<img src=x onerror=alert(1)>',owner:'human/active',status:'active',stops_at:soon,products:['p']},
+ {id:'agent/stopped',name:'<svg onload=alert(1)>',service:true,purpose:'Stopped export',owner:'human/active',status:'owner_disabled',owner_living:false,stopped_at:soon,products:['p']},
+ {id:'agent/personal',name:'Personal',owner:'human/oidc-admin',status:'active',products:['p']}
+];
+const serviceCalls=[];
+window.fetch=async(path,options={})=>{
+ const body=options.body?JSON.parse(options.body):null;serviceCalls.push({path,body});
+ return {ok:true,status:200,json:async()=>path==='/auth/agents'?{agents:serviceRows,owner_max_idle_seconds:30*86400}:path==='/auth/users'?{users:servicePeople}:path==='/auth/agents/transfer'&&body?.preview?{products:['p'],permissions:['read'],private_products:2}:path==='/auth/changes'?{changes:[]}:{ok:true}};
+};
+await run('showAccount()');
+assert.equal(document.querySelector('#fields img'),null);assert.equal(document.querySelector('#fields svg'),null);
+assert.equal(document.querySelectorAll('#account-agents .row').length,1);assert.equal(document.querySelectorAll('#orphan-agents .row').length,0);
+assert.deepEqual([...document.querySelectorAll('#service-agents .row')].map(x=>x.querySelector('strong').textContent),['<svg onload=alert(1)>','Soon','Later']);
+assert.match(document.querySelector('#service-agents').textContent,/Stopped on .*: Owner disabled/);assert.match(document.querySelectorAll('#service-agents .row')[1].textContent,/Stops soon: .* unless the responsible person signs in/);assert.match(document.querySelectorAll('#service-agents .row')[2].textContent,/Stops on /);
+assert.ok(document.querySelector('[data-service-revoke="agent/soon"]'));assert.ok(document.querySelector('[data-transfer-agent="agent/soon"]'));
+document.querySelector('[data-disable-user="human/active"]').click();
+assert.match(document.querySelector('#fields').textContent,/stop.*at once.*Hand them over first/s);
+assert.equal(document.querySelector('#fields img'),null);assert.equal(serviceCalls.filter(x=>x.path==='/auth/users/disable').length,0);
+document.querySelector('[data-disable-handover="agent/soon"]').click();
+assert.equal(document.querySelector('[name="transfer-to"][value="human/active"]'),null);
+document.querySelector('[name="transfer-to"][value="human/next"]').click();await document.querySelector('#save').onclick();
+assert.match(document.querySelector('#fields').textContent,/Private Products that name this agent: 2/);
+assert.match(document.querySelector('#fields').textContent,/does not inherit their private Products/);
+await document.querySelector('#save').onclick();
+assert.deepEqual(serviceCalls.filter(x=>x.path==='/auth/agents/transfer').at(-1).body,{id:'agent/soon',to:'human/next',preview:false});
+document.querySelector('[data-disable-user="human/active"]').click();await document.querySelector('#save').onclick();
+assert.deepEqual(serviceCalls.filter(x=>x.path==='/auth/users/disable').at(-1).body,{id:'human/active'});
+run("authPrincipal={id:'human/active',kind:'human',role:'member',products:['p'],permissions:['read']};");
+window.fetch=async(path)=>({ok:true,status:200,json:async()=>path==='/auth/agents'?{agents:[serviceRows[1]]}:{ok:true}});
+await run('showAccount()');assert.equal(document.querySelector('#service-agents'),null);
+assert.match(document.querySelector('#account-agents').textContent,/Service agent.*<img src=x onerror=alert\(1\)>/s);
+assert.equal(document.querySelector('#account-agents img'),null);assert.ok(document.querySelector('[data-revoke-agent="agent/soon"]'));
+run('closeDialog()');
 // Link and transfer require a preview of the selected pair and render all server text as text.
 run("authPrincipal={id:'human/current-account',kind:'human',role:'admin',products:['*'],permissions:['admin']};authMode='oidc';authExpired=false;");
 const linkPerson='human/abcdefgh',sameAccount='human/'+'x'.repeat(43),otherAccount='human/'+'y'.repeat(43);
@@ -108,7 +147,7 @@ window.fetch=async(path,options={})=>{
  if(path==='/auth/people/link'&&body?.preview){if(linkRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};return {ok:true,status:200,json:async()=>({person:{id:linkPerson,name:'<b>Old</b>'},account:{id:body.account,name:'<img src=x onerror=alert(1)>',email:'shared@example.test'},role:'admin',products:['p'],permissions:['read','admin'],disabled:true,agents:[{id:'agent/orphan',name:'<svg onload=alert(1)>',from:'person',status:'owner_disabled'}],private_products:{person:null,account:2}})};}
  if(path==='/auth/agents/transfer'&&body?.preview)return transferRefusal?{ok:false,status:409,json:async()=>({error:'owner_is_living'})}:{ok:true,status:200,json:async()=>({products:['p'],permissions:['read']})};
  if(path==='/auth/users/disable'&&disableRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};
- if(path==='/auth/agents')return {ok:true,status:200,json:async()=>({agents:[linkAgent]})};
+ if(path==='/auth/agents')return {ok:true,status:200,json:async()=>({agents:[linkAgent,{id:'agent/night',name:'Night <b>build</b>',service:true,purpose:'Build',owner:'human/linked-old',owner_living:true,status:'active',products:['p']}]})};
  if(path==='/auth/users')return {ok:true,status:200,json:async()=>({users:linkUsers})};
  if(path==='/auth/changes')return {ok:true,status:200,json:async()=>({changes:[{id:2,at:'2027-01-02T00:00:00Z',by_id:sameAccount,action:'link',details:{account:sameAccount,person:linkPerson}},{id:1,at:'2027-01-01T00:00:00Z',by_id:otherAccount,action:'revoke',details:{id:'agent/<bad>'}}]})};
  if(path==='/auth/names')return {ok:true,status:200,json:async()=>({names:{}})};
@@ -141,7 +180,7 @@ assert.match(document.querySelector('#fields').textContent,/stays disabled/);ass
 await document.querySelector('#save').onclick();
 assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/people/link').at(-1).body,{account:sameAccount,person:linkPerson,preview:false});
 document.querySelector(`[data-unlink-account="${linkedAccount}"]`).click();
-assert.match(document.querySelector('#fields').textContent,/keep working until/);assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,0);
+assert.match(document.querySelector('#fields').textContent,/service agents stop at once, because nobody answers for them: Night <b>build<\/b>\. Hand them over/);assert.match(document.querySelector('#fields').textContent,/keep working until/);assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,0);
 assert.equal(document.querySelector('#unlink-disable').checked,false);document.querySelector('#unlink-disable').click();
 disableRefusal=true;await document.querySelector('#save').onclick();assert.equal(document.querySelector('#form-error').textContent,'outside_your_products');
 disableRefusal=false;await document.querySelector('#save').onclick();

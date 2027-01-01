@@ -3877,7 +3877,7 @@ Cancel a queued native worker check job.
 
 **Same operation:** `http_route:GET /api/attention`
 
-Read failed/blocked operations and other product-scoped attention items.
+Read failed/blocked operations and other product-scoped attention items, including service-agent stops for current OIDC administrators.
 
 **When:** Use during resume or after an operation reports an error; open each referenced record for detail.
 
@@ -3885,7 +3885,7 @@ Read failed/blocked operations and other product-scoped attention items.
 
 - `product_id` (string, required): Product scope
 
-**Output:** Attention items with operation/context references.
+**Output:** Attention items with operation/context references; only current OIDC administrators see service-agent stop warnings.
 
 **Errors:**
 

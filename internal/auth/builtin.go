@@ -86,7 +86,7 @@ func builtinLoginInvalidToken(w http.ResponseWriter, ret string) {
 
 func (m *Manager) builtinSignInPrincipal(st *authState, token string) (Principal, string, bool) {
 	for id, a := range st.Agents {
-		if a.Info.RevokedAt != nil || !a.Info.SignIn || !equal(a.Verifier, hash(token)) {
+		if a.Service || a.Info.RevokedAt != nil || !a.Info.SignIn || !equal(a.Verifier, hash(token)) {
 			continue
 		}
 		p := m.sessionPrincipal(st, session{PersonID: a.Owner, KeyID: id})
@@ -105,7 +105,7 @@ func (m *Manager) createBuiltinSession(ctx context.Context, token, keyID string,
 	err := m.store.update(ctx, func(st *authState) error {
 		if keyID != "" {
 			current, currentKeyID, ok := m.builtinSignInPrincipal(st, token)
-			if !ok || currentKeyID != keyID || current.ID != principal.ID || current.Owner != principal.Owner || current.Role != principal.Role || !sameStrings(current.Products, principal.Products) || !sameStrings(current.Permissions, principal.Permissions) {
+			if !ok || currentKeyID != keyID || current.ID != principal.ID || current.Owner != principal.Owner || current.Service != principal.Service || current.Role != principal.Role || !sameStrings(current.Products, principal.Products) || !sameStrings(current.Permissions, principal.Permissions) {
 				valid = false
 				return nil
 			}

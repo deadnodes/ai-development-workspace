@@ -154,8 +154,18 @@ func (m *Manager) agentPrincipal(st *authState, a agentRecord, now time.Time) (P
 	if deadline != nil && !now.Before(*deadline) {
 		return Principal{}, "owner_sign_in_required"
 	}
-	p := Principal{ID: a.Info.ID, Owner: u.ID, Kind: "agent", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions), FormerIDs: u.FormerIDs}
-	if u.Role != "admin" {
+	if a.Service {
+		// The builtin administrator is virtual: its stored record may be disabled.
+		if stored, ok := st.Users[a.Owner]; ok && stored.DisabledAt != nil {
+			return Principal{}, "owner_disabled"
+		}
+		// An unlinked person has no account that could answer for the agent.
+		if m.config.Mode == "oidc" && !m.livingOwner(st, a.Owner) {
+			return Principal{}, "owner_no_access"
+		}
+	}
+	p := Principal{ID: a.Info.ID, Owner: u.ID, Kind: "agent", Service: a.Service, Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions), FormerIDs: u.FormerIDs}
+	if u.Role != "admin" || a.Service {
 		p.Permissions = removeString(p.Permissions, "admin")
 	}
 	if deadline != nil {
@@ -165,7 +175,11 @@ func (m *Manager) agentPrincipal(st *authState, a agentRecord, now time.Time) (P
 		}
 		if !now.Before(deadline.Add(-window)) {
 			link := m.config.PublicURL + "/auth/login"
-			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: u.ID, SignInURL: link, Message: fmt.Sprintf("This agent and all other agents of the same person stop at %s. Ask the person who connected this agent to open %s and sign in before that.", deadline.Format(time.RFC3339), link)}
+			who := "the person who connected this agent"
+			if a.Service {
+				who = "the responsible person"
+			}
+			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: u.ID, SignInURL: link, Message: fmt.Sprintf("This agent and all other agents of the same person stop at %s. Ask %s to open %s and sign in before that.", deadline.Format(time.RFC3339), who, link)}
 		}
 	}
 	return p, ""
@@ -193,7 +207,7 @@ func (m *Manager) sessionPrincipal(st *authState, s session) Principal {
 	if s.KeyID != "" {
 		a, ok := st.Agents[s.KeyID]
 		owner, _ := m.resolvePerson(st, a.Owner)
-		if !ok || a.Info.RevokedAt != nil || !a.Info.SignIn || owner.ID != u.ID {
+		if !ok || a.Service || a.Info.RevokedAt != nil || !a.Info.SignIn || owner.ID != u.ID {
 			return Principal{}
 		}
 		p.Products = intersection(a.Info.Products, u.Products)

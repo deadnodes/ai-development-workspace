@@ -813,7 +813,7 @@ func TestModeSwitchRefusesOldBrowserSessionsAndKeepsAgentGrace(t *testing.T) {
 	}
 }
 
-func TestVersionThreeBoundary(t *testing.T) {
+func TestVersionFourBoundary(t *testing.T) {
 	m, _ := linkFixture(t)
 	if err := m.store.update(context.Background(), func(st *authState) error { st.Version = 3; return nil }); err != nil {
 		t.Fatal(err)
@@ -829,7 +829,13 @@ func TestVersionThreeBoundary(t *testing.T) {
 	if err := m.store.update(context.Background(), func(st *authState) error { st.Version = 4; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.store.update(context.Background(), func(st *authState) error { return nil }); err != nil {
+		t.Fatal("version 4 refused", err)
+	}
+	if err := m.store.update(context.Background(), func(st *authState) error { st.Version = 5; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.store.update(context.Background(), func(st *authState) error { return nil }); err == nil {
-		t.Fatal("version 4 accepted")
+		t.Fatal("version 5 accepted")
 	}
 }

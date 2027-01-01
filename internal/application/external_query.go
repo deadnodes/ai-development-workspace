@@ -923,6 +923,13 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		// Git branch drift is read-only context, not an Operations task. It is
 		// available through get_git_state / the feature graph; a concrete deploy
 		// operation still performs its own freshness and divergence checks.
+		if s.serviceAgentAttention != nil {
+			warnings, err := s.serviceAgentAttention.ServiceAgentAttention(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, warnings...)
+		}
 		sort.Slice(items, func(i, j int) bool { return items[i]["id"].(string) < items[j]["id"].(string) })
 		return items, nil
 	}

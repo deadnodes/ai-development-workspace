@@ -29,7 +29,11 @@ type Store interface {
 	Read(context.Context) (domain.State, error)
 	Update(context.Context, func(*domain.State) error) error
 }
+type ServiceAgentAttentionProvider interface {
+	ServiceAgentAttention(context.Context, string) ([]map[string]any, error)
+}
 type Service struct {
+	serviceAgentAttention    ServiceAgentAttentionProvider
 	historyPausedUntil       map[string]time.Time // by connection; only the history loop uses it
 	branchFailures           *branchFailureLog
 	standalone               bool
@@ -55,6 +59,10 @@ type Service struct {
 	plugins                 []plugin.Plugin
 	pluginRuntime           *pluginRuntime
 	workerID                string
+}
+
+func (s *Service) ConfigureServiceAgentAttention(provider ServiceAgentAttentionProvider) {
+	s.serviceAgentAttention = provider
 }
 
 // ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
@@ -959,6 +967,12 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 		v.IdeaPromotion = "ask_owner"
 		v.Owner, _ = auth.PrivateProductViewer(ctx)
+		if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.Service {
+			if v.Visibility == "private" {
+				return nil, auth.ErrForbidden
+			}
+			v.Owner = principal.Owner
+		}
 		if v.Visibility == "private" && auth.IsLocalAdmin(ctx) {
 			v.Owner = "local"
 		}
