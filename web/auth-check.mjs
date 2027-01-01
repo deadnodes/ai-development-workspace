@@ -137,7 +137,7 @@ const linkedAccount='human/'+'z'.repeat(43);
 const linkUsers=[
  {id:linkPerson,kind:'builtin',name:'<img src=x onerror=alert(1)>',email:'shared@example.test',role:'member',products:['p'],products_assigned:true,permissions:['read'],living:false},
  {id:'human/admin',kind:'builtin',role:'member',products:[],permissions:['read'],living:false},
- {id:otherAccount,kind:'account',name:'Other',email:'other@example.test',last_sign_in:'2027-01-01T00:00:00Z',living:true},
+ {id:otherAccount,kind:'account',name:'Other',provider:'Google',email:'other@example.test',last_sign_in:'2027-01-01T00:00:00Z',living:true},
  {id:sameAccount,kind:'account',name:'Other',email:'shared@example.test',last_sign_in:'2027-01-02T00:00:00Z',living:true},
  {id:'human/linked-old',kind:'builtin',name:'Already linked',stops_at_after_unlink:'2999-01-01T00:00:00Z',linked_account:{id:linkedAccount,name:'Linked',email:'linked@example.test'},living:true}
 ];
@@ -155,7 +155,7 @@ window.fetch=async(path,options={})=>{
  return {ok:true,status:200,json:async()=>({ok:true})};
 };
 await run('showAccount()');
-assert.match(document.querySelector('#account-users').textContent,/Builtin administrator/);
+assert.match(document.querySelector('#account-users').textContent,/Builtin administrator/);assert.match(document.querySelector('#account-users').textContent,/Last sign-in: [^·]+ · Google/);
 assert.match(document.querySelector('#account-users').textContent,/No account/);
 assert.ok(document.querySelector(`[data-unlink-account="${linkedAccount}"]`));
 assert.equal(document.querySelector('#account-users img'),null);

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"releasecontrol/internal/sqlitefile"
 )
@@ -70,6 +69,8 @@ type Config struct {
 	EmergencyToken                                     string `json:"-"`
 	SessionTTL                                         time.Duration
 	OwnerMaxIdle                                       *time.Duration
+	// Providers replaces the single provider fields above when it is not empty.
+	Providers []ProviderConfig
 }
 
 func (c Config) String() string       { return "auth.Config{mode=" + c.Mode + "}" }
@@ -86,20 +87,23 @@ func ConfigFromEnvForData(domainPath string) (Config, error) {
 		if c.Mode == "builtin" {
 			return c, errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
 		}
-		c.Scopes = strings.Fields(raw)
-		badSeparator := false
-		for _, r := range raw {
-			if unicode.IsSpace(r) && r != ' ' {
-				badSeparator = true
-			}
+		var err error
+		if c.Scopes, err = parseScopes("RCP_OIDC_SCOPES", raw); err != nil {
+			return c, err
 		}
-		if badSeparator || len(c.Scopes) == 0 {
-			return c, errors.New("RCP_OIDC_SCOPES must be space-separated printable scopes containing openid")
+	}
+	if names := csv(os.Getenv("RCP_OIDC_PROVIDERS")); len(names) != 0 && c.Mode != "local" {
+		if c.Mode == "builtin" {
+			return c, errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
+		}
+		var err error
+		if c.Providers, err = providersFromEnv(names); err != nil {
+			return c, err
 		}
 	}
 	if c.Mode == "" {
 		c.Mode = "local"
-		if c.IssuerURL != "" || c.ClientID != "" || c.PublicURL != "" {
+		if len(c.Providers) != 0 || c.IssuerURL != "" || c.ClientID != "" || c.PublicURL != "" {
 			return c, errors.New("RCP_AUTH_MODE=oidc must be explicit when OIDC/public URL is configured")
 		}
 	}
@@ -171,25 +175,14 @@ func (c Config) validate() error {
 		if len(c.EmergencyToken) < 32 {
 			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must contain at least 32 random characters")
 		}
-		if equal(hash(c.EmergencyToken), hash(c.BootstrapToken)) || equal(hash(c.EmergencyToken), hash(c.ClientSecret)) {
-			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must differ from other credentials")
+		others := []string{c.BootstrapToken}
+		for _, p := range c.providers() {
+			others = append(others, p.ClientSecret)
 		}
-	}
-	if len(c.Scopes) != 0 {
-		seen := map[string]bool{}
-		for _, scope := range c.Scopes {
-			if scope == "" || seen[scope] {
-				return errors.New("RCP_OIDC_SCOPES contains an empty or duplicate scope")
+		for _, other := range others {
+			if equal(hash(c.EmergencyToken), hash(other)) {
+				return errors.New("RCP_AUTH_EMERGENCY_TOKEN must differ from other credentials")
 			}
-			for _, ch := range scope {
-				if ch < '!' || ch > '~' || ch == '"' || ch == '\'' || ch == '\\' {
-					return errors.New("RCP_OIDC_SCOPES contains an invalid scope")
-				}
-			}
-			seen[scope] = true
-		}
-		if !seen["openid"] {
-			return errors.New("RCP_OIDC_SCOPES requires openid")
 		}
 	}
 	if c.Mode != "oidc" && c.OwnerMaxIdle != nil {
@@ -206,7 +199,12 @@ func (c Config) validate() error {
 	}
 	urls := map[string]string{"RCP_PUBLIC_URL": c.PublicURL}
 	if c.Mode == "oidc" {
-		urls["RCP_OIDC_ISSUER_URL"] = c.IssuerURL
+		if err := c.validateNamed(); err != nil {
+			return err
+		}
+		for _, p := range c.providers() {
+			urls[p.env("ISSUER_URL")] = p.IssuerURL
+		}
 	}
 	for name, raw := range urls {
 		u, e := url.Parse(raw)
@@ -218,7 +216,7 @@ func (c Config) validate() error {
 		}
 	}
 	if c.Mode == "builtin" {
-		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || len(c.Scopes) != 0 || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
+		if len(c.Providers) != 0 || c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || len(c.Scopes) != 0 || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
 			return errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
 		}
 		if len(c.EncryptionKey) != 32 || len(c.BootstrapToken) < 32 || (c.DatabaseURL == "" && c.FilePath == "") {
@@ -229,8 +227,13 @@ func (c Config) validate() error {
 		}
 		return nil
 	}
-	if c.ClientID == "" || len(c.EncryptionKey) != 32 || (len(c.AllowedRoles) == 0 && len(c.AdminRoles) == 0) {
-		return errors.New("OIDC mode requires client ID, 32-byte encryption key and allowed/admin roles")
+	for _, p := range c.providers() {
+		if err := p.validate(); err != nil {
+			return err
+		}
+	}
+	if len(c.EncryptionKey) != 32 {
+		return errors.New("OIDC mode requires a 32-byte encryption key")
 	}
 	if c.DatabaseURL == "" && c.FilePath == "" {
 		return errors.New("OIDC mode requires DATABASE_URL or a separate RCP_AUTH_FILE")

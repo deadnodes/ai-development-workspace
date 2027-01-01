@@ -51,7 +51,7 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 				if builtinPersonID(id) {
 					kind = "builtin"
 				}
-				row := map[string]any{"id": u.ID, "kind": kind, "name": u.Name, "email": u.Email, "role": u.Role, "products": u.Products, "products_assigned": m.config.Mode == "builtin" || u.ProductsAssigned, "permissions": u.Permissions, "created_at": u.CreatedAt, "disabled_at": u.DisabledAt, "last_sign_in": u.LastSignIn, "no_access_at": u.NoAccessAt, "confirmed": u.LastSignIn != nil, "living": m.livingOwner(st, id)}
+				row := map[string]any{"id": u.ID, "kind": kind, "name": u.Name, "email": u.Email, "provider": u.Provider, "role": u.Role, "products": u.Products, "products_assigned": m.config.Mode == "builtin" || u.ProductsAssigned, "permissions": u.Permissions, "created_at": u.CreatedAt, "disabled_at": u.DisabledAt, "last_sign_in": u.LastSignIn, "no_access_at": u.NoAccessAt, "confirmed": u.LastSignIn != nil, "living": m.livingOwner(st, id)}
 				if m.config.Mode == "oidc" && kind == "builtin" {
 					if accountID := m.linkedAccount(st, id); accountID != "" {
 						account := st.Users[accountID]

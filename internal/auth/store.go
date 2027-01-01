@@ -22,6 +22,7 @@ import (
 type loginFlow struct {
 	Nonce, Verifier, ReturnTo string
 	Expires                   time.Time
+	Provider                  string `json:",omitempty"`
 }
 type session struct {
 	PersonID string
@@ -54,7 +55,9 @@ type userRecord struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Optional in version 2: old replicas may drop Email; the next sign-in fills it again.
-	Email            string     `json:"email,omitempty"`
+	Email string `json:"email,omitempty"`
+	// Label of the provider at the last sign-in; display only, kept like Email.
+	Provider         string     `json:"provider,omitempty"`
 	Role             string     `json:"role"`
 	Products         []string   `json:"products"`
 	ProductsAssigned bool       `json:"products_assigned"`
