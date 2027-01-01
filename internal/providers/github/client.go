@@ -216,9 +216,29 @@ func (p *Provider) do(ctx context.Context, method, target, auth string, input an
 		return nil, nil, res.StatusCode, errors.New("provider response unreadable or oversized")
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return b, res.Header, res.StatusCode, &APIError{Status: res.StatusCode, Operation: method}
+		err := error(&APIError{Status: res.StatusCode, Operation: method})
+		if wait, limited := rateLimit(res.StatusCode, res.Header, p.now()); limited {
+			err = &delivery.RateLimitError{RetryAfter: wait, Err: err}
+		}
+		return b, res.Header, res.StatusCode, err
 	}
 	return b, res.Header, res.StatusCode, nil
+}
+
+// rateLimit tells a rate limit from a missing permission: GitHub answers 403 to
+// both. The wait is at most 15 minutes, then the caller asks again.
+func rateLimit(status int, header http.Header, now time.Time) (time.Duration, bool) {
+	after := header.Get("Retry-After")
+	if status != http.StatusTooManyRequests && (status != http.StatusForbidden || after == "" && header.Get("X-RateLimit-Remaining") != "0") {
+		return 0, false
+	}
+	wait := time.Minute
+	if seconds, err := strconv.Atoi(after); err == nil {
+		wait = time.Duration(min(max(seconds, 1), 900)) * time.Second
+	} else if reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		wait = time.Unix(reset, 0).Sub(now)
+	}
+	return min(max(wait, time.Second), 15*time.Minute), true
 }
 func (p *Provider) token(ctx context.Context, c delivery.Connection) (string, error) {
 	base, e := apiBase(c)

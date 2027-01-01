@@ -77,6 +77,19 @@ const b=browser();try{
  const refused=b.w.document.querySelector('[data-plugin-switch=installation]');refused.checked=true;refused.dispatchEvent(new b.w.Event('change',{bubbles:true}));await settle();
  assert.equal(b.w.document.querySelector('[data-plugin-switch=installation]').checked,false);assert.match(b.w.document.querySelector('#notice').textContent,/Switch refused by server/);
 }finally{b.dom.window.close();}
+const hosts=browser();try{
+ const host=(id,title,fields,over={})=>({id,title,about:'Repositories.',installation_on:true,product_on:true,can_set_installation:true,can_set_product:true,connection_kinds:[{kind:id,title,action:`create_${id}_connection`,fields}],existing_connections:[{id:`${id}-1`,name:`Saved ${title}`,url:'https://host.example'}],...over});
+ const github=host('github','GitHub',[{name:'name',label:'Name',required:true},{name:'app_id',label:'App ID',type:'integer',required:true},{name:'installation_id',label:'Installation ID',type:'integer',required:true},{name:'api_url',label:'API URL'}]);
+ const gitlab=host('gitlab','GitLab',[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true},{name:'token_ref',label:'Token reference',required:true}]);
+ hosts.setRows([github,gitlab]);await settle();await hosts.run('refreshPlugins()');hosts.run('render(true)');
+ const doc=hosts.w.document,form=id=>doc.querySelector(`[data-plugin-connection=${id}]`),send=async(id,values)=>{for(const [name,value] of Object.entries(values))form(id).querySelector(`[name=${name}]`).value=value;form(id).dispatchEvent(new hosts.w.Event('submit',{bubbles:true,cancelable:true}));await settle();return JSON.parse(hosts.calls.filter(c=>c.path==='/api/commands').at(-1).options.body);};
+ assert.equal(form('github').querySelector('[name=app_id]').type,'number');
+ assert.deepEqual(await send('github',{name:'Hub',app_id:'123',installation_id:'456'}),{action:'create_github_connection',product_id:'p',data:{name:'Hub',app_id:123,installation_id:456,api_url:''}},'IDs are sent as numbers');
+ assert.deepEqual(await send('gitlab',{name:'Lab',base_url:'https://gitlab.example',token_ref:'file:/run/secrets/token'}),{action:'create_gitlab_connection',product_id:'p',data:{name:'Lab',base_url:'https://gitlab.example',token_ref:'file:/run/secrets/token'}});
+ hosts.setRows([github,{...gitlab,installation_on:false,product_on:false}]);await hosts.run('refreshPlugins()');hosts.run('render(true)');
+ assert.ok(form('github'));assert.equal(form('gitlab'),null,'an off host has no form');
+ assert.match(doc.querySelector('[data-plugin-row=gitlab]').textContent,/Saved GitLab/,'its connections stay visible');
+}finally{hosts.dom.window.close();}
 const late=browser('none',true,'http://localhost/?product=p&pipeline_source=jenkins#pipelines');try{
  let release;late.w.testImport=path=>{late.imports.push(path);return new Promise(resolve=>{release=()=>resolve(module);});};
  late.setRows([plugin(true,true,true)]);await settle();

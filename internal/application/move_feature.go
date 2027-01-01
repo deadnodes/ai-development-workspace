@@ -609,7 +609,7 @@ func planMoveFeatureCommand(st *domain.State, c domain.Command) (any, error) {
 	return plan.result, nil
 }
 
-func applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, domain.Meta, error) {
+func (s *Service) applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, domain.Meta, error) {
 	var in domain.MoveFeatureRequest
 	if err := decode(c.Data, &in); err != nil {
 		return nil, m, err
@@ -640,7 +640,7 @@ func applyMoveFeature(st *domain.State, c domain.Command, m domain.Meta) (any, d
 			return nil, m, invalid("repository attachment missing: %s", src.Name)
 		}
 		cmd := domain.Command{Action: "import_repository", Actor: c.Actor, ProductID: c.ProductID, ID: id(), Data: map[string]any{"connection_id": binding.ConnectionID, "full_name": binding.FullName, "role": src.Role, "default_branch": binding.DefaultBranch, "base_branch": binding.BaseBranch, "url": src.URL, "note": src.Note}}
-		attached, _, e := applyExternal(st, cmd, meta(cmd), nil)
+		attached, _, e := s.applyExternal(st, cmd, meta(cmd))
 		if e != nil {
 			return nil, m, e
 		}

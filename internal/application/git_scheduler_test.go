@@ -52,26 +52,26 @@ func TestAutomaticGitScopeAndBackoff(t *testing.T) {
 	in = integration(&m.state, "i")
 	in.Branches = nil
 	in.PullRequests = nil
-	if autoGitEligible(&m.state, *in) {
+	if (&Service{}).autoGitEligible(&m.state, *in) {
 		t.Fatal("historical revision activates polling")
 	}
 	in.Status = "ready"
 	in.PullRequests = []domain.PullRequest{{RepositoryID: "source", ID: "1", Status: "open"}}
-	if !autoGitEligible(&m.state, *in) {
+	if !(&Service{}).autoGitEligible(&m.state, *in) {
 		t.Fatal("pending review ignored")
 	}
 	in.PullRequests[0].Status = "merged"
-	if autoGitEligible(&m.state, *in) {
+	if (&Service{}).autoGitEligible(&m.state, *in) {
 		t.Fatal("closed PR activates polling")
 	}
 	in.PullRequests[0].Status = "open"
 	in.PullRequests[0].RepositoryID = "unknown"
-	if autoGitEligible(&m.state, *in) {
+	if (&Service{}).autoGitEligible(&m.state, *in) {
 		t.Fatal("unconfigured repository activates polling")
 	}
 	in.PullRequests[0].RepositoryID = "source"
 	feature(&m.state, in.FeatureID).Status = "completed"
-	if autoGitEligible(&m.state, *in) {
+	if (&Service{}).autoGitEligible(&m.state, *in) {
 		t.Fatal("completed feature polled")
 	}
 }
@@ -349,7 +349,7 @@ func TestRepositoryGitScheduleReachesTheTail(t *testing.T) {
 	now := time.Now().UTC()
 	scanned := map[string]bool{}
 	for tick := 0; tick < 14; tick++ {
-		for _, op := range planRepositoryGitRefresh(&st, now, 2*time.Minute).operations {
+		for _, op := range (&Service{}).planRepositoryGitRefresh(&st, now, 2*time.Minute).operations {
 			finished := now.Add(time.Second)
 			op.ID, op.Status, op.FinishedAt = fmt.Sprintf("%d-%s", tick, op.RepositoryID), "SUCCEEDED", &finished
 			st.Operations = append(st.Operations, op)

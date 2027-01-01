@@ -2,7 +2,7 @@
 
 RCP keeps the knowledge about each Feature and the decisions of people and agents, so that anyone can learn why something was done this way and not only what the code does.
 
-Status: accepted design. Jenkins, Builds and Delivery can be switched off on the server and page. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
+Status: accepted design. GitHub, GitLab, Jenkins, Jira, Builds and Delivery can be switched off on the server and page. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
 
 ## Core, always on
 
@@ -13,11 +13,11 @@ Status: accepted design. Jenkins, Builds and Delivery can be switched off on the
 
 ## Parts of RCP that become plugins
 
-This table is the target. Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
+This table is the target. GitHub, GitLab, Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
-| `github`, `gitlab` (later `forgejo`, `gitea`, `bitbucket`) | | Git interface, history, reviews |
+| `github`, `gitlab` (done; later `forgejo`, `gitea`, `bitbucket`) | | Connection, git interface, history, reviews |
 | `jira` (done) | | Reads issue title and status; the role stays with the agent |
 | `jenkins` | | Watched jobs and their builds |
 | `builds` | | Build profiles, pipelines, CI triage |
@@ -57,8 +57,15 @@ type Plugin struct {
 
 These parts are agreed for later plugins:
 
-- own HTTP routes, MCP tools, skills and settings;
-- Git, build and GitOps interfaces that a connection client may implement, so a read-only host has no stub methods. An unknown connection kind then becomes an error; today it silently becomes GitHub.
+- own HTTP routes, MCP tools, skills and settings.
+
+### Git hosts
+
+A git host is a `ConnectionKind` with `Git` rules: how a repository name is checked and how its web address is built. Its client must implement `delivery.GitHost`: test the connection, list repositories, read branches and their merge requests, compare. Everything else is a small optional interface that core looks for when it needs it: commit statuses, history, reviews, builds, GitOps writes, branch and source writes. A read-only host has no stub methods, and a command that needs a missing part answers, for example, `GitLab connections cannot write GitOps`.
+
+Core finds the client by the kind of the connection in one place. An empty kind means GitHub, because old connections are stored without one; it is never filled in, since running operations compare stored connections exactly. An unknown kind is an error.
+
+GitHub reads checks and commit statuses of a merge request with the permissions the App already has. Without read access to them the status is shown as unavailable and the merge request is still saved.
 
 RCP gives a plugin a `Host` for the core operations it uses. HTTP calls run outside the state transaction. Plugins do not import each other; a test checks the imports.
 
@@ -78,11 +85,11 @@ When a plugin is off:
 - its commands answer `Plugin "Jenkins" is off. An administrator can switch it on in Settings.`;
 - its records, connections and grants stay and return when it is switched on. Data in core records, such as issue titles, stays visible.
 
-Switching off is refused while that plugin or an enabled dependent has work in progress. For Builds that is a build, a worker job or a publication; for Delivery a deployment, an operation that writes GitOps, a reserved candidate Dev or a promotion a worker holds. The installation switch looks at every Product, the Product switch only at its own. Signatures that wait do not block: they continue after switching on.
+Switching off is refused while that plugin or an enabled dependent has work in progress. For a git host that is an operation through one of its connections. For Builds that is a build, a worker job or a publication; for Delivery a deployment, an operation that writes GitOps, a reserved candidate Dev or a promotion a worker holds. The installation switch looks at every Product, the Product switch only at its own. Signatures that wait do not block: they continue after switching on.
 
 ## Upgrade
 
-Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts will always be on by default, because a new installation needs an entry point.
+Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts are always on by default, because a new installation needs an entry point.
 
 ## Page
 
@@ -111,7 +118,7 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (done). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. The page follows the same switches, so an installation that only reads Git has no build or delivery controls.
-4. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
+4. **Git hosts**, one PR each: `github` and `gitlab` (done), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 
 `jira` runs in parallel in its own session and needs only step 2.

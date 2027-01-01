@@ -30,7 +30,7 @@ func CommandSchemaWith(enabled, all []plugin.Plugin) map[string]any {
 		panic(err)
 	}
 	data["document"] = codeDocument
-	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit private_key_ref owner api_url registry_credential_ref connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id completed_at plugin_id build_job_id token_ref ca_ref base_url") {
+	for _, k := range strings.Fields("idempotency_key request_key recipe_id recipe_revision recipe_hash config_revision deadline outcome conflict_id name description title problem goal context owner assignee objective rationale status body reason current commit deployment session environment_id mechanism instructions result observations logs severity url provider notes repository_id path cluster namespace branch base_commit head_commit owner connection_id full_name role default_branch application_id workflow image_repository workflow_ref purpose ref image_field digest_field revision_id artifact_id expected_digest team contact component_id external_system_id type base_branch finding_id gitops_commit artifact_digest details scenario_id scenario_version_id composition_id candidate_operation_id kind format registry_url package_name publication_target_id source_commit source_sha version checksum uri build_url visibility user_id completed_at plugin_id build_job_id") {
 		data[k] = str()
 	}
 	data["enabled"] = map[string]any{"type": "boolean"}
@@ -101,7 +101,7 @@ func CommandSchemaWith(enabled, all []plugin.Plugin) map[string]any {
 	for _, k := range []string{"blocking", "blocks_release", "allow_deploy", "rebuild_missing", "healthy", "force", "keep_current", "approve", "approve_main_update", "auto_refresh", "dry_run", "attach_repositories", "reviewed"} {
 		data[k] = map[string]any{"type": "boolean"}
 	}
-	for _, k := range []string{"app_id", "installation_id", "max_attempts", "keep_last", "keep_previous"} {
+	for _, k := range []string{"max_attempts", "keep_last", "keep_previous"} {
 		data[k] = map[string]any{"type": "integer"}
 	}
 	data["parameters"] = map[string]any{"type": "object", "additionalProperties": map[string]any{"anyOf": []any{str(), map[string]any{"type": "integer"}, map[string]any{"type": "boolean"}}}, "description": "Nonsecret typed parameters; worker recipes validate their exact approved schema."}
@@ -206,8 +206,6 @@ func CommandSchemaWith(enabled, all []plugin.Plugin) map[string]any {
 		{"grant_connection", "product_id", "connection_id"},
 		{"set_plugin", "", "plugin_id enabled"},
 		{"set_product_plugin", "product_id", "plugin_id enabled"},
-		{"create_github_connection", "", "name app_id installation_id private_key_ref owner"},
-		{"create_gitlab_connection", "", "name base_url token_ref"},
 		{"link_repository_history", "feature_id", "repository_id"},
 		{"unlink_repository_history", "product_id", "repository_id"},
 		{"import_repository", "product_id", "connection_id full_name role default_branch"},

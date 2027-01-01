@@ -75,7 +75,11 @@ func (s *Service) verifyPromotionSource(ctx context.Context, op domain.ExternalO
 		return nil
 	}
 	snap := op.Snapshot
-	branches, err := s.provider.Branches(ctx, snap.SourceConnection, snap.BuildRequest.Repository)
+	host, err := s.gitHost(snap.SourceConnection)
+	if err != nil {
+		return err
+	}
+	branches, err := host.Branches(ctx, snap.SourceConnection, snap.BuildRequest.Repository)
 	if err != nil {
 		return err
 	}

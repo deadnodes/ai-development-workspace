@@ -11,7 +11,7 @@ import (
 // validateFlowSource checks source ownership against immutable recorded revisions.
 // The complete Git commit difference must be declared; ancestry alone would allow
 // an integration branch contaminated by unrelated DEV merges to enter a release.
-func validateFlowSource(ctx context.Context, provider delivery.Provider, op domain.ExternalOperation, source domain.FlowSource) error {
+func validateFlowSource(ctx context.Context, provider delivery.GitHost, op domain.ExternalOperation, source domain.FlowSource) error {
 	if op.CompositionSnapshot == nil || !fullSHA.MatchString(source.Plan.BaseSHA) {
 		return invalid("missing pinned composition source")
 	}

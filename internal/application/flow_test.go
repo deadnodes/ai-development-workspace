@@ -469,6 +469,9 @@ func (f *fakeFlow) ObserveBranch(ctx context.Context, _ delivery.Connection, _, 
 func (f *fakeFlow) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
 	return nil, nil
 }
+func (f *fakeFlow) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{}, delivery.ErrNotFound
+}
 func (f *fakeFlow) VerifyComposedSource(ctx context.Context, _ delivery.Connection, p delivery.SourcePlan, r delivery.SourceResult) error {
 	if err := ctx.Err(); err != nil {
 		return err

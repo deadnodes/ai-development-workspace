@@ -379,17 +379,19 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if c == nil {
 			return nil, missing("connection", id)
 		}
-		if pluginValue, kind, ok := s.pluginForConnectionKind(c.Config.ProviderKind); ok {
-			if err := s.pluginOffError(&authoritative, pluginValue, ""); err != nil {
+		pluginValue, kind, err := s.connectionKind(c.Config)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.pluginOffError(&authoritative, pluginValue, ""); err != nil {
+			return nil, err
+		}
+		if name == "test_connection" {
+			client, _, err := s.connectionClient(c.Config)
+			if err != nil {
 				return nil, err
 			}
-			if name == "discover_repositories" {
-				return nil, invalid("repository discovery is unsupported for %s", pluginValue.Title)
-			}
-			if kind.Client == nil {
-				return nil, invalid("%s provider not configured", pluginValue.Title)
-			}
-			err := kind.Client.TestConnection(ctx, c.Config)
+			err = client.TestConnection(ctx, c.Config)
 			now := time.Now().UTC()
 			saveErr := s.store.Update(ctx, func(current *domain.State) error {
 				if e := s.pluginOffError(current, pluginValue, ""); e != nil {
@@ -415,33 +417,12 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 			return map[string]any{"ok": true, "connection_id": id}, nil
 		}
-		provider := s.providerFor(c.Config)
-		if provider == nil {
-			return nil, invalid("external provider not configured")
+		if kind.Git == nil {
+			return nil, invalid("repository discovery is unsupported for %s", kind.Title)
 		}
-		if name == "test_connection" {
-			err := provider.TestConnection(ctx, c.Config)
-			now := time.Now().UTC()
-			saveErr := s.store.Update(ctx, func(current *domain.State) error {
-				v := connection(current, id)
-				if v == nil {
-					return missing("connection", id)
-				}
-				v.Connected = err == nil
-				v.LastTestedAt = &now
-				v.LastError = ""
-				if err != nil {
-					v.LastError = err.Error()
-				}
-				return nil
-			})
-			if saveErr != nil {
-				return nil, saveErr
-			}
-			if err != nil {
-				return nil, invalid("connection test: %s", err)
-			}
-			return map[string]any{"ok": true, "connection_id": id}, nil
+		provider, err := s.gitHost(c.Config)
+		if err != nil {
+			return nil, err
 		}
 		repos, err := provider.DiscoverRepositories(ctx, c.Config)
 		if err != nil {
@@ -466,10 +447,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 					current.RegisteredRepositories = append(current.RegisteredRepositories, domain.RegisteredRepository{Meta: domain.Meta{ID: generateRegistryID(), Actor: attributedActor(ctx, "discovery"), CreatedAt: now, UpdatedAt: now}, ConnectionID: id})
 					registered = &current.RegisteredRepositories[len(current.RegisteredRepositories)-1]
 				}
-				kind := v.Config.ProviderKind
-				if kind == "" {
-					kind = "github"
-				}
+				kind := v.Config.Kind()
 				baseURL := strings.TrimRight(v.Config.APIURL, "/")
 				if registered.ProviderKind != "" && (registered.ProviderKind != kind || registered.BaseURL != baseURL || registered.ProviderRepositoryID != info.ID || registered.FullName != info.FullName || registered.ConnectionRef != id || registered.URL != info.URL) {
 					previous := domain.RepositoryLocation{ProviderKind: registered.ProviderKind, BaseURL: registered.BaseURL, ProviderProjectID: registered.ProviderRepositoryID, Path: registered.FullName, ConnectionRef: registered.ConnectionRef, URL: registered.URL, VerifiedAt: registered.ObservedAt}
@@ -1007,15 +985,22 @@ func (s *Service) listBranches(ctx context.Context, repositoryID string) (any, e
 			return missing("repository binding", repositoryID)
 		}
 		conn := connection(st, binding.ConnectionID)
-		if conn == nil || s.provider == nil {
+		if conn == nil || !s.hasGitHost() {
 			return invalid("external provider/connection unavailable")
+		}
+		if err := s.hostOff(st, conn.Config, binding.ProductID); err != nil {
+			return err
 		}
 		selected, locator = *conn, repositoryLocator(st, *binding)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	branches, err := s.providerFor(selected.Config).Branches(ctx, selected.Config, locator)
+	host, err := s.gitHost(selected.Config)
+	if err != nil {
+		return nil, err
+	}
+	branches, err := host.Branches(ctx, selected.Config, locator)
 	if err != nil {
 		return nil, invalid("branch discovery: %s", err)
 	}

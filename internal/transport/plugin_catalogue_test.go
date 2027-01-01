@@ -227,7 +227,7 @@ func TestPluginToolCatalogue(t *testing.T) {
 			added[name] = true
 		}
 	}
-	if len(added) != 3 || !added["create_jenkins_connection"] || !added["watch_jenkins_job"] || !added["unwatch_jenkins_job"] {
+	if len(added) != 5 || !added["create_github_connection"] || !added["create_gitlab_connection"] || !added["create_jenkins_connection"] || !added["watch_jenkins_job"] || !added["unwatch_jenkins_job"] {
 		t.Fatalf("plugin action delta: %v", added)
 	}
 }
@@ -254,7 +254,7 @@ func TestJiraCatalogueSwitchAndConnectionlessBaseline(t *testing.T) {
 	}
 	before := fingerprint()
 	active, err := service.ActivePlugins(ctx)
-	if err != nil || len(active) != 0 || len(pluginGuides(active)) != 0 || !equalJSON(CommandSchemaFor(active), CommandSchemaFor(nil)) {
+	if err != nil || len(active) != 2 || active[0].ID != "github" || active[1].ID != "gitlab" || len(pluginGuides(active)) != 2 {
 		t.Fatalf("connectionless baseline: %v %+v", err, active)
 	}
 	if _, err := service.Execute(ctx, domain.Command{Action: "set_plugin", Data: map[string]any{"plugin_id": "jira", "enabled": true}}); err != nil {
@@ -282,7 +282,7 @@ func TestJiraCatalogueSwitchAndConnectionlessBaseline(t *testing.T) {
 		t.Fatal("off fingerprint differs from baseline")
 	}
 	active, err = service.ActivePlugins(ctx)
-	if err != nil || len(active) != 0 || len(pluginGuides(active)) != 0 {
+	if err != nil || len(active) != 2 || len(pluginGuides(active)) != 2 {
 		t.Fatalf("off catalogue: %v %+v", err, active)
 	}
 }

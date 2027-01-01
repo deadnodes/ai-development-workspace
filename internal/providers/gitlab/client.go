@@ -27,11 +27,7 @@ import (
 	"releasecontrol/internal/secretfile"
 )
 
-var ErrUnsupported = errors.New("unsupported GitLab operation")
-
-var _ delivery.Provider = (*Provider)(nil)
-var _ delivery.ScopedGitObserver = (*Provider)(nil)
-var _ delivery.PullRequestObserver = (*Provider)(nil)
+var _ delivery.GitHost = (*Provider)(nil)
 var _ delivery.CommitHistoryObserver = (*Provider)(nil)
 var _ delivery.PullRequestHistoryObserver = (*Provider)(nil)
 var _ delivery.CommitStatusObserver = (*Provider)(nil)
@@ -706,46 +702,6 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 	for _, x := range out.Statuses {
 		states = append(states, x.Status)
 	}
-	out.State = aggregateStatus(states)
+	out.State = delivery.AggregateStatus(states)
 	return out, nil
-}
-
-func aggregateStatus(states []string) string {
-	contains := func(want string) bool {
-		for _, state := range states {
-			if state == want {
-				return true
-			}
-		}
-		return false
-	}
-	for _, state := range []string{"failed", "running", "pending", "unknown", "canceled", "passed"} {
-		if contains(state) {
-			return state
-		}
-	}
-	if len(states) > 0 && contains("skipped") {
-		for _, state := range states {
-			if state != "skipped" {
-				return "unknown"
-			}
-		}
-		return "skipped"
-	}
-	return "unknown"
-}
-func (*Provider) Dispatch(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.DispatchResult, error) {
-	return delivery.DispatchResult{}, ErrUnsupported
-}
-func (*Provider) FindRun(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.RunResult, error) {
-	return delivery.RunResult{}, ErrUnsupported
-}
-func (*Provider) InspectArtifact(context.Context, delivery.Connection, delivery.ArtifactRequest) (delivery.ArtifactResult, error) {
-	return delivery.ArtifactResult{}, ErrUnsupported
-}
-func (*Provider) ReadGitOps(context.Context, delivery.Connection, delivery.GitOpsRequest) (delivery.GitOpsSnapshot, error) {
-	return delivery.GitOpsSnapshot{}, ErrUnsupported
-}
-func (*Provider) ApplyGitOps(context.Context, delivery.Connection, delivery.GitOpsApply) (delivery.GitOpsResult, error) {
-	return delivery.GitOpsResult{}, ErrUnsupported
 }

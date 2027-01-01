@@ -183,7 +183,7 @@ func (s *Service) runtimeExpected(ctx context.Context, st *domain.State, t deliv
 	if b == nil {
 		return domain.RuntimeExpected{Error: "GitOps mapping not configured"}
 	}
-	if s.provider == nil {
+	if !s.hasGitHost() {
 		return domain.RuntimeExpected{Error: "GitOps provider unavailable"}
 	}
 	conn, err := scopedConnection(st, b.ConnectionID, t.ProductID)
@@ -194,7 +194,14 @@ func (s *Service) runtimeExpected(ctx context.Context, st *domain.State, t deliv
 	if rb == nil {
 		return domain.RuntimeExpected{Error: "GitOps repository binding missing"}
 	}
-	snap, err := s.provider.ReadGitOps(ctx, conn.Config, delivery.GitOpsRequest{Repository: repositoryLocator(st, *rb), Ref: b.Ref, Path: b.Path, ImageField: b.ImageField, DigestField: b.DigestField})
+	if err := s.hostOff(st, conn.Config, t.ProductID); err != nil {
+		return domain.RuntimeExpected{Error: err.Error()}
+	}
+	gitops, err := hostPart[delivery.GitOpsHost](s, conn.Config, "read GitOps")
+	if err != nil {
+		return domain.RuntimeExpected{Error: err.Error()}
+	}
+	snap, err := gitops.ReadGitOps(ctx, conn.Config, delivery.GitOpsRequest{Repository: repositoryLocator(st, *rb), Ref: b.Ref, Path: b.Path, ImageField: b.ImageField, DigestField: b.DigestField})
 	if err != nil {
 		return domain.RuntimeExpected{Error: err.Error()}
 	}
@@ -202,10 +209,6 @@ func (s *Service) runtimeExpected(ctx context.Context, st *domain.State, t deliv
 }
 func (s *Service) runtimeActions(ctx context.Context, st *domain.State, t delivery.RuntimeTarget) ([]delivery.ActionsRun, string) {
 	empty := []delivery.ActionsRun{}
-	p, ok := s.provider.(delivery.ActionsInventoryProvider)
-	if !ok {
-		return empty, "Actions metadata reader unavailable"
-	}
 	a := applicationByID(st, t.ApplicationID)
 	if a == nil {
 		return empty, "component unavailable"
@@ -215,6 +218,13 @@ func (s *Service) runtimeActions(ctx context.Context, st *domain.State, t delive
 		return empty, "source repository connection unavailable"
 	}
 	c, err := scopedConnection(st, b.ConnectionID, t.ProductID)
+	if err != nil {
+		return empty, err.Error()
+	}
+	if err := s.hostOff(st, c.Config, t.ProductID); err != nil {
+		return empty, err.Error()
+	}
+	p, err := hostPart[delivery.ActionsInventoryProvider](s, c.Config, "list recent builds")
 	if err != nil {
 		return empty, err.Error()
 	}

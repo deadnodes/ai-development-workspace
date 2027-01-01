@@ -110,10 +110,6 @@ func (s *Service) tickFlow(ctx context.Context, op domain.ExternalOperation, tok
 				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 			}
 		}
-		provider, ok := s.provider.(delivery.SourceProvider)
-		if !ok {
-			return s.finish(ctx, op, token, "BLOCKED", "source provider does not support composition", nil)
-		}
 		for i := range op.Sources {
 			source := &op.Sources[i]
 			if source.Result != nil {
@@ -124,7 +120,15 @@ func (s *Service) tickFlow(ctx context.Context, op domain.ExternalOperation, tok
 				}
 				continue
 			}
-			if e := validateFlowSource(ctx, s.provider, op, *source); e != nil {
+			provider, e := hostPart[delivery.SourceProvider](s, source.Connection, composeSources)
+			if e != nil {
+				return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
+			}
+			host, e := s.gitHost(source.Connection)
+			if e != nil {
+				return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
+			}
+			if e := validateFlowSource(ctx, host, op, *source); e != nil {
 				return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
 			}
 			if op.Kind == "COMPOSE" {
@@ -138,18 +142,14 @@ func (s *Service) tickFlow(ctx context.Context, op domain.ExternalOperation, tok
 			}
 			var result delivery.SourceResult
 			if recovering {
-				observer, ok := s.provider.(delivery.ScopedGitObserver)
-				if !ok {
-					return invalid("source read-only recovery unavailable")
-				}
-				observed, err := observer.ObserveBranch(ctx, source.Connection, source.Plan.Repository, source.Plan.TargetBranch)
+				observed, err := host.ObserveBranch(ctx, source.Connection, source.Plan.Repository, source.Plan.TargetBranch)
 				if err != nil || observed.Name != source.Plan.TargetBranch || !fullSHA.MatchString(observed.SHA) {
 					return invalid("source composition outcome unresolved; no write repeated")
 				}
 				result = delivery.SourceResult{Branch: observed.Name, SHA: observed.SHA}
-				verifier, ok := s.provider.(delivery.ComposedSourceVerifier)
-				if !ok {
-					return invalid("source read-only verifier unavailable")
+				verifier, err := hostPart[delivery.ComposedSourceVerifier](s, source.Connection, "verify compositions")
+				if err != nil {
+					return err
 				}
 				if err = verifier.VerifyComposedSource(ctx, source.Connection, source.Plan, result); err != nil {
 					return err
@@ -194,9 +194,11 @@ func (s *Service) tickFlow(ctx context.Context, op domain.ExternalOperation, tok
 		}
 		return s.advance(ctx, op, token, phase, "SOURCE_READY", "all component source compositions ready", nil)
 	case "ADVANCE_MAIN":
-		provider, ok := s.provider.(delivery.SourceProvider)
-		if !ok {
-			return s.finish(ctx, op, token, "BLOCKED", "source provider cannot advance main", nil)
+		// Main moves in several repositories: each host must be able to do it.
+		for _, source := range op.Sources {
+			if _, e := hostPart[delivery.SourceProvider](s, source.Connection, "advance main"); e != nil {
+				return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
+			}
 		}
 		for i := range op.Sources {
 			source := &op.Sources[i]
@@ -207,6 +209,10 @@ func (s *Service) tickFlow(ctx context.Context, op domain.ExternalOperation, tok
 				return s.finish(ctx, op, token, "FAILED", "missing selected source result", nil)
 			}
 			if e := s.beginReservationMutation(ctx, op, token, "SOURCE"); e != nil {
+				return e
+			}
+			provider, e := hostPart[delivery.SourceProvider](s, source.Connection, "advance main")
+			if e != nil {
 				return e
 			}
 			result, e := provider.AdvanceMain(ctx, source.Connection, source.Plan.Repository, source.Plan.BaseRef, source.Plan.BaseSHA, source.Result.SHA)
