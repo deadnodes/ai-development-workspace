@@ -46,7 +46,7 @@ func (m *Manager) deviceCode(w http.ResponseWriter, r *http.Request) {
 		req.Products = m.config.Products
 	}
 	req.Products = unique(req.Products)
-	if m.config.Mode != "builtin" && !subset(req.Products, m.config.Products) {
+	if m.config.Mode == "local" && !subset(req.Products, m.config.Products) {
 		m.fail(w, 400, "invalid_scope")
 		return
 	}
@@ -357,6 +357,9 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 					u, _ = m.personRights(st, a.Owner)
 				}
 				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": a.Owner, "status": status, "owner_confirmed": u.LastSignIn != nil}
+				if m.peopleAdmin(p) {
+					row["owner_name"] = u.Name
+				}
 				if d := m.ownerDeadline(u); d != nil {
 					row["stops_at"] = d
 				}

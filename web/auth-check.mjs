@@ -71,6 +71,21 @@ for(const [selector,path] of [['[data-enable-user="human/<member>"]','/auth/user
 }
 window.fetch=successfulAccountFetch;
 await document.querySelector('[data-enable-user="human/<member>"]').onclick();assert.deepEqual(oidcEnable,{id:'human/<member>'});
+run("state={products:[{id:'p',name:'Private product'},{id:'q',name:'Other product'}]};authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['*'],permissions:['admin']};");
+oidcUsers[2].products_assigned=true;oidcUsers[2].products=['p','unknown'];
+let productBody;window.fetch=async(path,options={})=>{if(path==='/auth/users/products')productBody=JSON.parse(options.body);return successfulAccountFetch(path,options);};
+await run('showAccount()');assert.match(document.querySelector('#account-users').textContent,/Private product/);
+for(const [mode,want] of [['only',{id:'human/active',products:['p','unknown']}],['all',{id:'human/active',products:['*']}],['default',{id:'human/active',use_default:true}]]){
+ document.querySelector('[data-products-user="human/active"]').click();
+ assert.match(document.querySelector('#products-choices').textContent,/Private product.*p/);
+ assert.ok(document.querySelector('[data-product-choice][value="unknown"]').checked);
+ document.querySelector(`[name="products-mode"][value="${mode}"]`).click();
+ if(mode==='only'){assert.equal(document.querySelector('#products-none').hidden,true);for(const c of document.querySelectorAll('[data-product-choice]'))c.checked=false;document.querySelector('[data-product-choice]').dispatchEvent(new window.Event('change'));assert.equal(document.querySelector('#products-none').hidden,false);for(const c of document.querySelectorAll('[data-product-choice]'))c.checked=['p','unknown'].includes(c.value);}
+ await document.querySelector('#save').onclick();assert.deepEqual(productBody,want);run('closeDialog()');
+}
+document.querySelector('[data-products-user="human/active"]').click();document.querySelector('[name="products-mode"][value="only"]').click();for(const c of document.querySelectorAll('[data-product-choice]'))c.checked=false;
+await document.querySelector('#save').onclick();assert.deepEqual(productBody,{id:'human/active',products:[]});run('closeDialog()');
+run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p'],permissions:['admin']};");await run('showAccount()');document.querySelector('[data-products-user="human/active"]').click();assert.equal(document.querySelector('[name="products-mode"][value="all"]'),null);run('closeDialog()');
 run('closeDialog()');
 run("authPrincipal={id:'human/member',kind:'human',role:'member',products:['p'],permissions:['read']};");oidcPaths=[];
 await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));run('closeDialog()');

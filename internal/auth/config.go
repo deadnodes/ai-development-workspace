@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"releasecontrol/internal/sqlitefile"
 )
@@ -56,7 +57,7 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 type Config struct {
 	Mode, PublicURL, IssuerURL, ClientID, ClientSecret string
 	RolesClaim                                         string
-	AllowedRoles, AdminRoles, Products                 []string
+	AllowedRoles, AdminRoles, Products, Scopes         []string
 	EncryptionKey                                      []byte
 	DatabaseURL, FilePath, BootstrapToken              string
 	SessionTTL                                         time.Duration
@@ -69,6 +70,21 @@ func ConfigFromEnv() (Config, error) {
 
 func ConfigFromEnvForData(domainPath string) (Config, error) {
 	c := Config{Mode: os.Getenv("RCP_AUTH_MODE"), PublicURL: os.Getenv("RCP_PUBLIC_URL"), IssuerURL: os.Getenv("RCP_OIDC_ISSUER_URL"), ClientID: os.Getenv("RCP_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("RCP_OIDC_CLIENT_SECRET"), RolesClaim: os.Getenv("RCP_OIDC_ROLES_CLAIM"), AllowedRoles: csv(os.Getenv("RCP_OIDC_ALLOWED_ROLES")), AdminRoles: csv(os.Getenv("RCP_OIDC_ADMIN_ROLES")), Products: csv(os.Getenv("RCP_AUTH_PRODUCTS")), DatabaseURL: os.Getenv("DATABASE_URL"), FilePath: os.Getenv("RCP_AUTH_FILE"), BootstrapToken: os.Getenv("RCP_AUTH_BOOTSTRAP_TOKEN"), SessionTTL: 8 * time.Hour}
+	if raw, set := os.LookupEnv("RCP_OIDC_SCOPES"); set {
+		if c.Mode == "builtin" {
+			return c, errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
+		}
+		c.Scopes = strings.Fields(raw)
+		badSeparator := false
+		for _, r := range raw {
+			if unicode.IsSpace(r) && r != ' ' {
+				badSeparator = true
+			}
+		}
+		if badSeparator || len(c.Scopes) == 0 {
+			return c, errors.New("RCP_OIDC_SCOPES must be space-separated printable scopes containing openid")
+		}
+	}
 	if c.Mode == "" {
 		c.Mode = "local"
 		if c.IssuerURL != "" || c.ClientID != "" || c.PublicURL != "" {
@@ -136,6 +152,23 @@ func csv(s string) []string {
 	return r
 }
 func (c Config) validate() error {
+	if len(c.Scopes) != 0 {
+		seen := map[string]bool{}
+		for _, scope := range c.Scopes {
+			if scope == "" || seen[scope] {
+				return errors.New("RCP_OIDC_SCOPES contains an empty or duplicate scope")
+			}
+			for _, ch := range scope {
+				if ch < '!' || ch > '~' || ch == '"' || ch == '\'' || ch == '\\' {
+					return errors.New("RCP_OIDC_SCOPES contains an invalid scope")
+				}
+			}
+			seen[scope] = true
+		}
+		if !seen["openid"] {
+			return errors.New("RCP_OIDC_SCOPES requires openid")
+		}
+	}
 	if c.Mode != "oidc" && c.OwnerMaxIdle != nil {
 		return errors.New("RCP_AUTH_OWNER_MAX_IDLE is only allowed in oidc mode")
 	}
@@ -162,7 +195,7 @@ func (c Config) validate() error {
 		}
 	}
 	if c.Mode == "builtin" {
-		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
+		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || len(c.Scopes) != 0 || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
 			return errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
 		}
 		if len(c.EncryptionKey) != 32 || len(c.BootstrapToken) < 32 || (c.DatabaseURL == "" && c.FilePath == "") {

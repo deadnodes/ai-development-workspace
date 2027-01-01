@@ -46,8 +46,10 @@ type agentRecord struct {
 	Owner, Verifier string
 }
 type userRecord struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Optional in version 2: old replicas may drop Email; the next sign-in fills it again.
+	Email            string     `json:"email,omitempty"`
 	Role             string     `json:"role"`
 	Products         []string   `json:"products"`
 	ProductsAssigned bool       `json:"products_assigned"`

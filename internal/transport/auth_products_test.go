@@ -121,6 +121,16 @@ func productRequest(t *testing.T, m *auth.Manager, next http.Handler, issuer *pr
 	m.Wrap(next).ServeHTTP(w, r)
 	return w
 }
+func productPost(t *testing.T, m *auth.Manager, next http.Handler, path, cookie, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("POST", "https://rcp.example"+path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "https://rcp.example")
+	r.AddCookie(&http.Cookie{Name: productSessionCookie, Value: cookie})
+	w := httptest.NewRecorder()
+	m.Wrap(next).ServeHTTP(w, r)
+	return w
+}
 
 func productVisible(t *testing.T, m *auth.Manager, next http.Handler, issuer *productIssuer, cookie, key string, want bool) {
 	t.Helper()
@@ -182,7 +192,7 @@ func TestBuiltinEmptyProductsCannotReadThroughHTTP(t *testing.T) {
 			productVisible(t, m, next, nil, "key-session", "", false)
 			productVisible(t, m, next, nil, "", key, false)
 			w := productRequest(t, m, next, nil, "/auth/users", "admin-session", "")
-			if w.Code != 200 || !strings.Contains(w.Body.String(), `"products":[]`) {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"products":[]`) || !strings.Contains(w.Body.String(), `"products_assigned":true`) {
 				t.Fatalf("users effective empty list: %d %s", w.Code, w.Body.String())
 			}
 		})
@@ -298,13 +308,15 @@ func TestOIDCProductsAssignmentThroughHTTP(t *testing.T) {
 		if u["products_assigned"] != false {
 			t.Fatalf("new OIDC user assignment: %v", u)
 		}
-		u["products_assigned"] = true
-		u["products"] = []string{}
 		st["Sessions"].(map[string]any)[productHash("admin-session")] = productSession("human/admin-record", "")
 		st["Users"].(map[string]any)["human/admin-record"] = map[string]any{"id": "human/admin-record", "role": "admin", "products": []string{"*"}, "products_assigned": true, "permissions": []string{"read", "admin"}, "created_at": time.Now()}
 		st["Agents"].(map[string]any)["agent/wild"] = productAgent("agent/wild", id, "rcpa_oidc-wild", []string{"*"}, false)
 		st["Agents"].(map[string]any)["agent/named"] = productAgent("agent/named", id, "rcpa_oidc-named", []string{"p"}, false)
 	})
+	w := productPost(t, m, next, "/auth/users/products", "admin-session", `{"id":"`+id+`","products":[]}`)
+	if w.Code != 200 {
+		t.Fatalf("remove products: %d %s", w.Code, w.Body.String())
+	}
 	for _, key := range []string{"", "rcpa_oidc-wild", "rcpa_oidc-named"} {
 		cookie := ""
 		if key == "" {
@@ -312,7 +324,7 @@ func TestOIDCProductsAssignmentThroughHTTP(t *testing.T) {
 		}
 		productVisible(t, m, next, f, cookie, key, false)
 	}
-	w := productRequest(t, m, next, f, "/auth/users", "admin-session", "")
+	w = productRequest(t, m, next, f, "/auth/users", "admin-session", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"products":[]`) {
 		t.Fatalf("OIDC users empty list: %d %s", w.Code, w.Body.String())
 	}
@@ -320,6 +332,19 @@ func TestOIDCProductsAssignmentThroughHTTP(t *testing.T) {
 	productVisible(t, m, next, f, newSession, "", false)
 	productVisible(t, m, next, f, "", "rcpa_oidc-wild", false)
 	productVisible(t, m, next, f, "", "rcpa_oidc-named", false)
+	w = productPost(t, m, next, "/auth/users/products", "admin-session", `{"id":"`+id+`","use_default":true}`)
+	if w.Code != 200 {
+		t.Fatalf("restore default: %d %s", w.Code, w.Body.String())
+	}
+	productVisible(t, m, next, f, newSession, "", true)
+	productVisible(t, m, next, f, "", "rcpa_oidc-wild", true)
+	if got := productRequest(t, m, next, f, "/api/products/p/context", "", "rcpa_oidc-named"); got.Code != 200 {
+		t.Fatalf("named agent not restored: %d %s", got.Code, got.Body.String())
+	}
+	w = productPost(t, m, next, "/auth/users/products", "admin-session", `{"id":"`+id+`","products":[]}`)
+	if w.Code != 200 {
+		t.Fatalf("remove again: %d %s", w.Code, w.Body.String())
+	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,7 @@ check:
 	node --check scripts/backup.mjs
 	node web/check.mjs
 	node web/auth-check.mjs
+	node web/names-check.mjs
 	node web/workspace-check.mjs
 	node web/live-check.mjs
 	node web/routes-check.mjs

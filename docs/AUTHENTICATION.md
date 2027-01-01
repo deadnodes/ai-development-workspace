@@ -17,7 +17,8 @@ into the application.
 | `RCP_OIDC_ISSUER_URL` | Exact HTTPS issuer, including realm path when applicable |
 | `RCP_OIDC_CLIENT_ID` | Dedicated OIDC client audience |
 | `RCP_OIDC_CLIENT_SECRET` | Confidential client secret when required by the provider |
-| `RCP_OIDC_ROLES_CLAIM` | Dot-separated claim path; default `realm_access.roles` |
+| `RCP_OIDC_SCOPES` | Space-separated scopes; default `openid profile email`. `openid` is required. Names are printable ASCII without quotes or backslashes and cannot repeat. Rejected in builtin mode |
+| `RCP_OIDC_ROLES_CLAIM` | Claim name or dot-separated path; default `realm_access.roles`. The whole name is tried first, then the path |
 | `RCP_OIDC_ALLOWED_ROLES` | Comma-separated allowed membership roles |
 | `RCP_OIDC_ADMIN_ROLES` | Comma-separated instance administrator roles |
 | `RCP_AUTH_PRODUCTS` | Comma-separated product grants for admitted humans; default `*` |
@@ -49,15 +50,24 @@ only the exact redirect URI `${RCP_PUBLIC_URL}/auth/callback`. Publish the role
 claim in ID tokens. Configure the issuer to require PKCE S256 as defense in
 depth. At least one membership/admin role must be configured. A valid signed ID
 token without an allowed role does not admit the user. Client roles may use a
-claim path such as `resource_access.rcp.roles` when the client name contains no
-dots. No email/name/profile claim is needed.
+claim path such as `resource_access.rcp.roles`. A claim name that contains `/` or
+`:` (for example a URL) is read as one top-level name instead. There is no fallback
+between the two. A single string role counts.
+Name and email are optional and do not affect admission or authorization.
 
 `GET /auth/login` initiates authorization code + PKCE S256 with a random browser
 state cookie and nonce. The callback verifies the issuer, signature, audience,
 expiry, nonce, one-use state and browser binding through `coreos/go-oidc` and
 `oauth2`. The redirect URI always comes from configuration, never request headers.
-A return location is limited to same-origin paths. Provider access/refresh tokens
-are never persisted or used as agent credentials.
+A return location is limited to same-origin paths. The verified ID token supplies
+the first non-empty `name` or `preferred_username` and `email`. If either is
+missing and the provider publishes UserInfo, the callback asks UserInfo once with
+the access token. Its subject must match the verified ID token; failure or a
+different subject is ignored. UserInfo has its own five-second limit. Names and
+email are trimmed, limited to 200 valid UTF-8 characters, and contain only
+printable characters and plain spaces. Roles, admission and person ID always come from the
+ID token. Provider access/refresh tokens are never persisted, logged or used as
+agent credentials.
 
 Human sessions use random opaque `__Host-rcp_session` cookies with Secure,
 HttpOnly, Path=/ and SameSite=Lax. Session verifiers are SHA-256 hashes. Mutation
@@ -72,7 +82,8 @@ An administrator can disable the person immediately, without waiting for a
 provider event. Sessions still expire within the configured TTL. This
 implementation does not subscribe to provider back-channel logout.
 
-`GET /auth/me` returns `{auth_mode, principal, csrf_token?}`. A principal includes
+`GET /auth/me` returns `{auth_mode, principal, csrf_token?}` and a signed-in
+human's `name` and `email` (not for an agent). A principal includes
 `id`, `kind`, `role`, `products` and `permissions`. Human IDs are deterministic,
 keyed pseudonyms of issuer + subject, rather than email, name or caller labels.
 Human permissions are read/write/deploy; configured administrators additionally
@@ -84,6 +95,19 @@ upgraded from version 1. Creating a builtin user without `products` uses
 and action policies and derives audit actors from this identity. Production approval requires a
 human principal. A service bootstrap principal has the explicit identity
 `service/bootstrap`; it cannot approve device enrollment or act as a human.
+
+Administrators may change a person's explicit Products with
+`POST /auth/users/products` and `{"id":"human/…","products":["product-id"]}`.
+The array is the exact assignment: `[]` grants no Products. In OIDC mode,
+`{"id":"human/…","use_default":true}` removes the assignment so the person
+follows the current `RCP_AUTH_PRODUCTS`. Builtin mode does not accept this option.
+The administrator must currently cover the person's existing effective Products
+and the proposed Products, or the configured default when removing an assignment;
+an empty list is always covered. A person cannot change themself. Sessions and agents use the new
+intersection on the next request. An agent's narrower original Products remain
+narrower when the owner's Products are restored. Device code requests may name a
+Product outside the configured default; approval checks the person's current
+Products.
 
 ## Independent agent enrollment
 
@@ -129,7 +153,8 @@ or revoke other tokens. Logout does not revoke agents. The list includes each
 agent's owner, whether that owner has signed in since the update, its deadline,
 and a status: `active`, `revoked`, `owner_disabled`, `owner_no_access`, or
 `owner_sign_in_required`. OIDC responses also include
-`owner_max_idle_seconds`; zero means no limit.
+`owner_max_idle_seconds`; zero means no limit. An administrator also sees
+`owner_name` in this private auth response.
 
 The OIDC owner limit defaults to 720 hours (30 days). Set
 `RCP_AUTH_OWNER_MAX_IDLE=0` only as an explicit choice to have no sign-in limit:
@@ -150,11 +175,23 @@ and stops their agents on their next request. An OIDC administrator cannot
 disable themself. `POST /auth/users/enable` clears only disablement; it does not
 clear a no-access marker. Person creation (`POST /auth/users`) and key creation
 (`POST /auth/keys`) remain builtin-only and return 404 in OIDC mode. The list
-includes the effective products, last sign-in, no-access time, confirmation,
+includes the effective products, whether they are explicitly assigned, name,
+email, last sign-in, no-access time, confirmation,
 and agent stop deadline when the limit applies. An OIDC person without a sign-in
 since the update is unconfirmed; an agent owner from the old record is retained as
-an unconfirmed member until they sign in. Names and email are not stored for
-OIDC people in this version.
+an unconfirmed member until they sign in. Name and email are stored only in the
+encrypted private auth record, alongside the person, and email is display-only.
+The callback cleans both name and email as described above. A later sign-in
+without either value keeps the previous one.
+Neither value enters product data, backups, workspace exports, MCP context,
+agent warnings, `/api` answers, events, logs, errors or 401 text.
+
+`POST /auth/names` accepts 1–200 `ids` from a human session and returns a
+`names` map for named people and agents, including authors whose Products were
+later reduced or who were disabled. An agent entry includes its
+owner ID and owner name; unknown IDs and unnamed people are omitted. Email is
+never returned. Agents and service principals cannot call it. The page uses
+these names only to label authors and owners, leaving IDs in stored records.
 
 For protected API and authenticated `/auth/` routes, `Wrap` returns a 401 for
 missing, unknown, or dead credentials with `login_command` and a plain message showing
@@ -162,7 +199,10 @@ missing, unknown, or dead credentials with `login_command` and a plain message s
 their specific `invalid_code` or `invalid_identity` error codes; builtin token
 login failures return the HTML sign-in form with `Invalid token.`. If a presented key
 matches a stored verifier, its response may include `reason`: `agent_revoked`,
-`owner_disabled`, `owner_no_access`, or `owner_sign_in_required`. The last reason
+`owner_disabled`, `owner_no_access`, or `owner_sign_in_required`. For an OIDC
+callback request accepting HTML, a failed sign-in shows a small page with the
+same status, a safe explanation, a sign-in link, and the error code. Other
+clients receive JSON. The last reason
 also includes `sign_in_url` and explains that the owner's sign-in revives the
 same key. Missing, malformed, unknown, and incorrect agent keys on protected
 requests, and dead sessions, share the general answer without a reason.
