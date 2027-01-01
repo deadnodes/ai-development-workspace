@@ -37,7 +37,7 @@ func TestScopesRefusalsAndDefault(t *testing.T) {
 	f := newIssuer(t)
 	m := makeManager(t, f, configFor(t, f.server.URL))
 	_, _ = startLogin(t, m, f)
-	if got := strings.Join(m.oauth.Scopes, " "); got != "openid profile email" {
+	if got := strings.Join(m.providers[0].oauth.Scopes, " "); got != "openid profile email" {
 		t.Fatalf("default scopes %q", got)
 	}
 	t.Setenv("RCP_AUTH_MODE", "builtin")

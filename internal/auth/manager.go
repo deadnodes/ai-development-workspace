@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"io"
 	"log/slog"
@@ -29,17 +28,13 @@ import (
 
 const sessionCookie = "__Host-rcp_session"
 const flowCookie = "__Host-rcp_login"
+const callbackPath = "/auth/callback"
 
 type Manager struct {
 	config                Config
 	now                   func() time.Time
 	store                 *privateStore
-	oauth                 oauth2.Config
-	verifier              *oidc.IDTokenVerifier
-	provider              *oidc.Provider
-	providerMu            sync.RWMutex
-	discoveryMu           sync.Mutex
-	lastDiscoveryAttempt  time.Time
+	providers             []*identityProvider
 	discoveryValues       context.Context
 	discoveryTimeout      time.Duration
 	discoveryPause        time.Duration
@@ -58,7 +53,7 @@ func (m *Manager) SetPrivateProductCounter(counter func(context.Context, string)
 
 func New(ctx context.Context, c Config) (*Manager, error) {
 	if c.Mode == "" {
-		if c.PublicURL != "" || c.IssuerURL != "" || c.ClientID != "" {
+		if len(c.Providers) != 0 || c.PublicURL != "" || c.IssuerURL != "" || c.ClientID != "" {
 			return nil, errors.New("OIDC mode must be explicit")
 		}
 		c.Mode = "local"
@@ -85,13 +80,11 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 		return m, nil
 	}
 	if c.Mode == "oidc" {
-		if e := m.discover(ctx); e != nil {
-			if c.EmergencyToken == "" || !providerUnavailable(e) {
-				// The caller logs this error, so it must not carry the answer.
-				return nil, fmt.Errorf("sign-in provider discovery failed: %s", discoveryFailure(e))
-			}
-			m.lastDiscoveryAttempt = time.Now()
-			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled", "reason", discoveryFailure(e))
+		for _, p := range c.providers() {
+			m.providers = append(m.providers, &identityProvider{ProviderConfig: p})
+		}
+		if e := m.discoverAll(ctx); e != nil {
+			return nil, e
 		}
 	}
 	var e error
@@ -121,6 +114,8 @@ func (m *Manager) callbackFail(w http.ResponseWriter, r *http.Request, status in
 	switch code {
 	case "role_required":
 		title, message = "Sign-in was refused", "Your account has no role that allows access. Ask your administrator."
+	case "account_not_allowed":
+		title, message = "Sign-in was refused", "This account is not on the list of allowed accounts. Sign in with another account or ask your administrator."
 	case "user_disabled":
 		title, message = "Sign-in was refused", "Your account is disabled. Ask your administrator."
 	case "invalid_state":
@@ -258,7 +253,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 		}
-		if m.config.Mode == "builtin" && (r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback") {
+		if m.config.Mode == "builtin" && (r.URL.Path == "/auth/login" || IsCallbackPath(r.URL.Path)) {
 			if m.limited(w, r) {
 				return
 			}
@@ -276,19 +271,19 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			m.emergencyLogin(w, r)
 			return
 		}
-		if r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback" || r.URL.Path == "/auth/device/code" || r.URL.Path == "/auth/device/token" {
+		if r.URL.Path == "/auth/login" || IsCallbackPath(r.URL.Path) || r.URL.Path == "/auth/device/code" || r.URL.Path == "/auth/device/token" {
 			if m.limited(w, r) {
 				return
 			}
 			switch r.URL.Path {
 			case "/auth/login":
 				m.login(w, r)
-			case "/auth/callback":
-				m.callback(w, r)
 			case "/auth/device/code":
 				m.deviceCode(w, r)
 			case "/auth/device/token":
 				m.deviceToken(w, r)
+			default:
+				m.callback(w, r)
 			}
 			return
 		}
@@ -395,6 +390,11 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 	})
 }
 
+// IsCallbackPath reports a route a provider sends the browser back to.
+func IsCallbackPath(path string) bool {
+	return path == callbackPath || strings.HasPrefix(path, callbackPath+"/")
+}
+
 func method(w http.ResponseWriter, r *http.Request, want string, mode ...string) bool {
 	if r.Method == want {
 		return true
@@ -473,12 +473,6 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
-	if e := m.ensureProvider(r.Context()); e != nil {
-		m.providerUnavailablePage(w)
-		return
-	}
-	oauth, _, _ := m.providerSnapshot()
-	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
 	returnTo := r.URL.Query().Get("return_to")
 	u, e := url.Parse(returnTo)
 	if e != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") || strings.ContainsAny(returnTo, "\\\r\n") {
@@ -487,11 +481,24 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(returnTo, "/auth/") && !strings.HasPrefix(returnTo, "/auth/device?") {
 		returnTo = "/"
 	}
+	p := m.providers[0]
+	if len(m.providers) > 1 {
+		if p = m.providerByName(r.URL.Query().Get("provider")); p == nil {
+			m.chooseProvider(w, returnTo)
+			return
+		}
+	}
+	if e := m.ensureProvider(p); e != nil {
+		m.providerUnavailablePage(w)
+		return
+	}
+	oauth, _, _ := p.snapshot()
+	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
 	e = m.store.update(r.Context(), func(st *authState) error {
 		if len(st.Flows) >= 4096 {
 			return errors.New("login capacity")
 		}
-		st.Flows[hash(state)] = loginFlow{Nonce: nonce, Verifier: verifier, ReturnTo: returnTo, Expires: time.Now().Add(10 * time.Minute)}
+		st.Flows[hash(state)] = loginFlow{Provider: p.Name, Nonce: nonce, Verifier: verifier, ReturnTo: returnTo, Expires: time.Now().Add(10 * time.Minute)}
 		return nil
 	})
 	if e != nil {
@@ -499,13 +506,17 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCookie(w, flowCookie, state, 10*time.Minute)
-	http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
+	if p.Kind == "google" {
+		// Otherwise a browser with one wrong Google account can never pick another.
+		options = append(options, oauth2.SetAuthURLParam("prompt", "select_account"))
+	}
+	http.Redirect(w, r, oauth.AuthCodeURL(state, options...), http.StatusFound)
 }
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
-	oauth, verifier, provider := m.providerSnapshot()
 	state := r.URL.Query().Get("state")
 	cookie, e := r.Cookie(flowCookie)
 	if e != nil || state == "" || len(state) > 128 || !equal(cookie.Value, state) {
@@ -519,10 +530,18 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		m.callbackFail(w, r, 503, "authentication_unavailable")
 		return
 	}
-	if flow.Nonce == "" || !time.Now().Before(flow.Expires) {
+	p := m.providerByName(flow.Provider)
+	if flow.Nonce == "" || !time.Now().Before(flow.Expires) || p == nil || r.URL.Path != p.callbackPath() {
 		m.callbackFail(w, r, 400, "invalid_state")
 		return
 	}
+	// RFC 9207: a provider may name itself in the answer. Together with the
+	// distinct callback paths this keeps answers of different providers apart.
+	if issuer := r.URL.Query().Get("iss"); issuer != "" && issuer != p.IssuerURL {
+		m.callbackFail(w, r, 400, "invalid_state")
+		return
+	}
+	oauth, verifier, provider := p.snapshot()
 	// 400, not 502: proxies often replace a 502 body, which would hide the reason.
 	providerError := ""
 	for _, candidate := range r.URL.Query()["error"] {
@@ -545,13 +564,13 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		switch providerError {
 		case "invalid_scope":
-			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "error", logCode, "scopes", strings.Join(oauth.Scopes, " "))
+			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set "+p.env("SCOPES")+"=openid", "provider", p.logName(), "error", logCode, "scopes", strings.Join(oauth.Scopes, " "))
 			m.callbackFail(w, r, 400, "invalid_scope")
 		case "access_denied":
-			slog.Warn("sign-in provider refused sign-in", "error", logCode)
+			slog.Warn("sign-in provider refused sign-in", "provider", p.logName(), "error", logCode)
 			m.callbackFail(w, r, 403, "access_denied")
 		default:
-			slog.Warn("sign-in provider returned an error", "error", logCode)
+			slog.Warn("sign-in provider returned an error", "provider", p.logName(), "error", logCode)
 			m.callbackFail(w, r, 400, "provider_error")
 		}
 		return
@@ -582,7 +601,6 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		m.callbackFail(w, r, 401, "invalid_identity")
 		return
 	}
-	roles := claimStrings(claims, m.config.RolesClaim)
 	name := cleanProfileText(firstClaim(claims, "name", "preferred_username"))
 	email := cleanProfileText(firstClaim(claims, "email"))
 	if (name == "" || email == "") && token.AccessToken != "" {
@@ -600,15 +618,15 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	admin := intersects(roles, m.config.AdminRoles)
-	allowed := admin || intersects(roles, m.config.AllowedRoles)
+	allowed, admin := p.admit(claims)
 	role := "member"
 	permissions := []string{"read", "write", "deploy"}
 	if admin {
 		role = "admin"
 		permissions = append(permissions, "admin")
 	}
-	personID := "human/" + m.mac("subject", id.Issuer+"\x00"+id.Subject)
+	// The configured issuer, because Google may leave the scheme out of the token.
+	personID := "human/" + m.mac("subject", p.IssuerURL+"\x00"+id.Subject)
 	sessionToken := randomToken()
 	blocked := false
 	e = m.store.update(r.Context(), func(st *authState) error {
@@ -637,7 +655,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		if !known {
 			u = userRecord{ID: personID, ProductsAssigned: false, CreatedAt: now}
 		}
-		u.Role, u.Permissions = role, permissions
+		u.Role, u.Permissions, u.Provider = role, permissions, p.Label
 		if name != "" {
 			u.Name = name
 		}
@@ -667,6 +685,10 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !allowed {
+		if p.Kind == "google" {
+			m.callbackFail(w, r, 403, "account_not_allowed")
+			return
+		}
 		m.callbackFail(w, r, 403, "role_required")
 		return
 	}

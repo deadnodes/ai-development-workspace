@@ -248,9 +248,9 @@ func TestEmergencyDiscoveryAttemptSurvivesFirstRequestCancellation(t *testing.T)
 	m.discoveryTimeout = 150 * time.Millisecond
 	m.discoveryPause = 30 * time.Millisecond
 	d.delay.Store(int64(120 * time.Millisecond))
-	m.discoveryMu.Lock()
-	m.lastDiscoveryAttempt = time.Now().Add(-4 * time.Second)
-	m.discoveryMu.Unlock()
+	m.providers[0].discoveryMu.Lock()
+	m.providers[0].lastDiscoveryAttempt = time.Now().Add(-4 * time.Second)
+	m.providers[0].discoveryMu.Unlock()
 	start := time.Now()
 	var wg sync.WaitGroup
 	results := make(chan int, 8)
@@ -357,9 +357,9 @@ func TestEmergencyProviderStartupRecoveryAndConcurrentLogin(t *testing.T) {
 		t.Fatalf("unavailable login: %d %s", w.Code, w.Body.String())
 	}
 	d.up.Store(true)
-	m.discoveryMu.Lock()
-	m.lastDiscoveryAttempt = time.Now().Add(-4 * time.Second)
-	m.discoveryMu.Unlock()
+	m.providers[0].discoveryMu.Lock()
+	m.providers[0].lastDiscoveryAttempt = time.Now().Add(-4 * time.Second)
+	m.providers[0].discoveryMu.Unlock()
 	var wg sync.WaitGroup
 	bad := make(chan int, 12)
 	for i := 0; i < 12; i++ {

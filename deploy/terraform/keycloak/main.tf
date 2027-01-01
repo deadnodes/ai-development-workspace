@@ -33,6 +33,16 @@ variable "access_role" {
   description = "Dedicated realm role granting human RCP access"
 }
 
+variable "callback_path" {
+  type        = string
+  default     = "/auth/callback"
+  description = "/auth/callback, or /auth/callback/NAME for a provider listed in RCP_OIDC_PROVIDERS"
+  validation {
+    condition     = can(regex("^/auth/callback(/[a-z][a-z0-9]{0,31})?$", var.callback_path))
+    error_message = "callback_path must be /auth/callback or /auth/callback/NAME."
+  }
+}
+
 resource "keycloak_openid_client" "rcp" {
   realm_id                     = var.realm_id
   client_id                    = var.client_id
@@ -42,7 +52,7 @@ resource "keycloak_openid_client" "rcp" {
   standard_flow_enabled        = true
   direct_access_grants_enabled = false
   service_accounts_enabled     = false
-  valid_redirect_uris          = ["${var.public_url}/auth/callback"]
+  valid_redirect_uris          = ["${var.public_url}${var.callback_path}"]
   web_origins                  = [var.public_url]
   pkce_code_challenge_method   = "S256"
 }

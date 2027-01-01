@@ -408,7 +408,7 @@ func TestOIDCCallbackProviderRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{config: c, store: store, oauth: oauth2.Config{ClientID: "client", RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{"openid", "profile", "email"}, Endpoint: oauth2.Endpoint{TokenURL: "https://invalid.example/token"}}}
+	m := &Manager{config: c, store: store, providers: []*identityProvider{{oauth: oauth2.Config{ClientID: "client", RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{"openid", "profile", "email"}, Endpoint: oauth2.Endpoint{TokenURL: "https://invalid.example/token"}}}}}
 	t.Cleanup(func() { _ = m.Close() })
 	startFlow := func() (string, *http.Cookie) {
 		t.Helper()
@@ -534,7 +534,7 @@ func TestOIDCCallbackProviderRefusals(t *testing.T) {
 	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_scope" || tokenCalls != beforeCalls || !strings.Contains(logs.String(), "error=invalid_scope") {
 		t.Fatalf("later nonempty provider error was bypassed: %d %s %s", w.Code, w.Body.String(), logs.String())
 	}
-	m.oauth.Scopes = []string{"openid", "custom"}
+	m.providers[0].oauth.Scopes = []string{"openid", "custom"}
 	state, cookie = startFlow()
 	logs.Reset()
 	w = request(state, "invalid_scope", "application/json", cookie)

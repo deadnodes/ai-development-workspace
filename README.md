@@ -8,7 +8,8 @@ Agent-side TypeScript batching: [Code mode](docs/CODE_MODE.md).
 ## Shared authenticated installations
 
 Use [authentication and independent agent enrollment](docs/AUTHENTICATION.md)
-for a shared UI/API/MCP endpoint. Human login uses environment-configured OIDC;
+for a shared UI/API/MCP endpoint. Human login uses environment-configured OIDC:
+one provider, or several at once such as Microsoft Entra ID, Keycloak and Google;
 agents enroll through device code and receive their own persistent, revocable
 credential. Installation domains, realm/client, roles and encryption secrets
 are configuration, not application constants. The optional

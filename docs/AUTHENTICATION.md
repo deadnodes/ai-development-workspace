@@ -30,6 +30,88 @@ into the application.
 | `RCP_AUTH_BOOTSTRAP_TOKEN` | Required initial administrator token in builtin mode (at least 32 characters); optional service bootstrap credential in OIDC mode |
 | `RCP_AUTH_EMERGENCY_TOKEN` | Optional OIDC-only emergency browser sign-in token; unset or empty disables the route. At least 32 characters, distinct from the bootstrap token and OIDC client secret |
 
+### Several sign-in providers
+
+`RCP_OIDC_PROVIDERS` lists the providers people can choose from, for example
+`entra,keycloak,google`. `/auth/login` then shows one link for each, in this
+order; with one name it goes straight there. Each name has its own variables,
+`RCP_OIDC_<NAME>_…`. The list replaces the single-provider `RCP_OIDC_*`
+variables above: using both, or setting a variable that nothing reads, stops
+the start and names the variable. Names are lowercase letters and digits.
+
+| Variable after `RCP_OIDC_<NAME>_` | Meaning |
+| --- | --- |
+| `KIND` | `entra`, `keycloak`, `google` or `oidc`. The names `entra`, `keycloak` and `google` need no kind; any other name defaults to `oidc` |
+| `LABEL` | Text on the sign-in page; must be unique |
+| `CLIENT_ID`, `CLIENT_SECRET` | Dedicated client. The secret is required for Entra and Google |
+| `SCOPES` | As `RCP_OIDC_SCOPES`. Google needs `email` |
+| `TENANT_ID` | Entra only: directory (tenant) ID of one organization. `common`, `organizations` and domain names are refused |
+| `ISSUER_URL` | `keycloak` and `oidc` only: exact HTTPS issuer |
+| `ROLES_CLAIM` | Not for Google. Default `roles` for Entra, `realm_access.roles` otherwise |
+| `ALLOWED_ROLES`, `ADMIN_ROLES` | Not for Google. At least one role |
+| `ALLOWED_DOMAINS` | Google only: Workspace domains whose people are admitted |
+| `ALLOWED_EMAILS`, `ADMIN_EMAILS` | Google only: full addresses. Administrators come only from `ADMIN_EMAILS` |
+
+Register the exact redirect URI `${RCP_PUBLIC_URL}/auth/callback/<name>` at each
+provider. It differs for each provider so that an answer of one cannot be taken
+for an answer of another.
+
+**Microsoft Entra ID.** Create a single-tenant app registration with a *Web*
+redirect URI and a client secret. Under *App roles* create roles for users, for
+example with the values `rcp-user` and `rcp-admin`, and assign people or groups
+to them in the enterprise application. Entra then sends the values in `roles`.
+RCP never admits by the Entra email, which Microsoft says must not be used for
+authorization. `ROLES_CLAIM=groups` with group object IDs also works, but Entra
+leaves groups out of the token for a member of more than 200; such a person is
+refused. Use kind `oidc` with the issuer and `ROLES_CLAIM=roles` for a national
+cloud. The Entra subject belongs to one app registration: changing the client ID
+makes everybody a new person in RCP.
+
+**Keycloak.** Use the [Terraform module](../deploy/terraform/keycloak/main.tf)
+with `callback_path = "/auth/callback/keycloak"`, or create a confidential client
+with the authorization-code flow and add realm roles to the ID token.
+
+**Google.** Create an OAuth client of type *Web application*. Google sends no
+roles, so access follows the verified ID token: the Workspace domain (`hd`), or
+an exact address that is verified and belongs to Gmail or to a Workspace domain.
+An address at another domain is refused even when listed, because Google does
+not vouch for its present owner. `gmail.com` is not accepted as a domain.
+
+```sh
+RCP_OIDC_PROVIDERS=entra,keycloak,google
+RCP_OIDC_ENTRA_TENANT_ID=00000000-0000-0000-0000-000000000000
+RCP_OIDC_ENTRA_CLIENT_ID=…
+RCP_OIDC_ENTRA_CLIENT_SECRET=…
+RCP_OIDC_ENTRA_ALLOWED_ROLES=rcp-user
+RCP_OIDC_ENTRA_ADMIN_ROLES=rcp-admin
+RCP_OIDC_KEYCLOAK_ISSUER_URL=https://keycloak.example.com/realms/main
+RCP_OIDC_KEYCLOAK_CLIENT_ID=release-control
+RCP_OIDC_KEYCLOAK_CLIENT_SECRET=…
+RCP_OIDC_KEYCLOAK_ALLOWED_ROLES=rcp-user
+RCP_OIDC_GOOGLE_CLIENT_ID=….apps.googleusercontent.com
+RCP_OIDC_GOOGLE_CLIENT_SECRET=…
+RCP_OIDC_GOOGLE_ALLOWED_DOMAINS=example.com
+RCP_OIDC_GOOGLE_ADMIN_EMAILS=admin@example.com
+```
+
+A person is an issuer plus its subject. The same human at two providers is two
+people in RCP with separate agents, and RCP does not join them by email. One
+builtin person can be linked to only one of these accounts. Moving the present
+single provider into the list keeps its people when the issuer, and for Entra
+the client ID, stay the same. People show the provider of their last sign-in.
+
+Removing a provider from the list stops new sign-ins through it. Open sessions
+last until they expire and agents until the owner sign-in limit, so disable the
+people who must lose access at once.
+
+At startup an unreachable provider is logged and retried when somebody chooses
+it, as long as another provider answers. A wrong answer, such as a different
+issuer, stops the start.
+
+Devices need nothing extra: `release-control login` opens the same sign-in page,
+the person chooses a provider and approves the code, and the device gets its
+own key. See [Independent agent enrollment](#independent-agent-enrollment).
+
 ### Builtin token login
 
 Builtin mode requires `RCP_PUBLIC_URL` (HTTPS origin), `RCP_AUTH_BOOTSTRAP_TOKEN`,
@@ -506,7 +588,8 @@ successful sign-in, up to twenty items. Rate-limited attempts use the existing
 response and do not add a Changes row.
 
 With the emergency token configured, an OIDC server may start while provider
-discovery is unavailable and logs a warning. `/auth/login` retries discovery
+discovery is unavailable and logs a warning. With several providers one
+reachable provider is enough to start without the token. `/auth/login` retries discovery
 on demand, with bounded and spaced attempts; during an outage it returns a
 short 503 page linking to `/auth/emergency`. Normal sign-in resumes after
 discovery succeeds without restarting the server. A provider that responds

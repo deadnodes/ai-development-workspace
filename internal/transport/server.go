@@ -480,7 +480,7 @@ func protect(next http.Handler, o Options) http.Handler {
 				return
 			}
 		}
-		authNavigation := o.Auth != nil && o.Auth.Enabled() && r.Method == http.MethodGet && (r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback")
+		authNavigation := o.Auth != nil && o.Auth.Enabled() && r.Method == http.MethodGet && (r.URL.Path == "/auth/login" || auth.IsCallbackPath(r.URL.Path))
 		if origin := r.Header.Get("Origin"); origin != "" && !authNavigation {
 			u, e := url.Parse(origin)
 			if e != nil || u.Host != r.Host || (u.Scheme != "http" && u.Scheme != "https") {

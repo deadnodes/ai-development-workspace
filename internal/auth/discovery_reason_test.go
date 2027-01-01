@@ -80,7 +80,7 @@ func TestEmergencyDiscoveryFailureReasonInLog(t *testing.T) {
 			}
 			defer m.Close()
 			m.discoveryValues = oidc.ClientContext(context.Background(), &http.Client{Transport: tc.transport})
-			m.lastDiscoveryAttempt = time.Time{}
+			m.providers[0].lastDiscoveryAttempt = time.Time{}
 			logs.Reset()
 			for range 2 {
 				w := call(t, m, nil, "GET", "/auth/login", "", nil, "")

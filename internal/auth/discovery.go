@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net"
@@ -12,9 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 var (
@@ -22,12 +20,12 @@ var (
 	errProviderConfiguration = errors.New("invalid sign-in provider configuration")
 )
 
-var unavailablePage = template.Must(template.New("provider-unavailable").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in provider unavailable</title><style>body{font:17px system-ui;max-width:520px;margin:12vh auto;padding:24px;line-height:1.5}</style><h1>Sign-in provider unavailable</h1><p>Please try again later.</p><p><a href="/auth/emergency">Emergency sign-in</a></p></html>`))
+var unavailablePage = template.Must(template.New("provider-unavailable").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in provider unavailable</title><style>body{font:17px system-ui;max-width:520px;margin:12vh auto;padding:24px;line-height:1.5}</style><h1>Sign-in provider unavailable</h1><p>Please try again later.</p>{{if .Others}}<p><a href="/auth/login">Sign in another way</a></p>{{end}}{{if .Emergency}}<p><a href="/auth/emergency">Emergency sign-in</a></p>{{end}}</html>`))
 
 func (m *Manager) providerUnavailablePage(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_ = unavailablePage.Execute(w, nil)
+	_ = unavailablePage.Execute(w, struct{ Others, Emergency bool }{len(m.providers) > 1, m.config.EmergencyToken != ""})
 }
 
 // discoveryFailure names the kind of failure for the log. The error text stays
@@ -71,59 +69,72 @@ func providerUnavailable(err error) bool {
 	}
 }
 
-func (m *Manager) discover(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, m.discoveryTimeout)
-	defer cancel()
-	provider, err := oidc.NewProvider(ctx, m.config.IssuerURL)
-	if err != nil {
-		return err
-	}
-	var metadata struct {
-		JWKSURL string `json:"jwks_uri"`
-	}
-	if provider.Claims(&metadata) != nil || !validProviderEndpoint(provider.Endpoint().AuthURL) || !validProviderEndpoint(provider.Endpoint().TokenURL) || !validProviderEndpoint(metadata.JWKSURL) {
-		return errProviderConfiguration
-	}
-	scopes := m.config.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
-	}
-	oauth := oauth2.Config{ClientID: m.config.ClientID, ClientSecret: m.config.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: m.config.PublicURL + "/auth/callback", Scopes: scopes}
-	m.providerMu.Lock()
-	m.verifier = provider.Verifier(&oidc.Config{ClientID: m.config.ClientID})
-	m.provider = provider
-	m.oauth = oauth
-	m.providerMu.Unlock()
-	return nil
-}
-
 func validProviderEndpoint(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == ""
 }
 
-func (m *Manager) providerSnapshot() (oauth2.Config, *oidc.IDTokenVerifier, *oidc.Provider) {
-	m.providerMu.RLock()
-	defer m.providerMu.RUnlock()
-	return m.oauth, m.verifier, m.provider
-}
-
-func (m *Manager) ensureProvider(_ context.Context) error {
-	if _, _, p := m.providerSnapshot(); p != nil {
+func (m *Manager) ensureProvider(p *identityProvider) error {
+	if _, _, ready := p.snapshot(); ready != nil {
 		return nil
 	}
-	m.discoveryMu.Lock()
-	defer m.discoveryMu.Unlock()
-	if _, _, p := m.providerSnapshot(); p != nil {
+	p.discoveryMu.Lock()
+	defer p.discoveryMu.Unlock()
+	if _, _, ready := p.snapshot(); ready != nil {
 		return nil
 	}
-	if time.Since(m.lastDiscoveryAttempt) < m.discoveryPause {
+	if time.Since(p.lastDiscoveryAttempt) < m.discoveryPause {
 		return errProviderUnavailable
 	}
-	defer func() { m.lastDiscoveryAttempt = time.Now() }()
-	if err := m.discover(m.discoveryValues); err != nil {
-		slog.Warn("sign-in provider unavailable", "reason", discoveryFailure(err))
+	defer func() { p.lastDiscoveryAttempt = time.Now() }()
+	if err := p.discover(m.discoveryValues, m.config.PublicURL, m.discoveryTimeout); err != nil {
+		slog.Warn("sign-in provider unavailable", "provider", p.logName(), "reason", discoveryFailure(err))
 		return errProviderUnavailable
 	}
 	return nil
+}
+
+// discoverAll runs at startup. A provider that is only unreachable may recover
+// later, as long as another provider or the emergency sign-in works meanwhile.
+// A provider that answers wrongly stops the start.
+func (m *Manager) discoverAll(ctx context.Context) error {
+	ready, failed := 0, ""
+	for _, p := range m.providers {
+		err := p.discover(ctx, m.config.PublicURL, m.discoveryTimeout)
+		if err == nil {
+			ready++
+			continue
+		}
+		// The caller logs this error, so it must not carry the answer.
+		reason := discoveryFailure(err)
+		if p.Name != "" {
+			reason = p.Name + ": " + reason
+		}
+		if !providerUnavailable(err) {
+			return fmt.Errorf("sign-in provider discovery failed: %s", reason)
+		}
+		if failed == "" {
+			failed = reason
+		}
+		p.lastDiscoveryAttempt = time.Now()
+		slog.Warn("sign-in provider unavailable at startup", "provider", p.logName(), "emergency_sign_in", m.config.EmergencyToken != "", "reason", discoveryFailure(err))
+	}
+	if ready == 0 && m.config.EmergencyToken == "" {
+		return fmt.Errorf("sign-in provider discovery failed: %s", failed)
+	}
+	return nil
+}
+
+var chooserPage = template.Must(template.New("provider-chooser").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Release Control Plane</title><style>body{font:17px system-ui;max-width:420px;margin:12vh auto;padding:24px;line-height:1.5}a{display:block;margin:12px 0;padding:12px 16px;border:1px solid #767676;border-radius:8px;color:inherit;text-decoration:none}a:hover,a:focus{background:#8882}</style><h1>Sign in</h1>{{range .}}<a href="{{.URL}}">Continue with {{.Label}}</a>{{end}}</html>`))
+
+// chooseProvider lets a person pick one of several providers and keeps the
+// page they came for, such as the approval of a device code.
+func (m *Manager) chooseProvider(w http.ResponseWriter, returnTo string) {
+	type choice struct{ URL, Label string }
+	choices := []choice{}
+	for _, p := range m.providers {
+		choices = append(choices, choice{"/auth/login?" + url.Values{"provider": {p.Name}, "return_to": {returnTo}}.Encode(), p.Label})
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = chooserPage.Execute(w, choices)
 }
