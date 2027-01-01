@@ -4,9 +4,9 @@
 
 The adapter observes source context only. It does not dispatch Jenkins jobs, write GitOps, or manage Terraform/Argo CD. Future integration points are build evidence keyed by repository+SHA (Jenkins), desired-state commit/reconciliation evidence (Argo CD), and external-system/dependency records (Terraform); no new authority is implied here.
 
-`internal/delivery/types.go:117-127` currently defines the required `delivery.Provider`: `TestConnection`, `DiscoverRepositories`, `Branches`, `Compare`, `Dispatch`, `FindRun`, `InspectArtifact`, `ReadGitOps`, `ApplyGitOps`. A GitLab implementation of this interface can serve the current application, but the read-only adapter must return a typed `ErrUnsupported` (never fake success) from `Dispatch`, `FindRun`, `InspectArtifact`, `ReadGitOps`, and `ApplyGitOps`. These interface methods exist partly for GitHub execution and are not Jenkins/Argo implementations.
+The adapter implements the required `delivery.GitHost` (`TestConnection`, `DiscoverRepositories`, `Branches`, `Compare`) and the optional read interfaces it supports. It has no build, GitOps or write methods: core looks for those parts on the client and answers that GitLab connections cannot do it. See [Git hosts](PLUGINS.md#git-hosts).
 
-Read ports already available: `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The first two mutating-shaped ports must return unsupported: `EnsureRef` and source mutation ports `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
+Read ports already available: `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The adapter does not implement the writing ports `EnsureRef`, `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
 
 `RepositoryInfo`, `BranchInfo`, `CommitInfo`, `CompareResult` (`types.go:20-45`) map naturally to GitLab project ID/path, branch heads, commit metadata and compare result. Existing UI/MCP Git refresh already persists branch, commit and comparison observations (`domain.GitObservation`, `internal/domain/external.go:70-81`); `get_git_state` exposes saved observations, with staleness caveat (`internal/agentguide/tools.go:78`).
 
@@ -66,9 +66,9 @@ Expected total: roughly 23–38 touched files, with overlap between steps; schem
 
 ## Evidence and boundaries
 
-Provider ports and data shapes: `internal/delivery/types.go:20-45,117-127`, `branch.go:5-8`, `reviews.go:8-30`, `checks.go:8-16`, `pull_requests.go:11-25`, `source.go:23-34`.
+Provider ports and data shapes: `internal/delivery/types.go`, `branch.go:5-8`, `reviews.go:8-30`, `checks.go:8-16`, `pull_requests.go:11-25`, `source.go:23-34`.
 
-Current wiring: GitHub is the primary application provider (`cmd/server/main.go:171-172`); Forgejo currently enters the build/deployment configuration path (`main.go:185-212`). `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
+Current wiring: GitHub and GitLab are two plugins (`internal/plugins/github`, `internal/plugins/gitlab`), and core picks the client by the kind of the connection; Forgejo currently enters the build/deployment configuration path (`main.go:185-212`). `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
 Scope of this document: design only; no live GitLab host was used.
 
 ## History query and fill behavior
@@ -197,7 +197,7 @@ check it before calling a list complete.
 
 ## Operator setup
 
-Create an instance connection with `create_gitlab_connection`, supplying the HTTPS
+Create an instance connection in Settings or with `create_gitlab_connection`, supplying the HTTPS
 GitLab base URL (for example `https://gitlab.example.com`), a `file:` token
 reference under `RCP_SECRET_DIR`, and optionally a `file:` CA PEM reference under
 the same directory. Then call `POST /api/connections/{id}/test`, discover projects
