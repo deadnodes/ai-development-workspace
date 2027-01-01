@@ -140,13 +140,12 @@ const linkUsers=[
  {id:'human/linked-old',kind:'builtin',name:'Already linked',stops_at_after_unlink:'2999-01-01T00:00:00Z',linked_account:{id:linkedAccount,name:'Linked',email:'linked@example.test'},living:true}
 ];
 const linkAgent={id:'agent/orphan',name:'<script>alert(1)</script>',owner:linkPerson,owner_living:false,status:'owner_sign_in_required',products:['p'],permissions:['read']};
-let linkCalls=[],linkRefusal=false,transferRefusal=false,disableRefusal=false;
+let linkCalls=[],linkRefusal=false,transferRefusal=false;
 window.fetch=async(path,options={})=>{
  const body=options.body?JSON.parse(options.body):null;
  linkCalls.push({path,body});
  if(path==='/auth/people/link'&&body?.preview){if(linkRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};return {ok:true,status:200,json:async()=>({person:{id:linkPerson,name:'<b>Old</b>'},account:{id:body.account,name:'<img src=x onerror=alert(1)>',email:'shared@example.test'},role:'admin',products:['p'],permissions:['read','admin'],disabled:true,agents:[{id:'agent/orphan',name:'<svg onload=alert(1)>',from:'person',status:'owner_disabled'}],private_products:{person:null,account:2}})};}
  if(path==='/auth/agents/transfer'&&body?.preview)return transferRefusal?{ok:false,status:409,json:async()=>({error:'owner_is_living'})}:{ok:true,status:200,json:async()=>({products:['p'],permissions:['read']})};
- if(path==='/auth/users/disable'&&disableRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};
  if(path==='/auth/agents')return {ok:true,status:200,json:async()=>({agents:[linkAgent,{id:'agent/night',name:'Night <b>build</b>',service:true,purpose:'Build',owner:'human/linked-old',owner_living:true,status:'active',products:['p']}]})};
  if(path==='/auth/users')return {ok:true,status:200,json:async()=>({users:linkUsers})};
  if(path==='/auth/changes')return {ok:true,status:200,json:async()=>({changes:[{id:2,at:'2027-01-02T00:00:00Z',by_id:sameAccount,action:'link',details:{account:sameAccount,person:linkPerson}},{id:1,at:'2027-01-01T00:00:00Z',by_id:otherAccount,action:'revoke',details:{id:'agent/<bad>'}}]})};
@@ -182,10 +181,8 @@ assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/people/link').at(-1).body,{
 document.querySelector(`[data-unlink-account="${linkedAccount}"]`).click();
 assert.match(document.querySelector('#fields').textContent,/service agents stop at once, because nobody answers for them: Night <b>build<\/b>\. Hand them over/);assert.match(document.querySelector('#fields').textContent,/keep working until/);assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,0);
 assert.equal(document.querySelector('#unlink-disable').checked,false);document.querySelector('#unlink-disable').click();
-disableRefusal=true;await document.querySelector('#save').onclick();assert.equal(document.querySelector('#form-error').textContent,'outside_your_products');
-disableRefusal=false;await document.querySelector('#save').onclick();
-assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,1);
-assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/users/disable').at(-1).body,{id:'human/linked-old'});
+await document.querySelector('#save').onclick();
+assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/people/unlink').map(x=>x.body),[{account:linkedAccount,disable:true}]);assert.equal(linkCalls.filter(x=>x.path==='/auth/users/disable').length,0);
 document.querySelector('[data-transfer-agent="agent/orphan"]').click();
 assert.equal(document.querySelector('[name="transfer-to"]:checked'),null);
 assert.ok([...document.querySelectorAll('[name="transfer-to"]')].every(r=>r.closest('.check-label')));

@@ -204,6 +204,9 @@ linked. Administrators can preview or make an exact-ID link with
 `{"account":"human/…","person":"human/…","preview":true}`; set `preview` to
 `false` to save.
 `POST /auth/people/unlink` with `{"account":"human/…"}` removes the pointer.
+Add `"disable":true` to disable the person in the same change. Service agents
+stay with the person, also those approved for the account before the link, so
+they stop at once.
 Preview writes nothing. The private-Product counts in the preview are only
 counts and may be unknown if the counting store is unavailable.
 The callback cleans both name and email as described above. A later sign-in
@@ -449,8 +452,10 @@ no-browser-session, and private Product restrictions.
     account becomes disabled too; enable it in People when the link was wrong.
     Keys and private Products created after the link stay with the person. The
     person has no account again, so their keys follow step 5. The page shows the
-    date until which they work and offers to disable the person at once. Revoke or transfer keys as appropriate. Unlink cannot
-    undo any access that occurred while the wrong link existed.
+    date until which they work and offers to disable the person in the same
+    step. Service agents of the person stop at once; hand them over first if they
+    must continue. Revoke or transfer keys as appropriate. Unlink cannot undo any
+    access that occurred while the wrong link existed.
 
 ## Auth record versions
 

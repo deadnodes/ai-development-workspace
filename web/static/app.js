@@ -337,10 +337,8 @@ async function showAccount(){
   const name=esc(person.name||person.id),stops=person.stops_at_after_unlink;
   const keys=person.disabled_at?`${name} is disabled, so their keys do not work. The account becomes disabled too.`:!stops?`Keys of ${name} keep working with no time limit.`:new Date(stops)>new Date()?`Keys of ${name} keep working until ${esc(date(stops))}.`:`Keys of ${name} stop at once: their sign-in limit has passed.`;
   const services=agents.filter(a=>a.service&&!a.revoked_at&&a.owner===person.id);
-  let unlinked=false;
   form('Unlink account',`<p>${name} (${esc(person.id)}) will have no account. The account ${esc(person.linked_account.name||person.linked_account.id)} returns to its own ID.</p><p>${keys}</p>${services.length?`<p>These service agents stop at once, because nobody answers for them: ${services.map(a=>esc(a.name||a.id)).join(', ')}. Hand them over first if they must continue.</p>`:''}${person.disabled_at?'':`<label class="check-label"><input type="checkbox" id="unlink-disable"><span>Also disable ${name}, so these keys stop now</span></label>`}`,async()=>{
-   if(!unlinked){await request('/auth/people/unlink',{account:person.linked_account.id});unlinked=true;}
-   if($('#unlink-disable')?.checked)await request('/auth/users/disable',{id:person.id});
+   await request('/auth/people/unlink',{account:person.linked_account.id,disable:!!$('#unlink-disable')?.checked});
    if(person.id===authPrincipal.id){location.reload();return;}
    await showAccount();
   },trigger);

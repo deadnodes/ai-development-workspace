@@ -182,3 +182,103 @@ func TestServiceAgentStopsWithoutLivingResponsible(t *testing.T) {
 		t.Fatalf("builtin revived a disabled responsible person: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// An agent approved for the account before the link is shown under the person,
+// so unlinking must stop it as the page says, and it must follow a new link.
+func TestUnlinkKeepsServiceAgentWithPerson(t *testing.T) {
+	m, admin := linkFixture(t)
+	var off time.Duration
+	m.config.OwnerMaxIdle = &off
+	updatePerson(t, m, func(st *authState) {
+		st.Version = 4
+		st.Agents["agent/service"] = agentRecord{Info: agent{ID: "agent/service", Products: []string{"p"}, Permissions: []string{"read"}}, Owner: linkAccount, Verifier: hash("rcpa_service"), Service: true, Purpose: "Check builds"}
+	})
+	post := func(path, body string) {
+		t.Helper()
+		if w := call(t, m, nil, "POST", path, body, admin, ""); w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	state := func(token string) int { return call(t, m, nil, "GET", "/api/state", "", nil, token).Code }
+	post("/auth/people/link", `{"account":"`+linkAccount+`","person":"`+linkPersonID+`"}`)
+	post("/auth/people/unlink", `{"account":"`+linkAccount+`"}`)
+	if state("rcpa_service") != 401 {
+		t.Fatal("service agent works after unlink")
+	}
+	if state("rcpa_new") != 200 {
+		t.Fatal("personal agent of the account stopped")
+	}
+	post("/auth/people/link", `{"account":"`+linkOther+`","person":"`+linkPersonID+`"}`)
+	if state("rcpa_service") != 200 {
+		t.Fatal("service agent did not follow the person to the new account")
+	}
+}
+
+// An administrator who unlinks their own account loses the Products of the
+// person, so disabling the person must be part of the same change.
+func TestUnlinkDisablesPersonInOneStep(t *testing.T) {
+	m, _ := linkFixture(t)
+	var off time.Duration
+	m.config.OwnerMaxIdle = &off
+	updatePerson(t, m, func(st *authState) {
+		u := st.Users[linkAccount]
+		u.Role, u.Permissions = "admin", []string{"read", "write", "admin"}
+		st.Users[linkAccount] = u
+		p := st.Users[linkPersonID]
+		p.Products = []string{"q"}
+		st.Users[linkPersonID] = p
+		a := st.Agents["agent/old"]
+		a.Info.Products = []string{"q"}
+		st.Agents["agent/old"] = a
+		st.Version = 3
+		st.Links[linkAccount] = linkRecord{Person: linkPersonID, At: m.now(), By: linkAdmin}
+	})
+	own := &http.Cookie{Name: sessionCookie, Value: "account-session"}
+	if w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`","disable":true}`, own, ""); w.Code != 200 {
+		t.Fatalf("unlink: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_old"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
+		t.Fatalf("key of the disabled person: %d %s", w.Code, w.Body.String())
+	}
+	updatePerson(t, m, func(st *authState) {
+		if st.Users[linkPersonID].DisabledAt == nil || st.Users[linkAccount].DisabledAt != nil {
+			t.Fatal("wrong record disabled")
+		}
+	})
+}
+
+// A repeated exchange answers for the key as it is now, not for the person who
+// was responsible when the code was approved.
+func TestIssuedKeyRetryFollowsHandover(t *testing.T) {
+	m, admin := linkFixture(t)
+	deviceCode, userCode := seedServiceDevice(t, m, "agent", []string{"p"}, []string{"read", "write"})
+	if w := call(t, m, nil, "POST", "/auth/device/approve", serviceApproval(userCode, "Check builds", linkOther), admin, ""); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	exchange := func() *httptest.ResponseRecorder {
+		return call(t, m, nil, "POST", "/auth/device/token", `{"grant_type":"`+deviceGrant+`","device_code":"`+deviceCode+`"}`, nil, "")
+	}
+	if w := exchange(); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	updatePerson(t, m, func(st *authState) {
+		u := st.Users[linkAccount]
+		u.Permissions = []string{"read"}
+		st.Users[linkAccount] = u
+		now := m.now()
+		old := st.Users[linkOther]
+		old.DisabledAt = &now
+		st.Users[linkOther] = old
+	})
+	if w := exchange(); w.Code != 400 || parseBody(t, w)["error"] != "access_denied" {
+		t.Fatalf("stopped key: %d %s", w.Code, w.Body.String())
+	}
+	id := ""
+	updatePerson(t, m, func(st *authState) { id = st.Devices[hash(deviceCode)].AgentID })
+	if w := call(t, m, nil, "POST", "/auth/agents/transfer", `{"id":"`+id+`","to":"`+linkAccount+`"}`, admin, ""); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := exchange(); w.Code != 200 || parseBody(t, w)["scope"] != "read" {
+		t.Fatalf("handed over key: %d %s", w.Code, w.Body.String())
+	}
+}

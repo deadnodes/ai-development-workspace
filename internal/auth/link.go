@@ -216,6 +216,7 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 	}
 	var q struct {
 		Account string `json:"account"`
+		Disable bool   `json:"disable"`
 	}
 	if !decodeJSON(w, r, &q, m.Mode()) {
 		return
@@ -250,7 +251,26 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 		}
 		st.Users[q.Account] = account
 		delete(st.Links, q.Account)
-		return st.appendChange(m.now(), current.ID, "unlink", map[string]any{"account": q.Account, "person": link.Person})
+		// Service agents answer to the person. One approved for the account
+		// before the link was shown under the person too, and stays there.
+		for id, a := range st.Agents {
+			if a.Service && a.Owner == q.Account {
+				a.Owner = link.Person
+				st.Agents[id] = a
+			}
+		}
+		details := map[string]any{"account": q.Account, "person": link.Person}
+		// In one step: after an administrator unlinks their own account they may
+		// no longer have the rights to disable the person.
+		if q.Disable {
+			if person.DisabledAt == nil {
+				now := m.now()
+				person.DisabledAt = &now
+				st.Users[link.Person] = person
+			}
+			details["disabled"] = true
+		}
+		return st.appendChange(m.now(), current.ID, "unlink", details)
 	})
 	if err != nil {
 		m.fail(w, 503, "authentication_unavailable")

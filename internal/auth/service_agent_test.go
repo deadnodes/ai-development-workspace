@@ -510,7 +510,23 @@ func TestServiceAgentPostgresVersionFourBoundary(t *testing.T) {
 		}
 		st.Version = 3
 		return nil
-	}); err != nil {
+	}); err == nil {
+		t.Fatal("PostgreSQL record version went down")
+	}
+	// Write the lower version past the guard: the read must refuse it too.
+	var payload []byte
+	if err := reopened.db.QueryRowContext(ctx, `SELECT payload FROM rcp_auth_private WHERE id=1`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	st, err := reopened.decode(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Version = 3
+	if payload, err = reopened.encode(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.db.ExecContext(ctx, `UPDATE rcp_auth_private SET payload=$1 WHERE id=1`, payload); err != nil {
 		t.Fatal(err)
 	}
 	if err := reopened.update(ctx, func(st *authState) error { return nil }); err == nil {

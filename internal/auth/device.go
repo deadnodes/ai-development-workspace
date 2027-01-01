@@ -145,21 +145,26 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 			code = "access_denied"
 			return nil
 		}
-		if d.Status == "approved" || d.Status == "issued" {
-			owner, reason := m.personRights(st, d.Owner)
-			if reason != "" || d.Service && (!m.livingOwner(st, d.Owner) || !subset(d.Products, owner.Products) || !subset(d.Permissions, owner.Permissions)) {
-				code = "access_denied"
-				return nil
-			}
-		}
 		if d.Status == "issued" {
+			// The key may have been handed over since: its own record decides.
 			a, ok := st.Agents[d.AgentID]
 			if !ok || a.Info.RevokedAt != nil {
 				code = "access_denied"
 				return nil
 			}
-			scopes = d.Permissions
+			if _, reason := m.personRights(st, a.Owner); reason != "" || a.Service && !m.livingOwner(st, a.Owner) {
+				code = "access_denied"
+				return nil
+			}
+			scopes = a.Info.Permissions
 			return nil
+		}
+		if d.Status == "approved" {
+			owner, reason := m.personRights(st, d.Owner)
+			if reason != "" || d.Service && (!m.livingOwner(st, d.Owner) || !subset(d.Products, owner.Products) || !subset(d.Permissions, owner.Permissions)) {
+				code = "access_denied"
+				return nil
+			}
 		}
 		if !d.LastPoll.IsZero() && now.Sub(d.LastPoll) < time.Duration(d.Interval)*time.Second {
 			d.Interval += 5
