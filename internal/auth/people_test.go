@@ -555,7 +555,7 @@ func TestPeopleEndpointsAndAgentStatuses(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
-		if tc.want == 400 && parseBody(t, w)["error"] != "cannot_disable_self" {
+		if tc.want == 400 && parseBody(t, w)["error"] != "cannot_change_self" {
 			t.Fatalf("self-disable: %s", w.Body.String())
 		}
 	}

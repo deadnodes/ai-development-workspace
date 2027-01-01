@@ -31,6 +31,10 @@ type testIssuer struct {
 	claims           map[string]any
 	mu               sync.Mutex
 	pkceVerified     bool
+	publishUserInfo  bool
+	userinfo         map[string]any
+	userinfoStatus   int
+	userinfoCalls    int
 }
 
 func newIssuer(t *testing.T) *testIssuer {
@@ -45,7 +49,22 @@ func newIssuer(t *testing.T) *testIssuer {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			jsonResponse(w, 200, map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+			metadata := map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}
+			if f.publishUserInfo {
+				metadata["userinfo_endpoint"] = f.server.URL + "/userinfo"
+			}
+			jsonResponse(w, 200, metadata)
+		case "/userinfo":
+			f.userinfoCalls++
+			if r.Header.Get("Authorization") != "Bearer provider-secret-not-persisted" {
+				w.WriteHeader(401)
+				return
+			}
+			if f.userinfoStatus != 0 {
+				w.WriteHeader(f.userinfoStatus)
+				return
+			}
+			jsonResponse(w, 200, f.userinfo)
 		case "/keys":
 			jsonResponse(w, 200, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: "test", Algorithm: "RS256", Use: "sig"}}})
 		case "/token":
@@ -520,7 +539,8 @@ func TestScopeAndServiceCannotApprove(t *testing.T) {
 	c.Products = []string{"product-a"}
 	c.BootstrapToken = strings.Repeat("b", 40)
 	m := makeManager(t, f, c)
-	for _, body := range []string{`{"name":"bad","scope":"admin"}`, `{"name":"bad","products":["*"]}`, `{"name":"bad","products":["q"]}`} {
+	// Product scope is now checked at approval, after the person is known.
+	for _, body := range []string{`{"name":"bad","scope":"admin"}`} {
 		w := call(t, m, f, "POST", "/auth/device/code", body, nil, "")
 		if w.Code != 400 {
 			t.Fatal("invalid scope accepted")
