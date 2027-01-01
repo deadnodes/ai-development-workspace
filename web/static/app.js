@@ -289,7 +289,7 @@ async function showAccount(){
  const oidcAdmin=authMode==='oidc'&&authPrincipal.kind==='human'&&authPrincipal.role==='admin'&&list(authPrincipal.permissions).includes('admin');
  const builtinAdmin=authMode==='builtin'&&authPrincipal.role==='admin'&&list(authPrincipal.products).includes('*');
  currentForm=null;$('#save').disabled=false;$('#save').type='submit';$('#save').onclick=null;$('#dialog-title').textContent='Your account';$('#form-help').textContent='Your identity and permissions are verified by the server.';
- $('#fields').innerHTML=`<dl>${detail('Name',authName)}${detail('Email',authEmail)}${detail('Identity',authPrincipal.id)}${detail('Role',authPrincipal.role)}${detail('Products',authPrincipal.products)}${detail('Permissions',authPrincipal.permissions)}</dl><h3>${authMode==='builtin'?'API keys':'Independent agents'}</h3><div id="account-agents">Loading agents…</div>${authMode==='builtin'?'<button type="button" id="new-key">Create API key</button>':''}${oidcAdmin||builtinAdmin?`<h3>${oidcAdmin?'People':'Users'}</h3><div id="account-users">Loading users…</div>${builtinAdmin?'<button type="button" id="new-user">Create user</button>':''}`:''}<button type="button" id="sign-out">Sign out</button>`;
+ $('#fields').innerHTML=`<dl>${detail('Name',authName)}${detail('Email',authEmail)}${detail('Identity',authPrincipal.id)}${detail('Role',authPrincipal.role)}${detail('Products',authPrincipal.products)}${detail('Permissions',authPrincipal.permissions)}</dl><h3>${authMode==='builtin'?'API keys':'Independent agents'}</h3><div id="account-agents">Loading agents…</div>${oidcAdmin?'<h3>Keys without a living owner</h3><div id="orphan-agents">Loading keys…</div>':''}${authMode==='builtin'?'<button type="button" id="new-key">Create API key</button>':''}${oidcAdmin||builtinAdmin?`<h3>${oidcAdmin?'People':'Users'}</h3><div id="account-users">Loading users…</div>${builtinAdmin?'<button type="button" id="new-user">Create user</button>':''}`:''}${oidcAdmin?'<h3>Changes</h3><div id="account-changes">Loading changes…</div>':''}<button type="button" id="sign-out">Sign out</button>`;
  $('#save').hidden=true;$('#form-error').textContent='';$('#dialog').showModal();
  $('#sign-out').onclick=async()=>{try{await request('/auth/logout',{});closeDialog();requireSignIn();}catch(error){if(!authExpired)$('#form-error').textContent=error.message;}};
  try{const result=await request('/auth/agents');
@@ -299,13 +299,78 @@ async function showAccount(){
  if(authMode==='oidc'&&oidcAdmin&&result.owner_max_idle_seconds===0)$('#account-agents').insertAdjacentHTML('beforeend','<p>No sign-in limit is set. Agents of a person who has left keep working until an administrator disables that person.</p>');
  const accountAction=async(path,id)=>{try{await request(path,{id});await showAccount();}catch(error){if(!authExpired)$('#form-error').textContent=error.message;}};
  for(const b of document.querySelectorAll('[data-revoke-agent]'))b.onclick=()=>accountAction('/auth/agents/revoke',b.dataset.revokeAgent);
- const form=(title,html,onSubmit,trigger=null)=>{ $('#dialog-title').textContent=title;$('#form-help').textContent='';$('#fields').innerHTML=html;$('#save').hidden=false;$('#save').disabled=false;$('#save').type='button';$('#save').textContent=title;let inFlight=false;$('#save').onclick=async()=>{if(inFlight)return;inFlight=true;$('#save').disabled=true;if(trigger)trigger.disabled=true;try{await onSubmit();if(trigger)trigger.disabled=false;}catch(e){$('#form-error').textContent=e.message;inFlight=false;$('#save').disabled=false;if(trigger)trigger.disabled=false;}};};
+ const form=(title,html,onSubmit,trigger=null)=>{ $('#dialog-title').textContent=title;$('#form-help').textContent='';$('#fields').innerHTML=html;$('#form-error').textContent='';$('#save').hidden=false;$('#save').disabled=false;$('#save').type='button';$('#save').textContent=title;let inFlight=false;$('#save').onclick=async()=>{if(inFlight)return;inFlight=true;$('#save').disabled=true;if(trigger)trigger.disabled=true;try{await onSubmit();if(trigger)trigger.disabled=false;}catch(e){$('#form-error').textContent=e.message;inFlight=false;$('#save').disabled=false;if(trigger)trigger.disabled=false;}};};
  const opts=(name,label,value='')=>`<label>${label}<input id="${name}" value="${esc(value)}"></label>`;
+ const plainList=value=>list(value).length?list(value).map(esc).join(', '):'none';
+ const previewCount=value=>typeof value==='number'?String(value):'unknown';
+ const showLinkPreview=(preview,personID,accountID,trigger)=>{
+  const person=preview.person||{},account=preview.account||{},counts=preview.private_products||{};
+  const agents=list(preview.agents).map(a=>`<li>${esc(a.name||a.id)} (${esc(a.id)}) from ${esc(a.from)}: ${esc(a.status_after||a.status)}</li>`).join('')||'<li>none</li>';
+  const html=`<p>${esc(person.name||person.id)} keeps the old ID <strong>${esc(person.id)}</strong>. The linked account ${esc(account.name||account.id)} (${esc(account.id)}) uses that person ID.</p><p class="meta">Account email: ${esc(account.email||'none')}</p><p>Role: ${esc(preview.role)} · Products: ${plainList(preview.products)} · Permissions: ${plainList(preview.permissions)}</p><p>${preview.disabled?'The person stays disabled.':'The person is enabled.'}</p><p>Agents after linking:</p><ul>${agents}</ul><p>Private Products: person ${previewCount(counts.person)}; account ${previewCount(counts.account)}. ${counts.person==null||counts.account==null?'Number unknown where shown as unknown.':''}</p><p><strong>Link first, then work.</strong> Orchestrators and execution groups started under the new account before the link are not carried over: assign those Integrations again and create the group anew.</p>`;
+  form('Link account',html,async()=>{await request('/auth/people/link',{account:accountID,person:personID,preview:false});if(accountID===authPrincipal.id){location.reload();return;}await showAccount();},trigger);
+  $('#save').textContent='Link account';
+ };
+ const openLink=(person,accounts,trigger)=>{
+  const ordered=[...accounts].sort((a,b)=>{
+   const match=x=>Number(!!person.name&&x.name===person.name)+Number(!!person.email&&x.email===person.email);
+   return match(b)-match(a)||String(a.name||a.id).localeCompare(String(b.name||b.id));
+  });
+  const choices=ordered.map(a=>{
+   const notes=[person.name&&a.name===person.name?'same name':'',person.email&&a.email===person.email?'same email':''].filter(Boolean);
+   return `<label class="check-label"><input type="radio" name="link-account" value="${esc(a.id)}"><span>${esc(a.name||a.id)} · ${esc(a.email||'no email')} · ${esc(a.id)} · Last sign-in: ${esc(a.last_sign_in?date(a.last_sign_in):'never')}${notes.length?` · ${esc(notes.join(', '))}`:''}</span></label>`;
+  }).join('')||'<p>No unlinked accounts have signed in.</p>';
+  form('Preview link',`<p>Link an account to ${esc(person.name||person.id)} (${esc(person.id)}). Choose the verified provider account; names and email are hints only.</p>${choices}`,async()=>{
+   const accountID=document.querySelector('[name="link-account"]:checked')?.value;
+   if(!accountID)throw new Error('Choose an account.');
+   const preview=await request('/auth/people/link',{account:accountID,person:person.id,preview:true});
+   showLinkPreview(preview,person.id,accountID,trigger);
+  },trigger);
+ };
+ const openUnlink=(person,trigger)=>{
+  const name=esc(person.name||person.id),stops=person.stops_at_after_unlink;
+  const keys=person.disabled_at?`${name} is disabled, so their keys do not work. The account becomes disabled too.`:!stops?`Keys of ${name} keep working with no time limit.`:new Date(stops)>new Date()?`Keys of ${name} keep working until ${esc(date(stops))}.`:`Keys of ${name} stop at once: their sign-in limit has passed.`;
+  let unlinked=false;
+  form('Unlink account',`<p>${name} (${esc(person.id)}) will have no account. The account ${esc(person.linked_account.name||person.linked_account.id)} returns to its own ID.</p><p>${keys}</p>${person.disabled_at?'':`<label class="check-label"><input type="checkbox" id="unlink-disable"><span>Also disable ${name}, so these keys stop now</span></label>`}`,async()=>{
+   if(!unlinked){await request('/auth/people/unlink',{account:person.linked_account.id});unlinked=true;}
+   if($('#unlink-disable')?.checked)await request('/auth/users/disable',{id:person.id});
+   if(person.id===authPrincipal.id){location.reload();return;}
+   await showAccount();
+  },trigger);
+ };
+ const openTransfer=(agent,people,trigger)=>{
+  const choices=people.filter(u=>u.living).map(u=>`<label class="check-label"><input type="radio" name="transfer-to" value="${esc(u.id)}"><span>${esc(u.name||u.id)} · ${esc(u.id)}</span></label>`).join('')||'<p>No living account is available.</p>';
+  form('Preview transfer',`<p>Transfer ${esc(agent.name||agent.id)} (${esc(agent.id)}) to:</p>${choices}`,async()=>{
+   const to=document.querySelector('[name="transfer-to"]:checked')?.value;
+   if(!to)throw new Error('Choose a living owner.');
+   const preview=await request('/auth/agents/transfer',{id:agent.id,to,preview:true});
+   const person=people.find(u=>u.id===to);
+   form('Transfer key',`<p>Products: ${plainList(preview.products)}</p><p>Permissions: ${plainList(preview.permissions)}</p><p>Whoever has this key keeps using it, now on behalf of ${esc(person?.name||to)}, including their private Products. Transfer only a key from a computer you control, otherwise revoke it.</p>`,async()=>{await request('/auth/agents/transfer',{id:agent.id,to,preview:false});await showAccount();},trigger);
+  },trigger);
+ };
  if(authMode==='builtin') $('#new-key').onclick=()=>form('Create API key',opts('key-name','Name')+opts('key-perms','Permissions (comma separated)',list(authPrincipal.permissions).filter(x=>x!=='admin').join(',')),async()=>{const key=await request('/auth/keys',{name:$('#key-name').value,permissions:$('#key-perms').value.split(',').map(x=>x.trim()).filter(Boolean),products:authPrincipal.products});form('API key issued','<p class="hint">Copy this token now. It will not be shown again.</p><label>Token<input id="issued-token" readonly></label>',async()=>closeDialog());$('#issued-token').value=key.token;},$('#new-key'));
  if(oidcAdmin||builtinAdmin){const users=await request('/auth/users');
  const productName=id=>list(state.products).find(x=>x.id===id)?.name||id;
  const productLabel=u=>!u.products_assigned&&authMode==='oidc'?'default':list(u.products).includes('*')?'all':!list(u.products).length?'none':list(u.products).map(productName).join(', ');
- $('#account-users').innerHTML=list(users.users).map(u=>`<div class="row"><strong>${esc(u.name||u.id)}</strong>${u.id===authPrincipal.id?' (you)':''}${u.email?` <span class="meta">${esc(u.email)}</span>`:''}<p class="meta">${u.name?`${esc(u.id)} · `:''}${esc(u.role)} · Products: ${esc(productLabel(u))}</p>${oidcAdmin?`<p class="meta">${u.last_sign_in?`Last sign-in: ${esc(date(u.last_sign_in))}`:'Has not signed in since the update'}</p>`:''}${u.disabled_at?'<span>Disabled</span> ':''}${u.no_access_at?'<span>No access</span> ':''}${u.id===authPrincipal.id?'':`<button type="button" data-products-user="${esc(u.id)}">Products</button>${u.disabled_at?`<button type="button" data-enable-user="${esc(u.id)}">Enable</button>`:`<button type="button" data-disable-user="${esc(u.id)}">Disable</button>`}${builtinAdmin?`<button type="button" data-user-key="${esc(u.id)}">Issue sign-in key</button>`:''}`}</div>`).join('')||'<p class="muted">No people.</p>';
+ const allPeople=list(users.users),unlinkedAccounts=allPeople.filter(u=>u.kind==='account'&&!u.linked_account&&u.last_sign_in);
+ $('#account-users').innerHTML=allPeople.map(u=>`<div class="row"><strong>${esc(u.id==='human/admin'?'Builtin administrator':u.name||u.id)}</strong>${u.id===authPrincipal.id?' (you)':''}${u.email?` <span class="meta">${esc(u.email)}</span>`:''}<p class="meta">${u.name?`${esc(u.id)} · `:''}${esc(u.role)} · Products: ${esc(productLabel(u))}</p>${oidcAdmin&&(u.kind!=='builtin'||u.linked_account)?`<p class="meta">${u.last_sign_in?`Last sign-in: ${esc(date(u.last_sign_in))}`:'Has not signed in since the update'}</p>`:''}${oidcAdmin&&u.kind==='builtin'?`<p class="meta">${u.linked_account?`Account: ${esc(u.linked_account.name||u.linked_account.id)} · ${esc(u.linked_account.email||'no email')} · ${esc(u.linked_account.id)}`:'No account'}</p>`:''}${u.disabled_at?'<span>Disabled</span> ':''}${u.no_access_at?'<span>No access</span> ':''}${u.id===authPrincipal.id?'':`<button type="button" data-products-user="${esc(u.id)}">Products</button>${u.disabled_at?`<button type="button" data-enable-user="${esc(u.id)}">Enable</button>`:`<button type="button" data-disable-user="${esc(u.id)}">Disable</button>`}${builtinAdmin?`<button type="button" data-user-key="${esc(u.id)}">Issue sign-in key</button>`:''}`}${oidcAdmin&&u.kind==='builtin'?(u.linked_account?`<button type="button" data-unlink-account="${esc(u.linked_account.id)}" data-unlink-person="${esc(u.id)}">Unlink</button>`:`<button type="button" data-link-person="${esc(u.id)}">Link account</button>`):''}</div>`).join('')||'<p class="muted">No people.</p>';
+ if(oidcAdmin){
+  const orphaned=list(result.agents).filter(a=>!a.revoked_at&&a.owner_living===false);
+  $('#orphan-agents').innerHTML=(orphaned.length?'<p class="muted">Link people first: a linked person gets their keys back. Transfer or revoke only what is left.</p>':'')+orphaned.map(a=>`<div class="row"><strong>${esc(a.name||a.id)}</strong><p class="meta">${esc(a.id)} · Owner: ${who(a.owner)}</p><button type="button" data-transfer-agent="${esc(a.id)}">Transfer</button> <button type="button" data-orphan-revoke="${esc(a.id)}">Revoke</button></div>`).join('')||'<p class="muted">No keys without a living owner.</p>';
+  for(const b of document.querySelectorAll('[data-transfer-agent]'))b.onclick=()=>openTransfer(result.agents.find(a=>a.id===b.dataset.transferAgent),allPeople,b);
+  for(const b of document.querySelectorAll('[data-orphan-revoke]'))b.onclick=()=>accountAction('/auth/agents/revoke',b.dataset.orphanRevoke);
+  for(const b of document.querySelectorAll('[data-link-person]'))b.onclick=()=>openLink(allPeople.find(u=>u.id===b.dataset.linkPerson),unlinkedAccounts,b);
+  for(const b of document.querySelectorAll('[data-unlink-account]'))b.onclick=()=>openUnlink(allPeople.find(u=>u.id===b.dataset.unlinkPerson),b);
+  const changes=await request('/auth/changes'),changeRows=[...list(changes.changes)].sort((a,b)=>Number(b.id)-Number(a.id));
+  const ids=new Set();
+  for(const change of changeRows){
+   ids.add(change.by_id);
+   for(const [key,value] of Object.entries(change.details||{}))if(['person','account','from','to','owner','id'].includes(key))ids.add(value);
+  }
+  const missing=[...ids].filter(id=>typeof id==='string'&&/^(human|agent)\//.test(id)&&!knownNames.has(id));
+  for(let n=0;n<missing.length;n+=200){const batch=missing.slice(n,n+200),answer=await request('/auth/names',{ids:batch});for(const id of batch)knownNames.set(id,answer.names?.[id]||null);}
+  const changeValue=(key,value)=>typeof value==='string'&&['person','account','from','to','owner','id'].includes(key)?`${who(value)}${knownNames.get(value)?` (${esc(value)})`:''}`:esc(Array.isArray(value)?value.join(', '):JSON.stringify(value));
+  $('#account-changes').innerHTML=changeRows.map(change=>`<div class="row"><strong>${esc(change.action)}</strong> <span class="meta">${esc(date(change.at))}</span><p class="meta">By ${who(change.by_id)}</p><p>${Object.entries(change.details||{}).map(([key,value])=>`${esc(key)}: ${changeValue(key,value)}`).join(' · ')}</p></div>`).join('')||'<p class="muted">No changes.</p>';
+ }
  for(const b of document.querySelectorAll('[data-products-user]'))b.onclick=()=>{
   const user=users.users.find(u=>u.id===b.dataset.productsUser);
   const available=list(state.products).map(x=>x.id).filter(id=>list(authPrincipal.products).includes('*')||list(authPrincipal.products).includes(id));

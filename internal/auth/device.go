@@ -306,10 +306,11 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 			d.Owner = p.ID
 			st.Devices[k] = d
 			if m.config.Mode == "oidc" && d.Status == "approved" {
-				u := st.Users[p.ID]
+				accountID := currentSessionAccount(st, r)
+				u := st.Users[accountID]
 				now := m.now()
 				u.LastSignIn = &now
-				st.Users[p.ID] = u
+				st.Users[accountID] = u
 			}
 			code = ""
 			break
@@ -342,7 +343,8 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 	out := []map[string]any{}
 	e := m.store.update(r.Context(), func(st *authState) error {
 		for _, a := range st.Agents {
-			if a.Owner == p.ID || m.crossOwnerAgentAdmin(p) {
+			owner, _ := m.resolvePerson(st, a.Owner)
+			if owner.ID == p.ID || m.crossOwnerAgentAdmin(p) {
 				status := "active"
 				if a.Info.RevokedAt != nil {
 					status = "revoked"
@@ -352,11 +354,8 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 						status = reason
 					}
 				}
-				u := st.Users[a.Owner]
-				if m.config.Mode == "builtin" && a.Owner == "human/admin" {
-					u, _ = m.personRights(st, a.Owner)
-				}
-				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": a.Owner, "status": status, "owner_confirmed": u.LastSignIn != nil}
+				u, _ := m.resolvePerson(st, a.Owner)
+				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": u.ID, "status": status, "owner_confirmed": u.LastSignIn != nil, "owner_living": m.livingOwner(st, a.Owner)}
 				if m.peopleAdmin(p) {
 					row["owner_name"] = u.Name
 				}
@@ -398,7 +397,9 @@ func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principa
 	found := false
 	e := m.store.update(r.Context(), func(st *authState) error {
 		a, ok := st.Agents[req.ID]
-		if !ok || (a.Owner != p.ID && !m.crossOwnerAgentAdmin(p)) {
+		owner, _ := m.resolvePerson(st, a.Owner)
+		current := m.currentSessionPrincipal(st, r)
+		if current.ID == "" || current.ID != p.ID || !ok || (owner.ID != current.ID && !m.crossOwnerAgentAdmin(current)) {
 			return nil
 		}
 		found = true
@@ -411,6 +412,7 @@ func (m *Manager) revokeAgent(w http.ResponseWriter, r *http.Request, p Principa
 					delete(st.Sessions, k)
 				}
 			}
+			return st.appendChange(now, current.ID, "revoke", map[string]any{"id": req.ID, "owner": owner.ID})
 		}
 		return nil
 	})

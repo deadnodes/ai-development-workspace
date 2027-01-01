@@ -176,17 +176,18 @@ func productSession(id, key string) map[string]any {
 }
 
 func TestBuiltinEmptyProductsCannotReadThroughHTTP(t *testing.T) {
+	const builtinID = "human/12345678"
 	for _, assigned := range []bool{true, false} {
 		t.Run(map[bool]string{true: "assigned", false: "unassigned"}[assigned], func(t *testing.T) {
 			c := auth.Config{Mode: "builtin", PublicURL: "https://rcp.example", BootstrapToken: strings.Repeat("b", 40), Products: []string{"*"}, EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
 			m, next := productAuthFixture(t, c, nil)
 			key := "rcpa_empty-owner-key"
 			productAuthState(t, c, func(st map[string]any) {
-				st["Users"].(map[string]any)["human/empty"] = productUser("human/empty", assigned)
-				st["Sessions"].(map[string]any)[productHash("empty-session")] = productSession("human/empty", "")
-				st["Sessions"].(map[string]any)[productHash("key-session")] = productSession("human/empty", "agent/wild")
+				st["Users"].(map[string]any)[builtinID] = productUser(builtinID, assigned)
+				st["Sessions"].(map[string]any)[productHash("empty-session")] = productSession(builtinID, "")
+				st["Sessions"].(map[string]any)[productHash("key-session")] = productSession(builtinID, "agent/wild")
 				st["Sessions"].(map[string]any)[productHash("admin-session")] = productSession("human/admin", "")
-				st["Agents"].(map[string]any)["agent/wild"] = productAgent("agent/wild", "human/empty", key, []string{"*"}, true)
+				st["Agents"].(map[string]any)["agent/wild"] = productAgent("agent/wild", builtinID, key, []string{"*"}, true)
 			})
 			productVisible(t, m, next, nil, "empty-session", "", false)
 			productVisible(t, m, next, nil, "key-session", "", false)
@@ -377,13 +378,14 @@ func TestVersionOneBuiltinEmptyProductsStayEmptyInBothModes(t *testing.T) {
 			if err := m.Close(); err != nil {
 				t.Fatal(err)
 			}
-			id := "human/legacy"
+			id := "human/12345678"
 			if f != nil {
 				id = productSubjectID(c, f)
 			}
 			productAuthState(t, c, func(st map[string]any) {
 				st["Version"] = 1
 				delete(st, "OwnerLimit")
+				delete(st, "Links")
 				st["Users"] = map[string]any{id: map[string]any{"id": id, "name": "legacy", "role": "member", "products": []string{}, "permissions": []string{"read"}, "created_at": time.Now()}}
 				st["Sessions"] = map[string]any{productHash("legacy-session"): map[string]any{"Principal": map[string]any{"id": id, "owner": id, "kind": "human", "role": "member", "products": []string{}, "permissions": []string{"read"}}, "KeyID": "", "Expires": time.Now().Add(time.Hour)}}
 				st["Agents"] = map[string]any{"agent/legacy": productAgent("agent/legacy", id, "rcpa_legacy", []string{"*"}, false)}

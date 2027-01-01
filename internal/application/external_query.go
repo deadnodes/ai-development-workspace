@@ -747,7 +747,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		}
 		items := retentionAttentionReport(s.evaluateRetention(st, id, time.Now().UTC(), freshness))
 		for _, question := range st.Memories {
-			if question.ProductID == id && question.Kind == "question" && question.Status == "open" && question.Question != nil && question.Question.AddressedTo == workUser(ctx) {
+			if question.ProductID == id && question.Kind == "question" && question.Status == "open" && question.Question != nil && workUserMatches(ctx, question.Question.AddressedTo) {
 				items = append(items, map[string]any{"id": "question:" + question.ID, "question_id": question.ID, "feature_id": question.FeatureID, "code": "OPEN_QUESTION", "text": question.Title})
 			}
 		}
@@ -959,7 +959,7 @@ func (s *Service) listSupervisorOrchestrators(ctx context.Context, productID str
 	}
 	user := workUser(ctx)
 	for _, registration := range authoritative.UserOrchestrators {
-		if registration.UnregisteredAt == nil && registration.UserID == user &&
+		if registration.UnregisteredAt == nil && (registration.UserID == user || workUserMatches(ctx, registration.UserID)) &&
 			(registration.ProductID == productID || registration.ProductID == "") && registrationVisible(&authoritative, registration, productID) {
 			items = append(items, registration.Harness)
 		}

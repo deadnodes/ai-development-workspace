@@ -16,7 +16,7 @@ var groupIdleTypes = [...]string{domain.EventGroupIdle, domain.EventGroupWaitTim
 
 func groupIdleOwnerVisible(ctx context.Context, owner string) bool {
 	_, authenticated := auth.FromContext(ctx)
-	return !authenticated || owner != "" && owner == workUser(ctx)
+	return !authenticated || workUserMatches(ctx, owner)
 }
 
 func groupIdleEffectiveAttempts(event domain.ExecutionEvent) int {
@@ -54,7 +54,7 @@ func idlePolicy(st *domain.State, productID string) domain.ExecutionIdlePolicy {
 }
 
 func setProductIdlePolicy(ctx context.Context, product *domain.Product, data map[string]any) error {
-	if principal, ok := auth.FromContext(ctx); ok && !instanceAdmin(principal) && (principal.Kind != "human" || principal.ID != product.Owner) {
+	if principal, ok := auth.FromContext(ctx); ok && !instanceAdmin(principal) && (principal.Kind != "human" || !workUserMatches(ctx, product.Owner)) {
 		return auth.ErrForbidden
 	}
 	var input struct {

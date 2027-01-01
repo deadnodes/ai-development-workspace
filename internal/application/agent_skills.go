@@ -31,7 +31,7 @@ func changeProductAgentSkills(ctx context.Context, st *domain.State, command dom
 		return nil, missing("product", command.ProductID)
 	}
 	if principal, ok := auth.FromContext(ctx); ok {
-		owner := principal.Kind == "human" && principal.ID == product.Owner
+		owner := principal.Kind == "human" && workUserMatches(ctx, product.Owner)
 		if !owner && (command.Action == "set_product_agent_roles" || !instanceAdmin(principal)) {
 			return nil, auth.ErrForbidden
 		}

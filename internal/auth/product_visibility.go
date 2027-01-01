@@ -7,20 +7,36 @@ import (
 
 // PrivateProductViewer derives the membership identity independently of grants.
 func PrivateProductViewer(ctx context.Context) (user string, restricted bool) {
+	ids, restricted := PrivateProductViewerIDs(ctx)
+	if len(ids) > 0 {
+		return ids[0], restricted
+	}
+	return "", restricted
+}
+
+func PrivateProductViewerIDs(ctx context.Context) (ids []string, restricted bool) {
 	principal, ok := FromContext(ctx)
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	switch principal.Kind {
 	case "service", "worker":
-		return "", false
+		return nil, false
 	case "human":
-		return principal.ID, true
+		return append([]string{principal.ID}, principal.FormerIDs...), true
 	case "agent":
-		return principal.Owner, true
+		return append([]string{principal.Owner}, principal.FormerIDs...), true
 	default:
-		return "", true
+		return []string{}, true
 	}
+}
+
+func PersonIDMatches(ctx context.Context, storedID string) bool {
+	ids, restricted := PrivateProductViewerIDs(ctx)
+	if !restricted {
+		return false
+	}
+	return slices.Contains(ids, storedID)
 }
 
 // RequiresExistingProduct preserves the separate boundary for retained rows.
@@ -35,6 +51,14 @@ func InstanceAdmin(ctx context.Context) bool {
 }
 
 func ProductVisible(ctx context.Context, visibility, owner string, members []string) bool {
-	user, restricted := PrivateProductViewer(ctx)
-	return visibility != "private" || !restricted || user != "" && (user == owner || slices.Contains(members, user))
+	ids, restricted := PrivateProductViewerIDs(ctx)
+	if visibility != "private" || !restricted {
+		return true
+	}
+	for _, id := range ids {
+		if id != "" && (id == owner || slices.Contains(members, id)) {
+			return true
+		}
+	}
+	return false
 }

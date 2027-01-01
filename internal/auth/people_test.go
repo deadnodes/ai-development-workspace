@@ -796,7 +796,7 @@ func v1Fixture(mode string, now time.Time) (testV1State, string) {
 	token := "rcpa_fixture-key"
 	owner := "human/orphan"
 	if mode == "builtin" {
-		owner = "human/member"
+		owner = "human/12345678"
 	}
 	st := testV1State{Version: 1, Flows: map[string]testV1LoginFlow{}, Sessions: map[string]testV1Session{}, Agents: map[string]testV1AgentRecord{}, Devices: map[string]testV1Device{}, Users: map[string]testV1User{}}
 	st.Agents["agent/old"] = testV1AgentRecord{Info: testV1Agent{ID: "agent/old", Name: "old agent", Products: []string{"p"}, Permissions: []string{"read"}, SignIn: mode == "builtin", CreatedAt: now}, Owner: owner, Verifier: hash(token)}
@@ -925,7 +925,7 @@ func TestVersionOneUpgradeSQLiteAndReturn(t *testing.T) {
 						t.Fatalf("unconfirmed owner: %#v", u)
 					}
 					idle = u.IdleSince
-				} else if u := st.Users["human/member"]; !u.ProductsAssigned {
+				} else if u := st.Users["human/12345678"]; !u.ProductsAssigned {
 					t.Fatalf("v1 builtin user lost explicit assignment: %#v", u)
 				}
 				return nil
@@ -953,7 +953,7 @@ func TestVersionOneUpgradeSQLiteAndReturn(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else if err := again.update(context.Background(), func(st *authState) error {
-				if !st.Users["human/member"].ProductsAssigned {
+				if !st.Users["human/12345678"].ProductsAssigned {
 					t.Fatal("explicit product assignment did not survive reload")
 				}
 				return nil
@@ -1072,9 +1072,10 @@ func TestVersionTwoReadAllowsFutureFieldsButRequiresMaps(t *testing.T) {
 		wantStatus int
 	}{
 		{"future_fields", append(append([]byte{}, base[:len(base)-1]...), []byte(`,"Future":{"nested":true}}`)...), 401},
+		{"version_three", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":3`), 1), 401},
 		{"missing_users", bytes.Replace(base, []byte(`,"Users":{}`), nil, 1), 503},
 		{"null_agents", bytes.Replace(base, []byte(`"Agents":{}`), []byte(`"Agents":null`), 1), 503},
-		{"wrong_version", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":3`), 1), 503},
+		{"wrong_version", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":4`), 1), 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := sealTestV1(t, m.store, tc.plain)

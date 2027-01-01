@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,19 @@ type userRecord struct {
 	LastSignIn       *time.Time `json:"last_sign_in,omitempty"`
 	NoAccessAt       *time.Time `json:"no_access_at,omitempty"`
 	IdleSince        *time.Time `json:"idle_since,omitempty"`
+	FormerIDs        []string   `json:"-"`
+}
+type linkRecord struct {
+	Person string    `json:"person"`
+	By     string    `json:"by"`
+	At     time.Time `json:"at"`
+}
+type authChange struct {
+	ID      int64           `json:"id"`
+	At      time.Time       `json:"at"`
+	ByID    string          `json:"by_id"`
+	Action  string          `json:"action"`
+	Details json.RawMessage `json:"details"`
 }
 type device struct {
 	Name, UserHash, Status, AgentID, Owner string
@@ -74,7 +88,9 @@ type authState struct {
 	Agents     map[string]agentRecord
 	Devices    map[string]device
 	Users      map[string]userRecord
+	Links      map[string]linkRecord
 	OwnerLimit bool
+	Changes    []authChange `json:"-"`
 }
 
 // These are the complete version 1 wire shapes. Decode them strictly before any
@@ -103,7 +119,7 @@ type v1AuthState struct {
 }
 
 func emptyState() authState {
-	return authState{Version: 2, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}, Users: map[string]userRecord{}}
+	return authState{Version: 2, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}, Users: map[string]userRecord{}, Links: map[string]linkRecord{}}
 }
 func (s *authState) prune(now time.Time) {
 	for k, v := range s.Flows {
@@ -148,6 +164,9 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 		}
 		_, err = s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS rcp_auth_private (id integer PRIMARY KEY CHECK (id=1), payload bytea NOT NULL)`)
 		if err == nil {
+			_, err = s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS rcp_auth_changes (id bigserial PRIMARY KEY, at timestamptz NOT NULL, by_id text NOT NULL, action text NOT NULL, details jsonb NOT NULL)`)
+		}
+		if err == nil {
 			var b []byte
 			b, err = s.encode(emptyState())
 			if err == nil {
@@ -159,6 +178,9 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 		if err == nil {
 			_, err = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS rcp_auth_private (id integer PRIMARY KEY CHECK (id=1), payload blob NOT NULL)`)
 		}
+		if err == nil {
+			_, err = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS rcp_auth_changes (id integer PRIMARY KEY AUTOINCREMENT, at text NOT NULL, by_id text NOT NULL, action text NOT NULL, details text NOT NULL)`)
+		}
 	}
 	if err != nil {
 		s.Close()
@@ -168,6 +190,11 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 		now := time.Now()
 		limitOn := c.Mode == "oidc" && c.OwnerMaxIdle != nil && *c.OwnerMaxIdle > 0
 		if c.Mode == "oidc" {
+			for key, session := range st.Sessions {
+				if builtinPersonID(session.PersonID) {
+					delete(st.Sessions, key)
+				}
+			}
 			for _, a := range st.Agents {
 				if a.Info.RevokedAt != nil || a.Owner == "" {
 					continue
@@ -275,7 +302,7 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 		if strictAuthJSON(plain, &old) != nil || old.Flows == nil || old.Sessions == nil || old.Agents == nil || old.Devices == nil {
 			return authState{}, errors.New("invalid auth state schema")
 		}
-		st := authState{Version: 1, Flows: old.Flows, Sessions: map[string]session{}, Agents: old.Agents, Devices: old.Devices, Users: map[string]userRecord{}}
+		st := authState{Version: 1, Flows: old.Flows, Sessions: map[string]session{}, Agents: old.Agents, Devices: old.Devices, Users: map[string]userRecord{}, Links: map[string]linkRecord{}}
 		for id, u := range old.Users {
 			st.Users[id] = userRecord{ID: u.ID, Name: u.Name, Role: u.Role, Products: u.Products, ProductsAssigned: true, Permissions: u.Permissions, CreatedAt: u.CreatedAt, DisabledAt: u.DisabledAt}
 		}
@@ -287,18 +314,21 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 		return st, nil
 	}
 	var st authState
-	// Version 2 ignores unknown fields, which the next write loses. Raise
-	// Version when a new field must survive writes by an older release.
-	if envelope.Version != 2 || json.Unmarshal(plain, &st) != nil || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil || st.Users == nil {
+	// A version 2 reader ignores unknown fields and drops them on write. The
+	// first link raises the version so an older program refuses the record.
+	if (envelope.Version != 2 && envelope.Version != 3) || json.Unmarshal(plain, &st) != nil || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil || st.Users == nil {
 		return authState{}, errors.New("invalid auth state schema")
+	}
+	if st.Links == nil {
+		st.Links = map[string]linkRecord{}
 	}
 	return st, nil
 }
 func (s *privateStore) update(ctx context.Context, fn func(*authState) error) error {
-	apply := func(b []byte) ([]byte, error) {
+	apply := func(b []byte) ([]byte, []authChange, error) {
 		st, e := s.decode(b)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		upgrading := st.Version == 1
 		if upgrading {
@@ -307,19 +337,19 @@ func (s *privateStore) update(ctx context.Context, fn func(*authState) error) er
 			st.prune(time.Now())
 		}
 		if e = fn(&st); e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		encoded, e := s.encode(st)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		if upgrading {
 			checked, e := s.decode(encoded)
 			if e != nil || checked.Version != 2 {
-				return nil, errors.New("invalid auth state schema")
+				return nil, nil, errors.New("invalid auth state schema")
 			}
 		}
-		return encoded, nil
+		return encoded, st.Changes, nil
 	}
 	if s.db != nil {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -331,14 +361,23 @@ func (s *privateStore) update(ctx context.Context, fn func(*authState) error) er
 		if err := tx.QueryRowContext(ctx, `SELECT payload FROM rcp_auth_private WHERE id=1`).Scan(&payload); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		encoded, err := apply(payload)
+		encoded, changes, err := apply(payload)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO rcp_auth_private (id,payload) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, encoded); err != nil {
 			return err
 		}
-		return tx.Commit()
+		for _, change := range changes {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO rcp_auth_changes (at,by_id,action,details) VALUES($1,$2,$3,$4)`, change.At.Format(time.RFC3339Nano), change.ByID, change.Action, string(change.Details)); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		logAuthChanges(changes)
+		return nil
 	}
 	tx, e := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if e != nil {
@@ -349,12 +388,74 @@ func (s *privateStore) update(ctx context.Context, fn func(*authState) error) er
 	if e = tx.QueryRow(ctx, `SELECT payload FROM rcp_auth_private WHERE id=1 FOR UPDATE`).Scan(&b); e != nil {
 		return e
 	}
-	b, e = apply(b)
+	var changes []authChange
+	b, changes, e = apply(b)
 	if e != nil {
 		return e
 	}
 	if _, e = tx.Exec(ctx, `UPDATE rcp_auth_private SET payload=$1 WHERE id=1`, b); e != nil {
 		return e
 	}
-	return tx.Commit(ctx)
+	for _, change := range changes {
+		if _, e = tx.Exec(ctx, `INSERT INTO rcp_auth_changes (at,by_id,action,details) VALUES($1,$2,$3,$4)`, change.At, change.ByID, change.Action, change.Details); e != nil {
+			return e
+		}
+	}
+	if e = tx.Commit(ctx); e != nil {
+		return e
+	}
+	logAuthChanges(changes)
+	return nil
+}
+
+func (st *authState) appendChange(at time.Time, by, action string, details any) error {
+	b, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	st.Changes = append(st.Changes, authChange{At: at, ByID: by, Action: action, Details: b})
+	return nil
+}
+
+func logAuthChanges(changes []authChange) {
+	for _, change := range changes {
+		slog.Info("auth change", "at", change.At, "by_id", change.ByID, "action", change.Action, "details", string(change.Details))
+	}
+}
+
+func (s *privateStore) listChanges(ctx context.Context, before int64) ([]authChange, error) {
+	result := []authChange{}
+	if s.db != nil {
+		rows, err := s.db.QueryContext(ctx, `SELECT id,at,by_id,action,details FROM rcp_auth_changes WHERE ($1=0 OR id<$1) ORDER BY id DESC LIMIT 100`, before)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c authChange
+			var at, details string
+			if err := rows.Scan(&c.ID, &at, &c.ByID, &c.Action, &details); err != nil {
+				return nil, err
+			}
+			if c.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
+				return nil, err
+			}
+			c.Details = json.RawMessage(details)
+			result = append(result, c)
+		}
+		return result, rows.Err()
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id,at,by_id,action,details FROM rcp_auth_changes WHERE ($1::bigint=0 OR id<$1) ORDER BY id DESC LIMIT 100`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c authChange
+		if err := rows.Scan(&c.ID, &c.At, &c.ByID, &c.Action, &c.Details); err != nil {
+			return nil, err
+		}
+		result = append(result, c)
+	}
+	return result, rows.Err()
 }
