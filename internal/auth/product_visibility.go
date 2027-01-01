@@ -15,6 +15,9 @@ func PrivateProductViewer(ctx context.Context) (user string, restricted bool) {
 }
 
 func PrivateProductViewerIDs(ctx context.Context) (ids []string, restricted bool) {
+	if p, ok := FromContext(ctx); ok && IsEmergencySession(p) {
+		return nil, true
+	}
 	principal, ok := FromContext(ctx)
 	if !ok {
 		return nil, false
@@ -37,6 +40,9 @@ func PrivateProductViewerIDs(ctx context.Context) (ids []string, restricted bool
 func PersonIDMatches(ctx context.Context, storedID string) bool {
 	principal, ok := FromContext(ctx)
 	if !ok {
+		return false
+	}
+	if IsEmergencySession(principal) {
 		return false
 	}
 	switch principal.Kind {

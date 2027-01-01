@@ -139,6 +139,7 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			code = "outside_your_products"
 			return nil
 		}
+		disableChanged := r.URL.Path == "/auth/users/disable" && u.DisabledAt == nil
 		if r.URL.Path == "/auth/users/disable" {
 			if u.DisabledAt == nil {
 				now := m.now()
@@ -192,6 +193,9 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			}
 		}
 		st.Users[target.ID] = u
+		if IsEmergencySession(current) && disableChanged {
+			return st.appendChange(m.now(), current.ID, "disable", map[string]any{"id": target.ID})
+		}
 		return nil
 	})
 	if err != nil {

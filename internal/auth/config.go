@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,10 @@ import (
 )
 
 var ErrForbidden = errors.New("forbidden")
+
+const EmergencyAdminID = "human/emergency-admin"
+
+func IsEmergencySession(p Principal) bool { return p.Kind == "human" && p.ID == EmergencyAdminID }
 
 type Principal struct {
 	ID                 string              `json:"id"`
@@ -62,16 +67,21 @@ type Config struct {
 	AllowedRoles, AdminRoles, Products, Scopes         []string
 	EncryptionKey                                      []byte
 	DatabaseURL, FilePath, BootstrapToken              string
+	EmergencyToken                                     string `json:"-"`
 	SessionTTL                                         time.Duration
 	OwnerMaxIdle                                       *time.Duration
 }
+
+func (c Config) String() string       { return "auth.Config{mode=" + c.Mode + "}" }
+func (c Config) GoString() string     { return c.String() }
+func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 func ConfigFromEnv() (Config, error) {
 	return ConfigFromEnvForData(os.Getenv("RCP_DATA_PATH"))
 }
 
 func ConfigFromEnvForData(domainPath string) (Config, error) {
-	c := Config{Mode: os.Getenv("RCP_AUTH_MODE"), PublicURL: os.Getenv("RCP_PUBLIC_URL"), IssuerURL: os.Getenv("RCP_OIDC_ISSUER_URL"), ClientID: os.Getenv("RCP_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("RCP_OIDC_CLIENT_SECRET"), RolesClaim: os.Getenv("RCP_OIDC_ROLES_CLAIM"), AllowedRoles: csv(os.Getenv("RCP_OIDC_ALLOWED_ROLES")), AdminRoles: csv(os.Getenv("RCP_OIDC_ADMIN_ROLES")), Products: csv(os.Getenv("RCP_AUTH_PRODUCTS")), DatabaseURL: os.Getenv("DATABASE_URL"), FilePath: os.Getenv("RCP_AUTH_FILE"), BootstrapToken: os.Getenv("RCP_AUTH_BOOTSTRAP_TOKEN"), SessionTTL: 8 * time.Hour}
+	c := Config{Mode: os.Getenv("RCP_AUTH_MODE"), PublicURL: os.Getenv("RCP_PUBLIC_URL"), IssuerURL: os.Getenv("RCP_OIDC_ISSUER_URL"), ClientID: os.Getenv("RCP_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("RCP_OIDC_CLIENT_SECRET"), RolesClaim: os.Getenv("RCP_OIDC_ROLES_CLAIM"), AllowedRoles: csv(os.Getenv("RCP_OIDC_ALLOWED_ROLES")), AdminRoles: csv(os.Getenv("RCP_OIDC_ADMIN_ROLES")), Products: csv(os.Getenv("RCP_AUTH_PRODUCTS")), DatabaseURL: os.Getenv("DATABASE_URL"), FilePath: os.Getenv("RCP_AUTH_FILE"), BootstrapToken: os.Getenv("RCP_AUTH_BOOTSTRAP_TOKEN"), EmergencyToken: os.Getenv("RCP_AUTH_EMERGENCY_TOKEN"), SessionTTL: 8 * time.Hour}
 	if raw, set := os.LookupEnv("RCP_OIDC_SCOPES"); set {
 		if c.Mode == "builtin" {
 			return c, errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
@@ -154,6 +164,17 @@ func csv(s string) []string {
 	return r
 }
 func (c Config) validate() error {
+	if c.EmergencyToken != "" {
+		if c.Mode != "oidc" {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN requires oidc mode")
+		}
+		if len(c.EmergencyToken) < 32 {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must contain at least 32 random characters")
+		}
+		if equal(hash(c.EmergencyToken), hash(c.BootstrapToken)) || equal(hash(c.EmergencyToken), hash(c.ClientSecret)) {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must differ from other credentials")
+		}
+	}
 	if len(c.Scopes) != 0 {
 		seen := map[string]bool{}
 		for _, scope := range c.Scopes {
