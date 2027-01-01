@@ -172,12 +172,16 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 	if verifyFor <= 0 {
 		verifyFor = a.Config.WakeFor
 	}
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, verifyFor)
-	defer cancelVerify()
+	// The window limits how long to wait for output, not how long one tmux call
+	// may take: a read that has started finishes under ctx, and the last read
+	// always starts after the window closes. Otherwise a slow host kills the read
+	// that would have shown an accepted wake, and the wake is sent again.
+	deadline := time.Now().Add(verifyFor)
 	retryAt := time.Now().Add(3 * time.Second)
 	retried := false
 	for {
-		pane, e := a.capture(verifyCtx, paneID)
+		lastRead := !time.Now().Before(deadline)
+		pane, e := a.capture(ctx, paneID)
 		if e == nil && paneQuotaBlocked(pane) {
 			return WakeResult{Outcome: Failed, Detail: "provider usage limit reached"}
 		}
@@ -187,16 +191,17 @@ func (a ExecAdapter) wakeTmuxSelected(ctx context.Context, req WakeRequest, pane
 		if e == nil && req.Confirmation == "" && paneBusy(pane) {
 			return WakeResult{Outcome: Delivered, Detail: "tmux wake observed"}
 		}
-		if !req.IdleCheck && !retried && !time.Now().Before(retryAt) {
-			if err = a.run(verifyCtx, a.configPath(a.Config.TmuxPath, "tmux"), "send-keys", "-t", paneID, "Enter"); err != nil {
+		if lastRead {
+			return WakeResult{Outcome: Failed, Detail: "wake not observed"}
+		}
+		if now := time.Now(); !req.IdleCheck && !retried && !now.Before(retryAt) && now.Before(deadline) {
+			if err = a.run(ctx, a.configPath(a.Config.TmuxPath, "tmux"), "send-keys", "-t", paneID, "Enter"); err != nil {
 				return WakeResult{Outcome: Failed, Detail: "tmux retry enter failed"}
 			}
 			retried = true
 		}
-		select {
-		case <-verifyCtx.Done():
+		if waitDuration(ctx, min(100*time.Millisecond, time.Until(deadline))) != nil {
 			return WakeResult{Outcome: Failed, Detail: "wake not observed"}
-		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }

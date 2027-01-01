@@ -684,6 +684,42 @@ esac
 			if got.Outcome != tc.want {
 				t.Fatalf("got %+v", got)
 			}
+			if tc.want == Failed && got.Detail != "wake not observed" {
+				t.Fatalf("wrong failure: %+v", got)
+			}
+		})
+	}
+}
+
+// A busy host can make one tmux read outlast the whole verification window.
+// The read must finish and count instead of being killed with the window.
+func TestTmuxWakeVerificationFinishesSlowRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, final, confirmation string
+		want                      Outcome
+	}{
+		{"confirmation", "Reconnected to release-control", "reconnected to release-control", Delivered},
+		{"busy marker", "esc to interrupt", "", Delivered},
+		{"no new output", "idle", "", Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pane := filepath.Join(dir, "pane")
+			_ = os.WriteFile(pane, []byte("idle"), 0600)
+			writeFakeTmux(t, filepath.Join(dir, "tmux"), `case "$1" in
+capture-pane) if [ -e "$PANE.entered" ]; then sleep 0.2; fi; cat "$PANE";;
+send-keys) case "$*" in *Enter*) printf '`+tc.final+`\n' > "$PANE"; : > "$PANE.entered";; esac;;
+esac
+`)
+			t.Setenv("PANE", pane)
+			a := ExecAdapter{Config: Config{TmuxPath: filepath.Join(dir, "tmux"), IdleFor: time.Millisecond, SubmitFor: time.Millisecond, WakeFor: 10 * time.Second, VerifyFor: 20 * time.Millisecond}}
+			got := a.Wake(context.Background(), WakeRequest{Kind: "claude_code", TmuxTarget: "orch", Message: "wake", Confirmation: tc.confirmation})
+			if got.Outcome != tc.want {
+				t.Fatalf("got %+v", got)
+			}
+			if tc.want == Failed && got.Detail != "wake not observed" {
+				t.Fatalf("wrong failure: %+v", got)
+			}
 		})
 	}
 }
