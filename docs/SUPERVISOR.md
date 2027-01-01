@@ -172,7 +172,9 @@ first open containing group with a registered orchestrator harness. Without one,
 RCP uses the assignee's Product-specific or global user orchestrator; if neither
 exists, the event escalates with no target and the supervisor ACKs unsupported.
 The supervisor never wakes an executor. `verify_for` limits post-send verification
-(default: `wake_timeout`); the whole wake is bounded by `wake_timeout`.
+(default: `wake_timeout`). A pane read that has started is allowed to finish, and
+one last read follows the end of the window, so a slow host does not lose an
+accepted wake. The whole wake is bounded by `wake_timeout`.
 
 ## Mac mini installation runbook
 
