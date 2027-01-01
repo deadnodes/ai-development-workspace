@@ -5,7 +5,11 @@ one, or use `set_product_visibility` later. Among human users, a private Product
 and its records are visible only to its owner and invited members. Agents inherit
 their owning human's access. A human with the instance admin role does not gain
 access to another user's private Product through their own login without an
-invitation. Operator-configured infrastructure tokens (any `service` or
+invitation. An instance admin does see every registered repository, because
+they are responsible for connections and repository tokens: its name, address
+and the ID of its usual Product, also when that Product is private. The content
+of the private Product stays hidden from them. Other people and agents do not
+see this registry. Operator-configured infrastructure tokens (any `service` or
 `worker` principal) do not need membership. They can see and act on private
 Products only within their configured permissions and Product, environment,
 or other applicable scope. An operator who can mint service tokens is trusted
