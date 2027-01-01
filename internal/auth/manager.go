@@ -89,7 +89,7 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 				return nil, e
 			}
 			m.lastDiscoveryAttempt = time.Now()
-			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled")
+			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled", "reason", discoveryFailure(e))
 		}
 	}
 	var e error

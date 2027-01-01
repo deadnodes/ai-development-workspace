@@ -513,6 +513,15 @@ discovery succeeds without restarting the server. A provider that responds
 with an issuer mismatch still prevents startup. Without the emergency token,
 startup requires successful discovery as usual.
 
+Each failed attempt writes one warning with the kind of failure: `timeout`,
+`dns`, `connection`, `certificate`, `http_<code>`, `invalid_document`,
+`issuer_mismatch` or `invalid_configuration`. The answer of the provider and
+the reason are never shown on the page, and the answer is not logged.
+
+If the provider fails after RCP has started, `/auth/login` still redirects to
+the provider and shows no link to the emergency sign-in. Operators must know
+the address `/auth/emergency` in advance.
+
 To turn emergency sign-in off, remove `RCP_AUTH_EMERGENCY_TOKEN` from the
 secret store and restart every server replica. Existing emergency sessions
 then fail authentication. Changing the token and restarting likewise ends
