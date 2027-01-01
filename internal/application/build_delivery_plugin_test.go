@@ -112,6 +112,54 @@ func TestPluginAttentionRespectsProductSwitches(t *testing.T) {
 	check([]string{"failed-git", "question:open-question"}, []string{"failed-build", "stale-deployment", "failed-delivery"})
 }
 
+func TestPipelineRespectsProductDeliverySwitch(t *testing.T) {
+	s, store, _, _ := buildFixture(t)
+	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
+	queued := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	buildFinished := queued.Add(2 * time.Minute)
+	deployFinished := queued.Add(7 * time.Minute)
+	store.state.Builds = append(store.state.Builds, domain.Build{
+		Meta: domain.Meta{ID: "successful-build", ProductID: "p", CreatedAt: queued}, ProfileID: "app", Status: "SUCCEEDED", CIState: "success", QueuedAt: queued, FinishedAt: &buildFinished,
+	})
+	store.state.Deployments = append(store.state.Deployments, domain.Deployment{
+		Meta: domain.Meta{ID: "failed-deployment", ProductID: "p", CreatedAt: queued.Add(3 * time.Minute)}, BuildID: "successful-build", ProfileID: "app", EnvironmentID: "dev", Status: "FAILED", FinishedAt: &deployFinished,
+	})
+	list := func(query string) domain.PipelinePage {
+		t.Helper()
+		page, err := s.ListPipelines(context.Background(), domain.ListPipelinesRequest{ProductID: "p", Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	hasDeployStage := func(stages []domain.PipelineStage) bool {
+		for _, stage := range stages {
+			if stage.Kind == "deploy" {
+				return true
+			}
+		}
+		return false
+	}
+	on := list("")
+	if len(on.Items) != 1 || on.Items[0].Status != "failed" || len(on.Items[0].Deployments) != 1 || on.Items[0].Deployments[0].ID != "failed-deployment" || len(on.Environments) != 1 || on.Environments[0] != "dev" || !hasDeployStage(on.Items[0].Stages) || on.Items[0].FinishedAt == nil || !on.Items[0].FinishedAt.Equal(deployFinished) || on.Items[0].DurationSeconds != 420 {
+		t.Fatalf("delivery on pipeline: %+v", on)
+	}
+	if got := list("failed-deployment"); len(got.Items) != 1 {
+		t.Fatalf("delivery on deployment search: %+v", got)
+	}
+	store.state.PluginChoices = append(store.state.PluginChoices, domain.PluginChoice{Meta: domain.Meta{ProductID: "p"}, PluginID: "delivery", Enabled: false})
+	off := list("")
+	if len(off.Items) != 1 || off.Items[0].Status != "success" || len(off.Items[0].Deployments) != 0 || len(off.Environments) != 0 || hasDeployStage(off.Items[0].Stages) || off.Items[0].FinishedAt == nil || !off.Items[0].FinishedAt.Equal(buildFinished) || off.Items[0].DurationSeconds != 120 {
+		t.Fatalf("delivery off pipeline: %+v", off)
+	}
+	if got := list("failed-deployment"); len(got.Items) != 0 {
+		t.Fatalf("delivery off deployment search: %+v", got)
+	}
+	if got := list("successful-build"); len(got.Items) != 1 {
+		t.Fatalf("delivery off build search: %+v", got)
+	}
+}
+
 func TestProductOffChecksDerivedCommandScope(t *testing.T) {
 	s, store, _, _ := buildFixture(t)
 	s.ConfigurePlugins(plugins.Config{BuildsConfigured: true, DeliveryConfigured: true})
