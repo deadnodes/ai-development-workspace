@@ -60,3 +60,45 @@ func TestIdeaRequestSurvivesAnEditWithoutChanges(t *testing.T) {
 		}
 	})
 }
+
+func TestIdeaRequestFollowsTheProductOwnerOnMove(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		work := ownerWorkReviewOnStore(t, store)
+		work.run(work.owner, "create_product", "", "", "", "same", map[string]any{"name": "Same owner"})
+		work.run(work.bob, "create_product", "", "", "", "other", map[string]any{"name": "Another owner"})
+		work.idea("idea")
+		request := func(product string) string {
+			return work.run(work.agent, "request_idea_promotion", product, "idea", "", "", map[string]any{"rationale": "Proceed"}).(domain.Memory).ID
+		}
+		question := func(id string) domain.Memory {
+			st, err := store.Read(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return *questionByID(&st, id)
+		}
+		move := func(product string) {
+			work.run(work.owner, "move_feature", product, "idea", "", "", map[string]any{"dry_run": false, "attach_repositories": false})
+		}
+		open := request("p")
+		move("same")
+		if q := question(open); q.Status != "open" || q.ProductID != "same" {
+			t.Fatalf("a move within one owner changed the request: %s %s", q.Status, q.ProductID)
+		}
+		move("other")
+		if q := question(open); q.Status != "withdrawn" || q.Question.WithdrawnReason != supersededIdeaReason {
+			t.Fatalf("the previous owner still has the request: %s", q.Status)
+		}
+		_, err := work.apply(work.owner, "answer_questions", "other", "", "", "", reviewAnswer(open, "approve"))
+		expectWorkError(t, err, "forbidden")
+		next := request("other")
+		if q := question(next); q.Question.AddressedTo != "bob" {
+			t.Fatalf("new request addressed to %s", q.Question.AddressedTo)
+		}
+		work.run(work.bob, "answer_questions", "other", "", "", "", reviewAnswer(next, "approve"))
+		st, err := store.Read(context.Background())
+		if err != nil || feature(&st, "idea").Status != "ready_for_execution" {
+			t.Fatal("the new owner could not promote the idea", err)
+		}
+	})
+}
