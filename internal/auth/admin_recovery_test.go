@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,8 +93,13 @@ func lockoutRecovery(t *testing.T, storage func(*Config)) {
 		want(b, root, path+" again", "POST", "/auth/users/"+path, `{"id":"human/admin"}`, 400)
 	}
 	rows, err := b.store.listChanges(context.Background(), 0)
-	if err != nil || len(rows) == 0 || rows[0].Action != "enable" || rows[0].ByID != "human/admin" || string(rows[0].Details) != `{"id":"human/admin"}` {
+	if err != nil || len(rows) == 0 || rows[0].Action != "enable" || rows[0].ByID != "human/admin" {
 		t.Fatalf("enable is not recorded: %v %v", rows, err)
+	}
+	// PostgreSQL reformats jsonb, so compare the value and not its text.
+	var details map[string]any
+	if err := json.Unmarshal(rows[0].Details, &details); err != nil || len(details) != 1 || details["id"] != "human/admin" {
+		t.Fatalf("enable details: %s %v", rows[0].Details, err)
 	}
 	_ = b.Close()
 
