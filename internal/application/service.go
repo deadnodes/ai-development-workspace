@@ -998,6 +998,10 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 			v.Requirements = slices.Clone(old.Requirements)
 			v.Constraints = slices.Clone(old.Constraints)
 			v.Repositories = slices.Clone(old.Repositories)
+			if old.Priority != nil {
+				priority := *old.Priority
+				v.Priority = &priority
+			}
 			m = old.Meta
 			m.Actor = c.Actor
 			m.UpdatedAt = time.Now().UTC()
@@ -1099,8 +1103,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		v.FeatureID = ""
 		if old == nil {
 			v.Revision = 1
-		} else if !jiraOnly {
-			// Approvals pin the revision; a matching label must not invalidate them.
+		} else if !sameFeatureContent(old, &v) {
+			// Approvals pin the revision; only changed content invalidates them,
+			// not Jira keys or an edit that repeats what is there.
 			v.Revision++
 		}
 		if !domain.ValidStatus("feature", v.Status) {

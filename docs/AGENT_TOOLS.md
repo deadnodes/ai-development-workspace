@@ -4880,7 +4880,7 @@ Set the Product's agent approval policy.
 
 **Related:** `list_questions`, `get_dependency_graph`, `next_work`
 
-**Authority:** Default ask_owner; agent_allowed does not grant Product access or release rights.
+**Authority:** Default ask_owner; agent_allowed lets agents promote ideas and also accept or reject proposed dependencies without asking. It does not grant Product access or release rights.
 
 ### `request_idea_promotion` — execute_action
 

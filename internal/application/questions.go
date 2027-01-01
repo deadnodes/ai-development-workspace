@@ -79,6 +79,13 @@ func questionBlocked(memory domain.Memory) bool {
 	return memory.Kind == "question" && memory.Status == "open" && memory.Question != nil && memory.Question.Blocking
 }
 
+func sameFeatureContent(old, edited *domain.Feature) bool {
+	samePriority := old.Priority == nil && edited.Priority == nil || old.Priority != nil && edited.Priority != nil && *old.Priority == *edited.Priority
+	return samePriority && old.Title == edited.Title && old.Problem == edited.Problem && old.Goal == edited.Goal && old.Context == edited.Context &&
+		old.Owner == edited.Owner && old.Status == edited.Status && slices.Equal(old.Requirements, edited.Requirements) &&
+		slices.Equal(old.Constraints, edited.Constraints) && slices.Equal(old.Repositories, edited.Repositories)
+}
+
 const supersededIdeaReason = "Superseded by a change to the idea revision"
 
 func supersedeIdeaDecisions(st *domain.State, parent *domain.Feature, actor string, now time.Time) {

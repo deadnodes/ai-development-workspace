@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,4 +21,42 @@ func TestIdeaApprovalStaleOnEqualTimestamps(t *testing.T) {
 	if parent.UpdatedAt != at || decisionMatches(question, parent, nil) {
 		t.Fatal("approval must be stale after a revision change with an identical timestamp")
 	}
+}
+
+func TestIdeaRequestSurvivesAnEditWithoutChanges(t *testing.T) {
+	privateReviewStores(t, func(t *testing.T, store Store) {
+		work := ownerWorkReviewOnStore(t, store)
+		work.idea("idea")
+		work.run(work.agent, "update_feature", "p", "idea", "", "", map[string]any{"problem": "P", "context": "C", "owner": "team", "priority": 1, "requirements": []string{"R"}, "constraints": []string{"L"}})
+		read := func() (domain.Feature, func(string) string) {
+			st, err := store.Read(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return *feature(&st, "idea"), func(id string) string { return questionByID(&st, id).Status }
+		}
+		request := func() string {
+			return work.run(work.agent, "request_idea_promotion", "p", "idea", "", "", map[string]any{"rationale": "Proceed"}).(domain.Memory).ID
+		}
+		open := request()
+		idea, _ := read()
+		work.run(work.agent, "update_feature", "p", "idea", "", "", map[string]any{
+			"title": idea.Title, "problem": idea.Problem, "goal": idea.Goal, "context": idea.Context, "owner": idea.Owner, "status": idea.Status,
+			"priority": *idea.Priority, "requirements": idea.Requirements, "constraints": idea.Constraints, "repositories": []string{}, "jira_keys": []string{"PROJ-1"},
+		})
+		if same, status := read(); same.Revision != idea.Revision || status(open) != "open" {
+			t.Fatalf("an edit without changes withdrew the request: %d -> %d, %s", idea.Revision, same.Revision, status(open))
+		}
+		for field, value := range map[string]any{"title": "T2", "problem": "P2", "goal": "G2", "context": "C2", "owner": "team2", "priority": 2, "requirements": []string{"R2"}, "constraints": []string{"L2"}} {
+			work.run(work.agent, "update_feature", "p", "idea", "", "", map[string]any{field: value})
+			if _, status := read(); status(open) != "withdrawn" {
+				t.Fatalf("changed %s left the request open", field)
+			}
+			open = request()
+		}
+		work.run(work.owner, "answer_questions", "p", "", "", "", reviewAnswer(open, "approve"))
+		if promoted, _ := read(); promoted.Status != "ready_for_execution" {
+			t.Fatal(promoted.Status)
+		}
+	})
 }
