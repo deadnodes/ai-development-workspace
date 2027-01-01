@@ -556,7 +556,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			key := mergeRequestKey{repositoryID, mr.ProviderBaseURL, mr.IID}
 			old, ok := latestMR[key]
 			rank := snapshotConnectionRank(&st, mr.RepositoryID, mr.ConnectionRef)
-			if !ok || rank > latestMRRank[key] || rank == latestMRRank[key] && snapshotSeenAt(mr.LastSeenAt, mr.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+			if !ok || rank > latestMRRank[key] || rank == latestMRRank[key] && !snapshotSeenAt(mr.LastSeenAt, mr.ObservedAt).Before(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
 				latestMR[key] = mr
 				latestMRRank[key] = rank
 			}
@@ -593,7 +593,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			key := commitStatusKey{repositoryID, status.ProviderBaseURL, status.SHA}
 			old, ok := latestStatus[key]
 			rank := snapshotConnectionRank(&st, status.RepositoryID, status.ConnectionRef)
-			if !ok || rank > latestStatusRank[key] || rank == latestStatusRank[key] && snapshotSeenAt(status.LastSeenAt, status.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+			if !ok || rank > latestStatusRank[key] || rank == latestStatusRank[key] && !snapshotSeenAt(status.LastSeenAt, status.ObservedAt).Before(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
 				latestStatus[key] = status
 				latestStatusRank[key] = rank
 			}

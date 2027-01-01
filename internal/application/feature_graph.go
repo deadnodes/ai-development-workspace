@@ -219,7 +219,7 @@ func featureGraphForContext(ctx context.Context, st domain.State, id string) (*F
 							if old.URL != p.URL || !graphContains(old.IntegrationIDs, m.IntegrationID) {
 								continue
 							}
-							if old.SourceMemoryID != "" && (graphTimeAfter(old.ObservedAt, p.ObservedAt) || (old.ObservedAt == p.ObservedAt && old.SourceMemoryID > m.ID)) {
+							if old.SourceMemoryID != "" && graphTimeAfter(old.ObservedAt, p.ObservedAt) {
 								continue
 							}
 							p.ID = old.ID
@@ -373,10 +373,11 @@ func featureGraphForContext(ctx context.Context, st domain.State, id string) (*F
 			g.Artifacts = append(g.Artifacts, a)
 		}
 	}
-	for _, o := range st.GitObservations {
+	for n := len(st.GitObservations) - 1; n >= 0; n-- {
+		o := st.GitObservations[n]
 		if o.ProductID == f.ProductID && ins[o.IntegrationID] {
 			if r := repos[o.RepositoryID]; r != nil {
-				r.Branches = append(r.Branches, GraphBranch{Name: o.Branch, HeadCommit: o.HeadCommit, ObservedAt: o.ObservedAt.Format("2006-01-02T15:04:05Z07:00"), Evidence: "observed"})
+				r.Branches = append(r.Branches, GraphBranch{Name: o.Branch, HeadCommit: o.HeadCommit, ObservedAt: gitTime(o.ObservedAt), Evidence: "observed"})
 			}
 		}
 	}
@@ -406,7 +407,7 @@ func featureGraphForContext(ctx context.Context, st domain.State, id string) (*F
 				if binding != nil && o.ConnectionRef == binding.ConnectionID {
 					target = &latestExact
 				}
-				if *target == nil || snapshotSeenAt(o.LastSeenAt, o.ObservedAt).After(snapshotSeenAt((*target).LastSeenAt, (*target).ObservedAt)) {
+				if *target == nil || !snapshotSeenAt(o.LastSeenAt, o.ObservedAt).Before(snapshotSeenAt((*target).LastSeenAt, (*target).ObservedAt)) {
 					*target = o
 				}
 			}
@@ -546,7 +547,7 @@ func statusSeenAt(s *domain.CommitStatusObservation) time.Time {
 func statusObservationNewer(a, b domain.CommitStatusObservation) bool {
 	aSeen, bSeen := statusSeenAt(&a), statusSeenAt(&b)
 	if aSeen.Equal(bSeen) {
-		return a.ObservedAt.After(b.ObservedAt)
+		return !a.ObservedAt.Before(b.ObservedAt)
 	}
 	return aSeen.After(bSeen)
 }
