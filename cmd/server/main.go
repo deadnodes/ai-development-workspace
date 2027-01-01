@@ -176,7 +176,6 @@ func run() error {
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
 	service.ConfigureServiceAgentAttention(authManager)
-	service.ConfigureGitLabProvider(gitlab.New())
 	buildsConfigured := false
 	deliveryConfigured := false
 	runBuilds := false
@@ -278,7 +277,7 @@ func run() error {
 		}
 	}
 	deliveryConfigured = deliveryConfigured || os.Getenv("RCP_OBSERVERS_FILE") != "" || reporterToken != "" || len(promoterOptions.keys) > 0
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
+	service.ConfigurePlugins(plugins.Config{GitLab: gitlab.New(), JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
 	if runBuilds {
 		done := make(chan struct{})
 		go func() { defer close(done); service.RunBuilds(ctx) }()

@@ -254,7 +254,7 @@ const coreCommands = `
 add_blocker | add_check | add_product_member | adopt_product_ownership | answer_questions
 ask_question | assign_integration | cancel_intelligence_task | classify_repository | complete_integration
 create_application | create_environment | create_external_system | create_feature | create_gate
-create_github_connection | create_gitlab_connection | create_integration | create_integration_branch | create_product
+create_integration | create_integration_branch | create_product
 create_repository | create_system_relationship | decide_dependency | delete_agent_skill | delete_product
 detach_repository | fill_features | grant_connection | handoff | import_repository
 link_repository_history | move_feature | propose_dependency | protect_integration_revision | queue_intelligence_task

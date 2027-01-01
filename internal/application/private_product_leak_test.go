@@ -452,7 +452,7 @@ func TestPrivateProductReadMatrix(t *testing.T) {
 				}
 			}
 			service.SetWorkspaceRoot(workspace)
-			service.provider = &privateBranchFixture{}
+			setGitHubProvider(service, &privateBranchFixture{})
 			service.prodPublicKey = "fixture-public-key"
 			service.builds = &buildRuntime{config: &buildconfig.Config{Profiles: []buildconfig.Profile{
 				{ID: privateFixture + "-profile", ProductID: privateFixture}, {ID: sharedFixture + "-profile", ProductID: sharedFixture},

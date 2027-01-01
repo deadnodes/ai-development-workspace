@@ -107,9 +107,9 @@ type commitHistoryProvider interface {
 }
 
 // historyTarget returns a nil provider when the repository cannot be read.
-func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind string) (historyTarget, delivery.Provider, error) {
+func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind string) (historyTarget, delivery.GitHost, error) {
 	var out historyTarget
-	var provider delivery.Provider
+	var provider delivery.GitHost
 	err := s.view(ctx, func(st *domain.State) error {
 		bindings := []domain.RepositoryBinding{}
 		repositoryIDs := historyRepositoryIDs(st)
@@ -142,7 +142,7 @@ func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind 
 		if binding == nil {
 			return nil
 		}
-		provider = s.providerFor(conn.Config)
+		provider, _ = s.gitHost(conn.Config)
 		out = historyTarget{binding: *binding, conn: *conn, kind: kind, locator: repositoryLocator(st, *binding), registeredID: registeredID, known: map[int]domain.MergeRequestObservation{}}
 		if i := historySyncIndex(st, out.registeredID, kind, branch); i >= 0 {
 			out.sync = st.RepositoryHistorySyncs[i]

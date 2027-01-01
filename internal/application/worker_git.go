@@ -72,6 +72,8 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 	if len(branches) == 0 && len(in.PullRequests) == 0 {
 		return s.finish(ctx, op, token, "BLOCKED", "link a branch, pull request, or capture an integration revision first", nil)
 	}
+	var offError error
+	readCount := 0
 	for _, b := range branches {
 		binding := repositoryBinding(&st, b.RepositoryID)
 		if binding == nil || binding.ProductID != in.ProductID {
@@ -79,16 +81,21 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 		conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
 		if err != nil {
+			if errors.Is(err, ErrPluginOff) {
+				offError = err
+				continue
+			}
 			return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 		}
-		scoped, ok := s.providerFor(conn.Config).(delivery.ScopedGitObserver)
-		if !ok {
-			continue
+		scoped, err := s.gitHost(conn.Config)
+		if err != nil {
+			return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 		}
 		found, err := scoped.DiscoverBranchPullRequests(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
 		if err != nil {
 			return s.finish(ctx, op, token, "FAILED", "branch PR discovery failed: "+err.Error(), nil)
 		}
+		readCount++
 		for _, p := range found {
 			if automatic {
 				closedKnown := false
@@ -123,29 +130,35 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			}
 			conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
 			if err != nil {
+				if errors.Is(err, ErrPluginOff) {
+					offError = err
+					continue
+				}
 				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 			}
 			number, err := strconv.Atoi(pr.ID)
 			if err != nil || number <= 0 {
 				return s.finish(ctx, op, token, "BLOCKED", "linked pull request requires a positive numeric ID", nil)
 			}
-			provider, ok := s.providerFor(conn.Config).(delivery.PullRequestObserver)
-			if !ok {
-				return s.finish(ctx, op, token, "BLOCKED", "provider does not support pull request observation", nil)
+			provider, err := s.gitHost(conn.Config)
+			if err != nil {
+				return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 			}
 			v, err := provider.ObservePullRequest(ctx, conn.Config, repositoryLocator(&st, *binding), number)
 			if err != nil {
 				return s.finish(ctx, op, token, "FAILED", fmt.Sprintf("pull request %s observation failed: %v", pr.ID, err), nil)
 			}
+			readCount++
 			if v.Number != number || v.Head == "" || v.Base == "" || v.HeadSHA == "" {
 				return s.finish(ctx, op, token, "FAILED", "incomplete or mismatched pull request observation", nil)
 			}
 			prs = append(prs, GraphPullRequest{ID: pr.ID, URL: pr.URL, RepositoryID: pr.RepositoryID, Title: v.Title, Status: v.State, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: v.MergeSHA, CreatedAt: gitTime(v.CreatedAt), MergedAt: gitTime(v.MergedAt), ObservedAt: gitTime(time.Now().UTC()), Evidence: "provider"})
-			if conn.Config.ProviderKind == "gitlab" {
+			_, kind, _ := gitConnectionKind(conn.Config)
+			if kind.Git != nil && kind.Git.MergeRequestRows {
 				row := mergeRequestSnapshot(st, *in, *binding, conn, v, time.Now().UTC())
 				mergeRequestRows = append(mergeRequestRows, row)
 			}
-			if observer, ok := s.providerFor(conn.Config).(delivery.CommitStatusObserver); ok && v.HeadSHA != "" {
+			if observer, ok := provider.(delivery.CommitStatusObserver); ok && v.HeadSHA != "" {
 				summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), v.HeadSHA)
 				if err != nil {
 					return s.finish(ctx, op, token, "FAILED", "merge request status observation failed: "+err.Error(), nil)
@@ -163,55 +176,46 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 		conn, e := scopedConnection(&st, binding.ConnectionID, in.ProductID)
 		if e != nil {
+			if errors.Is(e, ErrPluginOff) {
+				offError = e
+				continue
+			}
 			return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
 		}
 		var head, main string
-		provider := s.providerFor(conn.Config)
-		if scoped, ok := provider.(delivery.ScopedGitObserver); ok {
-			v, err := scoped.ObserveBranch(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
-			if err != nil {
-				if b.Name != configuredBase(*binding) && errors.Is(err, delivery.ErrNotFound) {
-					deletedBranches++
-					continue
-				}
-				closed := false
-				for _, p := range prs {
-					if p.RepositoryID == b.RepositoryID && p.SourceBranch == b.Name && (p.Status == "MERGED" || p.Status == "CLOSED") {
-						closed = true
-					}
-				}
-				if closed {
-					continue
-				}
-				return s.finish(ctx, op, token, "FAILED", "branch observation failed: "+err.Error(), nil)
-			}
-			head = v.SHA
-			if b.Name == configuredBase(*binding) {
-				main = head
-			} else {
-				base, err := scoped.ObserveBranch(ctx, conn.Config, repositoryLocator(&st, *binding), configuredBase(*binding))
-				if err != nil {
-					return s.finish(ctx, op, token, "FAILED", "base observation failed: "+err.Error(), nil)
-				}
-				main = base.SHA
-			}
-		} else {
-			if automatic {
-				return s.finish(ctx, op, token, "BLOCKED", "provider lacks scoped branch reads", nil)
-			}
-			list, err := provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
-			if err != nil {
-				return s.finish(ctx, op, token, "FAILED", "branch observation failed: "+err.Error(), nil)
-			}
-			for _, v := range list {
-				if v.Name == b.Name {
-					head = v.SHA
-				}
-				if v.Name == configuredBase(*binding) {
-					main = v.SHA
-				}
-			}
+		provider, err := s.gitHost(conn.Config)
+		if err != nil {
+			return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 		}
+		v, err := provider.ObserveBranch(ctx, conn.Config, repositoryLocator(&st, *binding), b.Name)
+		if err != nil {
+			if b.Name != configuredBase(*binding) && errors.Is(err, delivery.ErrNotFound) {
+				deletedBranches++
+				continue
+			}
+			closed := false
+			for _, p := range prs {
+				if p.RepositoryID == b.RepositoryID && p.SourceBranch == b.Name && (p.Status == "MERGED" || p.Status == "CLOSED") {
+					closed = true
+				}
+			}
+			if closed {
+				continue
+			}
+			return s.finish(ctx, op, token, "FAILED", "branch observation failed: "+err.Error(), nil)
+		}
+		readCount++
+		head = v.SHA
+		if b.Name == configuredBase(*binding) {
+			main = head
+		} else {
+			base, err := provider.ObserveBranch(ctx, conn.Config, repositoryLocator(&st, *binding), configuredBase(*binding))
+			if err != nil {
+				return s.finish(ctx, op, token, "FAILED", "base observation failed: "+err.Error(), nil)
+			}
+			main = base.SHA
+		}
+
 		if head == "" && b.Name != configuredBase(*binding) {
 			deletedBranches++
 			continue
@@ -232,6 +236,9 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			}
 			statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, now))
 		}
+	}
+	if readCount == 0 && offError != nil {
+		return s.finish(ctx, op, token, "BLOCKED", offError.Error(), nil)
 	}
 	e = s.updateWorkerScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"integrations", "merge_request_observations", "commit_status_observations"}, AppendCollections: []string{"integration_revisions", "memories", "git_observations"}}, func(st *domain.State) error {
 		current := operationByID(st, op.ID)
@@ -264,7 +271,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			if err != nil {
 				return err
 			}
-			st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, Kind: "progress", Title: "GitHub pull requests synchronized", Body: string(body), Session: op.ID})
+			st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, Kind: "progress", Title: "Pull requests synchronized", Body: string(body), Session: op.ID})
 			live := integration(st, in.ID)
 			if live == nil {
 				return invalid("integration removed during observation")

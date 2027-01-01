@@ -43,6 +43,24 @@ func (f *persistedDeliveryFixture) DiscoverRepositories(context.Context, deliver
 func (f *persistedDeliveryFixture) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
 	return []delivery.BranchInfo{{Name: "main", SHA: deliveryBase}, {Name: "feature/work", SHA: deliveryHead}}, nil
 }
+func (f *persistedDeliveryFixture) ObserveBranch(ctx context.Context, c delivery.Connection, repo, branch string) (delivery.BranchInfo, error) {
+	branches, err := f.Branches(ctx, c, repo)
+	if err != nil {
+		return delivery.BranchInfo{}, err
+	}
+	for _, item := range branches {
+		if item.Name == branch {
+			return item, nil
+		}
+	}
+	return delivery.BranchInfo{}, delivery.ErrNotFound
+}
+func (f *persistedDeliveryFixture) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
+	return nil, nil
+}
+func (f *persistedDeliveryFixture) ObservePullRequest(_ context.Context, _ delivery.Connection, _ string, number int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{Number: number, Head: "feature/work", Base: "main", HeadSHA: deliveryHead, State: "OPEN"}, nil
+}
 func (f *persistedDeliveryFixture) Compare(context.Context, delivery.Connection, string, string, string) (delivery.CompareResult, error) {
 	return delivery.CompareResult{BaseSHA: deliveryBase, HeadSHA: deliveryHead, Ahead: 1, Status: "ahead", Commits: []delivery.CommitInfo{{SHA: deliveryHead, Message: "Independent change"}}}, nil
 }

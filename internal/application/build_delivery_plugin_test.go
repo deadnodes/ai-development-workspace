@@ -449,8 +449,7 @@ func TestWorkerSelectionFinishesAdmittedWork(t *testing.T) {
 
 func TestGitLabOnlyCoreCallsWorkWithPluginsOff(t *testing.T) {
 	svc, store := fixture(t)
-	svc.ConfigureGitLabProvider(&fakeDelivery{repositoryURL: "https://gitlab.example/source.git"})
-	svc.ConfigurePlugins(plugins.Config{})
+	svc.ConfigurePlugins(plugins.Config{GitLab: &fakeDelivery{repositoryURL: "https://gitlab.example/source.git"}})
 	ctx := context.Background()
 	exec(t, svc, domain.Command{Action: "create_gitlab_connection", ID: "gl", ProductID: "p", Data: map[string]any{
 		"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/test-token",

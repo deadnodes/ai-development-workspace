@@ -51,7 +51,7 @@ func sourceRetentionGitFixture(t *testing.T) (*Service, *memoryStore, *featurePa
 	s, m, fake := flowFixture(t)
 	fake.main = base
 	provider := &featurePatchGitProvider{fakeFlow: fake, github: githubprovider.NewWithClient(server.Client()), conn: delivery.Connection{AppID: 1, InstallationID: 2, Owner: "owner", APIURL: server.URL, PrivateKeyRef: "env:RCP_RETENTION_GIT_KEY"}}
-	s.provider = provider
+	setGitHubProvider(s, provider)
 	exec(t, s, domain.Command{Action: "create_feature", ID: "fb", ProductID: "p", Data: map[string]any{"title": "B", "goal": "B"}})
 	exec(t, s, domain.Command{Action: "create_integration", ID: "ib", FeatureID: "fb", Data: map[string]any{"title": "B", "objective": "B", "repositories": []string{"source"}}})
 	for _, r := range []struct{ id, in, head string }{{"a1", "i", a}, {"b1", "ib", b}, {"alias-a", "i", a}} {
