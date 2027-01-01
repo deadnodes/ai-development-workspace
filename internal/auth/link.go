@@ -246,6 +246,10 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 			code = "outside_your_products"
 			return nil
 		}
+		if q.Disable && !covers(current.Products, m.effectiveProducts(person)) {
+			code = "outside_your_products"
+			return nil
+		}
 		if person.DisabledAt != nil {
 			account.DisabledAt = person.DisabledAt
 		}
@@ -257,6 +261,12 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 			if a.Service && a.Owner == q.Account {
 				a.Owner = link.Person
 				st.Agents[id] = a
+			}
+		}
+		for key, d := range st.Devices {
+			if d.Service && d.Owner == q.Account {
+				d.Owner = link.Person
+				st.Devices[key] = d
 			}
 		}
 		details := map[string]any{"account": q.Account, "person": link.Person}

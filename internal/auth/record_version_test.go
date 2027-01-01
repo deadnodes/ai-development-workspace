@@ -282,3 +282,51 @@ func TestIssuedKeyRetryFollowsHandover(t *testing.T) {
 		t.Fatalf("handed over key: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// A code approved for the account but not redeemed yet follows the same rule.
+func TestUnlinkStopsApprovedServiceCode(t *testing.T) {
+	m, admin := linkFixture(t)
+	deviceCode, userCode := seedServiceDevice(t, m, "agent", []string{"p"}, []string{"read"})
+	for _, step := range [][2]string{
+		{"/auth/device/approve", serviceApproval(userCode, "Check builds", linkAccount)},
+		{"/auth/people/link", `{"account":"` + linkAccount + `","person":"` + linkPersonID + `"}`},
+		{"/auth/people/unlink", `{"account":"` + linkAccount + `"}`},
+	} {
+		if w := call(t, m, nil, "POST", step[0], step[1], admin, ""); w.Code != 200 {
+			t.Fatalf("%s: %d %s", step[0], w.Code, w.Body.String())
+		}
+	}
+	w := call(t, m, nil, "POST", "/auth/device/token", `{"grant_type":"`+deviceGrant+`","device_code":"`+deviceCode+`"}`, nil, "")
+	if w.Code != 400 || parseBody(t, w)["error"] != "access_denied" {
+		t.Fatalf("code redeemed after unlink: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Disabling during unlink needs the rights that disabling alone needs.
+func TestUnlinkDisableKeepsProductScope(t *testing.T) {
+	m, _ := linkFixture(t)
+	m.config.Products = []string{"p", "q"}
+	updatePerson(t, m, func(st *authState) {
+		limited := st.Users[linkOther]
+		limited.Role, limited.Permissions = "admin", []string{"read", "write", "admin"}
+		st.Users[linkOther] = limited
+		p := st.Users[linkPersonID]
+		p.Products, p.ProductsAssigned = nil, false
+		st.Users[linkPersonID] = p
+		st.Version = 3
+		st.Links[linkAccount] = linkRecord{Person: linkPersonID, At: m.now(), By: linkAdmin}
+	})
+	limited := &http.Cookie{Name: sessionCookie, Value: "other-session"}
+	w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`","disable":true}`, limited, "")
+	if w.Code != 403 || parseBody(t, w)["error"] != "outside_your_products" {
+		t.Fatalf("disabled a person outside the administrator's Products: %d %s", w.Code, w.Body.String())
+	}
+	updatePerson(t, m, func(st *authState) {
+		if st.Users[linkPersonID].DisabledAt != nil || st.Links[linkAccount].Person != linkPersonID {
+			t.Fatal("refusal changed the record")
+		}
+	})
+	if w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`"}`, limited, ""); w.Code != 200 {
+		t.Fatalf("plain unlink: %d %s", w.Code, w.Body.String())
+	}
+}
