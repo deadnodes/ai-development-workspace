@@ -1075,7 +1075,8 @@ func TestVersionTwoReadAllowsFutureFieldsButRequiresMaps(t *testing.T) {
 		{"version_three", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":3`), 1), 401},
 		{"missing_users", bytes.Replace(base, []byte(`,"Users":{}`), nil, 1), 503},
 		{"null_agents", bytes.Replace(base, []byte(`"Agents":{}`), []byte(`"Agents":null`), 1), 503},
-		{"wrong_version", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":4`), 1), 503},
+		{"version_four", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":4`), 1), 401},
+		{"wrong_version", bytes.Replace(base, []byte(`"Version":2`), []byte(`"Version":5`), 1), 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := sealTestV1(t, m.store, tc.plain)

@@ -27,6 +27,9 @@ func instanceAdmin(p auth.Principal) bool {
 }
 
 func maySetProductVisibility(ctx context.Context, product *domain.Product) bool {
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.Service {
+		return false
+	}
 	if bootstrapPrincipal(ctx) {
 		return true
 	}
@@ -373,10 +376,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		if source, target := productByID(st, feature.ProductID), productByID(st, c.ProductID); source != nil && target != nil && source.Visibility == "private" && targetMayReadNonReaders(ctx, st, source, target) {
 			if p, ok := auth.FromContext(ctx); ok {
 				caller := p.ID
-				if p.Kind == "agent" {
+				if p.Kind == "agent" && !p.Service {
 					caller = p.Owner
 				}
-				if caller != source.Owner && !workUserMatches(ctx, source.Owner) {
+				// Showing a private Feature to more people is the owner's decision.
+				if caller != source.Owner && (p.Service || !workUserMatches(ctx, source.Owner)) {
 					return missing("feature", c.FeatureID)
 				}
 			}
@@ -407,6 +411,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		return ErrNotFound
 	}
 	if c.Action == "create_product" {
+		if p.Kind == "agent" && p.Service {
+			if visibility, _ := c.Data["visibility"].(string); visibility == "private" {
+				return auth.ErrForbidden
+			}
+		}
 		if pr := productByID(st, c.ID); pr != nil && !productVisibleTo(ctx, pr) {
 			return ErrNotFound
 		}

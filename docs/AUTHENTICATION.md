@@ -204,6 +204,9 @@ linked. Administrators can preview or make an exact-ID link with
 `{"account":"human/…","person":"human/…","preview":true}`; set `preview` to
 `false` to save.
 `POST /auth/people/unlink` with `{"account":"human/…"}` removes the pointer.
+Add `"disable":true` to disable the person in the same change. Service agents
+stay with the person, also those approved for the account before the link, so
+they stop at once.
 Preview writes nothing. The private-Product counts in the preview are only
 counts and may be unknown if the counting store is unavailable.
 The callback cleans both name and email as described above. A later sign-in
@@ -232,6 +235,76 @@ clients receive JSON. The last reason
 also includes `sign_in_url` and explains that the owner's sign-in revives the
 same key. Missing, malformed, unknown, and incorrect agent keys on protected
 requests, and dead sessions, share the general answer without a reason.
+
+## Service agents
+
+Use a service agent for automation that should continue under an explicitly named
+person's responsibility rather than under the administrator who connects it.
+Personal agents remain the default. In OIDC mode, an administrator opens the
+usual `/auth/device` page for a device code and selects **Service agent**.
+They enter a purpose (1–200 characters, with no control characters) and select a living
+responsible person by ID. The device-code program and token polling do not
+change. JSON approval uses
+`{"user_code":"…","service":true,"purpose":"…","responsible":"human/…"}`.
+Only a current people administrator may approve a service agent, and both the
+administrator and responsible person must currently have all requested
+Products and permissions. The responsible person must still be entitled when
+the device redeems its key. The approval refreshes the administrator's sign-in
+time, not the responsible person's. Creation is recorded as `service_agent`
+with IDs only; the purpose and names do not enter the change log.
+
+The responsible person sees the service agent and its purpose in their account
+and may revoke its key. On every request the key is limited to that person's
+current rights and never receives `admin` or a browser session. Disabling the
+person, removing their access, or reaching their sign-in limit stops the key
+with the same reason as a personal agent. Signing in again may revive a key
+stopped by the sign-in limit. An administrator can preview and hand over a
+service agent even while the responsible person is living. The same key then
+works for the new living person with the intersection of its former grants and
+that person's current rights; later rights increases do not widen it. Handover
+never happens automatically when someone is disabled. The account dialog lists
+their service agents before confirming disablement so the administrator can
+hand them over first.
+
+An OIDC administrator sees service agents in a separate account section with
+their purpose, responsible person's ID, Products, and stop state. Their own
+personal agent can also receive `get_attention_required` or `/api/attention`
+items for stopped or soon-stopping service agents on a Product they share.
+Members, service agent callers, and callers with no shared Product receive no
+such items. Attention and agent-facing answers use IDs rather than person
+names or email.
+
+A service agent does not inherit the responsible person's private Products. A
+private Product becomes visible only when that Product explicitly names the
+agent's own `agent/…` ID as a member. A person who may change that Product can
+add the member. Work assignments and questions continue to identify the
+responsible person. A service agent cannot create a private Product or change
+a Product's visibility, members, or ownership. A shared Product it creates is
+owned by the responsible person.
+
+A service agent takes work of the responsible person but does not speak for
+them: RCP trusts a personal agent to relay its owner's chat, and a service agent
+has no such chat. It cannot answer questions addressed to the person, relay
+decisions, confirm a filled Feature, name a person in `decided_by`, or use the
+person's rights as Product owner over the work of others. The answer is 403
+`PERSON_REQUIRED`: the person or their personal agent must do it. It can ask
+questions, withdraw its own, mark a Feature not reviewed, and close an owner
+action with a consistent verification result in its own name. Where the owner set
+`idea_promotion` to `agent_allowed`, that setting covers service agents too.
+
+Handover leaves direct private Product
+memberships with the agent key; its preview shows their count.
+
+The encrypted auth record becomes version 4 when the first service agent is
+approved, even while its device code has not yet been redeemed. Versions 1, 2,
+and 3 still open, but a service agent in a lower-version record is refused.
+Older programs reject version 4 rather than silently treating the new kind as
+personal. **Stop every replica and make a consistent private-auth copy before
+approving the first service agent** if a return to an older program may be
+needed. Copy both `rcp_auth_private` and `rcp_auth_changes` in PostgreSQL, or
+the entire separate SQLite auth file including pending WAL data. A return to
+builtin mode with the current program keeps the service agent's no-admin,
+no-browser-session, and private Product restrictions.
 
 ## Move from builtin to OIDC
 
@@ -350,7 +423,9 @@ requests, and dead sessions, share the general answer without a reason.
     first link raises the record to version 3, and it never falls back to 2,
     even after unlink. A version 2 program explicitly refuses records whose
     `Version != 2`; this prevents it from dropping links it does not know.
-    This program reads versions 2 and 3 and refuses version 4.
+    This program reads versions 1 through 4. Version 4 appears only after the
+    first service-agent approval; an older program that knows only versions 2
+    and 3 refuses it.
 
     To run an older program, stop every replica and restore the pre-switch
     copy of *both* PostgreSQL tables:
@@ -389,8 +464,10 @@ requests, and dead sessions, share the general answer without a reason.
     account becomes disabled too; enable it in People when the link was wrong.
     Keys and private Products created after the link stay with the person. The
     person has no account again, so their keys follow step 5. The page shows the
-    date until which they work and offers to disable the person at once. Revoke or transfer keys as appropriate. Unlink cannot
-    undo any access that occurred while the wrong link existed.
+    date until which they work and offers to disable the person in the same
+    step. Service agents of the person stop at once; hand them over first if they
+    must continue. Revoke or transfer keys as appropriate. Unlink cannot undo any
+    access that occurred while the wrong link existed.
 
 ## Auth record versions
 
@@ -401,10 +478,11 @@ record whose data it would silently drop. It never goes down.
 | --- | --- | --- | --- |
 | 2 | The first start of a program that keeps people and their current rights | Every program since then; older ones refuse it | Before that first start |
 | 3 | The first link of a person to an OIDC account | Programs that know links; a program that knows only version 2 refuses it | Before the first link |
+| 4 | The first approved service agent | Programs that know service agents; a program that knows only 2 and 3 refuses it | Before the first approval |
 
 A copy is needed only to return to a program that refuses the newer version.
-Before version 3 appears, the version 2 program can be started again without
-one.
+Until a feature raises the version, the previous program can be started again
+without one.
 
 ## Update to record version 2 and return to the old version
 

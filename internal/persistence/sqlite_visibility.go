@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"releasecontrol/internal/auth"
+	"strings"
 )
 
 const sqlitePrivateProductDeniedSQL = `%[1]sdocument->>'visibility'='private' AND
@@ -61,6 +62,11 @@ func (s *SQLiteStore) ReadProductAccess(ctx context.Context, id string) (bool, e
 
 func (s *SQLiteStore) CountPrivateProducts(ctx context.Context, owner string) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND document->>'owner'=$1`, owner).Scan(&count)
+	query := `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND document->>'owner'=$1`
+	if strings.HasPrefix(owner, "agent/") {
+		query = `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND EXISTS
+			(SELECT 1 FROM json_each(document,'$.members') AS member WHERE member.type='text' AND member.value=$1)`
+	}
+	err := s.db.QueryRowContext(ctx, query, owner).Scan(&count)
 	return count, err
 }

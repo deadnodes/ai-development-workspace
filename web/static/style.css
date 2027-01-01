@@ -22,3 +22,4 @@ header .header-actions button { white-space: nowrap; }
 @media(max-width:720px){aside nav{display:block;grid-column:1/-1;margin-top:0}}
 
 .check-label span{overflow-wrap:anywhere;min-width:0}
+[hidden]{display:none!important}

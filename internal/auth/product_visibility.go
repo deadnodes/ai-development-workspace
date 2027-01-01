@@ -25,6 +25,9 @@ func PrivateProductViewerIDs(ctx context.Context) (ids []string, restricted bool
 	case "human":
 		return append([]string{principal.ID}, principal.FormerIDs...), true
 	case "agent":
+		if principal.Service {
+			return []string{principal.ID}, true
+		}
 		return append([]string{principal.Owner}, principal.FormerIDs...), true
 	default:
 		return []string{}, true
@@ -32,11 +35,18 @@ func PrivateProductViewerIDs(ctx context.Context) (ids []string, restricted bool
 }
 
 func PersonIDMatches(ctx context.Context, storedID string) bool {
-	ids, restricted := PrivateProductViewerIDs(ctx)
-	if !restricted {
+	principal, ok := FromContext(ctx)
+	if !ok {
 		return false
 	}
-	return slices.Contains(ids, storedID)
+	switch principal.Kind {
+	case "human":
+		return storedID == principal.ID || slices.Contains(principal.FormerIDs, storedID)
+	case "agent":
+		return storedID == principal.Owner || slices.Contains(principal.FormerIDs, storedID)
+	default:
+		return false
+	}
 }
 
 // RequiresExistingProduct preserves the separate boundary for retained rows.

@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"releasecontrol/internal/auth"
@@ -51,6 +52,11 @@ func (s *Store) ReadProductAccess(ctx context.Context, id string) (bool, error) 
 // administrator's own visibility. It is used only for a link preview.
 func (s *Store) CountPrivateProducts(ctx context.Context, owner string) (int, error) {
 	var count int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND document->>'owner'=$1`, owner).Scan(&count)
+	query := `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND document->>'owner'=$1`
+	if strings.HasPrefix(owner, "agent/") {
+		query = `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND EXISTS
+			(SELECT 1 FROM jsonb_array_elements_text(coalesce(document->'members','[]'::jsonb)) AS member(id) WHERE member.id=$1)`
+	}
+	err := s.pool.QueryRow(ctx, query, owner).Scan(&count)
 	return count, err
 }

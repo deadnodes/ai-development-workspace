@@ -116,7 +116,7 @@ func (m *Manager) linkPerson(w http.ResponseWriter, r *http.Request, p Principal
 			result = m.linkPreview(st, q.Account, q.Person)
 			return previewOnly
 		}
-		st.Version = 3
+		st.Version = max(st.Version, 3) // never lower a record that already has service agents
 		result = m.linkPreview(st, q.Account, q.Person)
 		return st.appendChange(link.At, current.ID, "link", map[string]any{"account": q.Account, "person": q.Person})
 	})
@@ -216,6 +216,7 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 	}
 	var q struct {
 		Account string `json:"account"`
+		Disable bool   `json:"disable"`
 	}
 	if !decodeJSON(w, r, &q, m.Mode()) {
 		return
@@ -245,12 +246,41 @@ func (m *Manager) unlinkPerson(w http.ResponseWriter, r *http.Request, p Princip
 			code = "outside_your_products"
 			return nil
 		}
+		if q.Disable && !covers(current.Products, m.effectiveProducts(person)) {
+			code = "outside_your_products"
+			return nil
+		}
 		if person.DisabledAt != nil {
 			account.DisabledAt = person.DisabledAt
 		}
 		st.Users[q.Account] = account
 		delete(st.Links, q.Account)
-		return st.appendChange(m.now(), current.ID, "unlink", map[string]any{"account": q.Account, "person": link.Person})
+		// Service agents answer to the person. One approved for the account
+		// before the link was shown under the person too, and stays there.
+		for id, a := range st.Agents {
+			if a.Service && a.Owner == q.Account {
+				a.Owner = link.Person
+				st.Agents[id] = a
+			}
+		}
+		for key, d := range st.Devices {
+			if d.Service && d.Owner == q.Account {
+				d.Owner = link.Person
+				st.Devices[key] = d
+			}
+		}
+		details := map[string]any{"account": q.Account, "person": link.Person}
+		// In one step: after an administrator unlinks their own account they may
+		// no longer have the rights to disable the person.
+		if q.Disable {
+			if person.DisabledAt == nil {
+				now := m.now()
+				person.DisabledAt = &now
+				st.Users[link.Person] = person
+			}
+			details["disabled"] = true
+		}
+		return st.appendChange(m.now(), current.ID, "unlink", details)
 	})
 	if err != nil {
 		m.fail(w, 503, "authentication_unavailable")
@@ -289,6 +319,7 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 	}
 	code := ""
 	var result map[string]any
+	serviceTransfer := false
 	err := m.store.update(r.Context(), func(st *authState) error {
 		current, c := m.currentPeopleAdmin(st, r, p)
 		if c != "" {
@@ -304,7 +335,8 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 			code = "agent_revoked"
 			return nil
 		}
-		if m.livingOwner(st, a.Owner) {
+		serviceTransfer = a.Service
+		if !a.Service && m.livingOwner(st, a.Owner) {
 			code = "owner_is_living"
 			return nil
 		}
@@ -313,9 +345,13 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 			return nil
 		}
 		to, _ := m.personRights(st, q.To)
+		if owner, _ := m.resolvePerson(st, a.Owner); a.Service && owner.ID == to.ID {
+			code = "same_person"
+			return nil
+		}
 		products := intersection(a.Info.Products, to.Products)
 		permissions := intersection(a.Info.Permissions, to.Permissions)
-		if to.Role != "admin" {
+		if to.Role != "admin" || a.Service {
 			permissions = removeString(permissions, "admin")
 		}
 		if len(products) == 0 || len(permissions) == 0 {
@@ -346,6 +382,17 @@ func (m *Manager) transferAgent(w http.ResponseWriter, r *http.Request, p Princi
 	if code != "" {
 		m.fail(w, transferStatus(code), code)
 		return
+	}
+	if serviceTransfer {
+		result["private_products"] = nil
+	}
+	if serviceTransfer && m.privateProductCounter != nil {
+		// The counter uses agent membership for service agents and exact ownership
+		// for people. It is read outside the private-auth transaction.
+		count, err := m.privateProductCounter(r.Context(), q.ID)
+		if err == nil {
+			result["private_products"] = count
+		}
 	}
 	jsonResponse(w, 200, result)
 }

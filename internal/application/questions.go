@@ -29,6 +29,21 @@ func humanWorkCaller(ctx context.Context) bool {
 	return !authenticated || principal.Kind == "human"
 }
 
+func serviceAgentCaller(ctx context.Context) bool {
+	principal, ok := auth.FromContext(ctx)
+	return ok && principal.Kind == "agent" && principal.Service
+}
+
+// requirePersonsWord refuses service agents where RCP records what a person
+// said. A personal agent relays its owner's chat; a service agent has no chat
+// with a person and may only take the responsible person's work.
+func requirePersonsWord(ctx context.Context) error {
+	if serviceAgentCaller(ctx) {
+		return fmt.Errorf("%w: PERSON_REQUIRED: a service agent cannot answer, decide or confirm for a person; the person or their personal agent must do it", auth.ErrForbidden)
+	}
+	return nil
+}
+
 func workProduct(ctx context.Context, st *domain.State, productID, permission string) (*domain.Product, error) {
 	product := productByID(*st, productID)
 	if product == nil || !productVisibleTo(ctx, product) {
@@ -280,6 +295,15 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 		if !workUserMatches(ctx, details.AddressedTo) {
 			return nil, auth.ErrForbidden
 		}
+		// A verified owner action is a checked fact, so a service agent may close
+		// it, but only in its own name.
+		answeredByUser, decidedBy := workUser(ctx), workUser(ctx)
+		if serviceAgentCaller(ctx) {
+			if details.Kind != "owner_action" {
+				return nil, requirePersonsWord(ctx)
+			}
+			answeredByUser, decidedBy = "", c.Actor
+		}
 		if details.Kind == "owner_action" {
 			if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && (answer.Validation.Verdict != "consistent" || strings.TrimSpace(answer.Validation.Note) == "") {
 				return nil, invalid("owner action agent closure requires a consistent verification result")
@@ -333,14 +357,14 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 				return nil, missing("question", question.ID)
 			}
 		}
-		details.Answer = &domain.QuestionAnswer{Text: answer.Text, OptionID: answer.OptionID, AnsweredBy: c.Actor, AnsweredByUser: workUser(ctx), AnsweredAt: now, Validation: answer.Validation, Override: answer.Override}
+		details.Answer = &domain.QuestionAnswer{Text: answer.Text, OptionID: answer.OptionID, AnsweredBy: c.Actor, AnsweredByUser: answeredByUser, AnsweredAt: now, Validation: answer.Validation, Override: answer.Override}
 		question.Question, question.Status, question.UpdatedAt = &details, "answered", now
 		snapshot := *question
 		optionText := ""
 		if optionIndex >= 0 {
 			optionText = fmt.Sprintf("\nSelected option: %s (%s)", details.Options[optionIndex].Label, answer.OptionID)
 		}
-		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, DecidedBy: workUser(ctx), Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
+		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, DecidedBy: decidedBy, Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
 		workAudit(st, snapshot.Meta, "answer_question", c.Actor, now)
 		if details.DecisionFor == "idea_promotion" && answer.OptionID == "approve" {
 			supersedeIdeaDecisions(st, feature(st, snapshot.FeatureID), c.Actor, now)
@@ -369,6 +393,9 @@ func withdrawQuestion(ctx context.Context, st *domain.State, c domain.Command, n
 	}
 	user := workUser(ctx)
 	details := *question.Question
+	if c.Actor != details.AskedBy && serviceAgentCaller(ctx) {
+		return domain.Memory{}, requirePersonsWord(ctx)
+	}
 	if c.Actor != details.AskedBy && (user == "" || !workUserMatches(ctx, details.AddressedTo) && !workUserMatches(ctx, details.AskedByUser)) {
 		return domain.Memory{}, auth.ErrForbidden
 	}

@@ -48,7 +48,7 @@ func rejectForeignWork(ctx context.Context, in *domain.Integration) error {
 
 func requireFeatureIneligibilityAuthority(ctx context.Context, st *domain.State, parent *domain.Feature) error {
 	user := workUser(ctx)
-	if product := productByID(*st, parent.ProductID); product != nil && user != "" && workUserMatches(ctx, product.Owner) {
+	if product := productByID(*st, parent.ProductID); product != nil && user != "" && !serviceAgentCaller(ctx) && workUserMatches(ctx, product.Owner) {
 		return nil
 	}
 	for _, child := range st.Integrations {

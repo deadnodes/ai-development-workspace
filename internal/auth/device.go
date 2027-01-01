@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
@@ -142,20 +145,26 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 			code = "access_denied"
 			return nil
 		}
-		if d.Status == "approved" || d.Status == "issued" {
-			if _, reason := m.personRights(st, d.Owner); reason != "" {
-				code = "access_denied"
-				return nil
-			}
-		}
 		if d.Status == "issued" {
+			// The key may have been handed over since: its own record decides.
 			a, ok := st.Agents[d.AgentID]
 			if !ok || a.Info.RevokedAt != nil {
 				code = "access_denied"
 				return nil
 			}
-			scopes = d.Permissions
+			if _, reason := m.personRights(st, a.Owner); reason != "" || a.Service && !m.livingOwner(st, a.Owner) {
+				code = "access_denied"
+				return nil
+			}
+			scopes = a.Info.Permissions
 			return nil
+		}
+		if d.Status == "approved" {
+			owner, reason := m.personRights(st, d.Owner)
+			if reason != "" || d.Service && (!m.livingOwner(st, d.Owner) || !subset(d.Products, owner.Products) || !subset(d.Permissions, owner.Permissions)) {
+				code = "access_denied"
+				return nil
+			}
 		}
 		if !d.LastPoll.IsZero() && now.Sub(d.LastPoll) < time.Duration(d.Interval)*time.Second {
 			d.Interval += 5
@@ -175,11 +184,14 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 		}
 		id := "agent/" + randomToken()
 		a := agent{ID: id, Name: d.Name, Products: d.Products, Permissions: d.Permissions, CreatedAt: now}
-		st.Agents[id] = agentRecord{Info: a, Owner: d.Owner, Verifier: hash(token)}
+		st.Agents[id] = agentRecord{Info: a, Owner: d.Owner, Verifier: hash(token), Service: d.Service, Purpose: d.Purpose}
 		d.AgentID = id
 		d.Status = "issued"
 		st.Devices[key] = d
 		scopes = d.Permissions
+		if d.Service {
+			return st.appendChange(now, d.ApprovedBy, "service_agent", map[string]any{"id": id, "responsible": d.Owner})
+		}
 		return nil
 	})
 	if e != nil {
@@ -193,7 +205,19 @@ func (m *Manager) deviceToken(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"access_token": token, "token_type": "Bearer", "scope": strings.Join(scopes, " ")})
 }
 
-var approvalPage = template.Must(template.New("device").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize agent · Release Control Plane</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}button,input{font:inherit;padding:10px}button{cursor:pointer}code{overflow-wrap:anywhere}</style><h1>Authorize an agent</h1>{{if .Device}}<p>Only approve a code displayed by an agent you started.</p><dl><dt>Code</dt><dd><code>{{.Code}}</code></dd><dt>Agent name (supplied by agent)</dt><dd>{{.Device.Name}}</dd><dt>Permissions</dt><dd>{{range .Device.Permissions}}<code>{{.}}</code> {{end}}</dd><dt>Products</dt><dd>{{range .Device.Products}}<code>{{.}}</code> {{end}}</dd></dl><p>The agent gets its own key and at most your current rights. It stops when you are disabled or lose access{{if .IdleLimit}}, or when you do not sign in for {{.IdleLimit}}{{end}}. Signing out does not stop it. Revoke it in your account when it is no longer needed.</p><form method="post" action="/auth/device/approve"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="user_code" value="{{.Code}}"><button type="submit">Approve this agent</button><button type="submit" formaction="/auth/device/deny">Deny</button></form>{{else}}<form method="get" action="/auth/device"><label>Agent verification code <input name="user_code" required maxlength="24" autocomplete="off"></label><button>Continue</button></form>{{end}}</html>`))
+func validServicePurpose(purpose string) bool {
+	if !utf8.ValidString(purpose) || utf8.RuneCountInString(purpose) < 1 || utf8.RuneCountInString(purpose) > 200 {
+		return false
+	}
+	for _, r := range purpose {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+var approvalPage = template.Must(template.New("device").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize agent · Release Control Plane</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}button,input,select{font:inherit;padding:10px}button{cursor:pointer}code{overflow-wrap:anywhere}</style><h1>Authorize an agent</h1>{{if .Device}}<p>Only approve a code displayed by an agent you started.</p><dl><dt>Code</dt><dd><code>{{.Code}}</code></dd><dt>Agent name (supplied by agent)</dt><dd>{{.Device.Name}}</dd><dt>Permissions</dt><dd>{{range .Device.Permissions}}<code>{{.}}</code> {{end}}</dd><dt>Products</dt><dd>{{range .Device.Products}}<code>{{.}}</code> {{end}}</dd></dl><p>The agent gets its own key and at most your current rights. It stops when you are disabled or lose access{{if .IdleLimit}}, or when you do not sign in for {{.IdleLimit}}{{end}}. Signing out does not stop it. Revoke it in your account when it is no longer needed.</p><form method="post" action="/auth/device/approve"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="user_code" value="{{.Code}}">{{if .ServiceAdmin}}<p>For automation choose a service agent: the same rules then follow the responsible person instead of you.</p><p><label>Kind <select name="service"><option value="false" selected>My agent</option><option value="true">Service agent</option></select></label></p><p><label>Purpose <input name="purpose" maxlength="200" autocomplete="off"></label></p><p><label>Responsible person <select name="responsible"><option value="">Choose a person</option>{{range .People}}<option value="{{.ID}}">{{.Name}} ({{.ID}})</option>{{end}}</select></label></p>{{end}}<button type="submit">Approve this agent</button><button type="submit" formaction="/auth/device/deny">Deny</button></form>{{else}}<form method="get" action="/auth/device"><label>Agent verification code <input name="user_code" required maxlength="24" autocomplete="off"></label><button>Continue</button></form>{{end}}</html>`))
 
 func human(w http.ResponseWriter, p Principal, mode ...string) bool {
 	if p.Kind != "human" {
@@ -208,12 +232,26 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 	}
 	code := r.URL.Query().Get("user_code")
 	var d *device
+	serviceAdmin := m.config.Mode == "oidc" && m.peopleAdmin(p)
+	people := []userRecord{}
 	if code != "" {
 		if len(code) > 24 {
 			m.fail(w, 400, "invalid_user_code")
 			return
 		}
 		e := m.store.update(r.Context(), func(st *authState) error {
+			if serviceAdmin {
+				if _, adminCode := m.currentPeopleAdmin(st, r, p); adminCode == "" {
+					for id := range st.Users {
+						person, _ := m.resolvePerson(st, id)
+						if person.ID == id && m.livingOwner(st, id) {
+							people = append(people, person)
+						}
+					}
+				} else {
+					serviceAdmin = false
+				}
+			}
 			for _, v := range st.Devices {
 				if equal(v.UserHash, m.mac("user-code", normalizeCode(code))) && time.Now().Before(v.Expires) && v.Status == "pending" {
 					copy := v
@@ -235,6 +273,7 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 			m.fail(w, 403, "invalid_scope")
 			return
 		}
+		sort.Slice(people, func(i, j int) bool { return people[i].ID < people[j].ID })
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	idleLimit := ""
@@ -247,17 +286,22 @@ func (m *Manager) devicePage(w http.ResponseWriter, r *http.Request, p Principal
 		}
 	}
 	_ = approvalPage.Execute(w, struct {
-		Device     *device
-		Code, CSRF string
-		IdleLimit  string
-	}{d, code, m.mac("csrf", raw), idleLimit})
+		Device       *device
+		Code, CSRF   string
+		IdleLimit    string
+		ServiceAdmin bool
+		People       []userRecord
+	}{d, code, m.mac("csrf", raw), idleLimit, serviceAdmin, people})
 }
 func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Principal) {
 	if !method(w, r, "POST", m.Mode()) || !human(w, p, m.Mode()) || m.limited(w, r) {
 		return
 	}
 	var req struct {
-		UserCode string `json:"user_code"`
+		UserCode    string          `json:"user_code"`
+		Service     bool            `json:"service"`
+		Purpose     json.RawMessage `json:"purpose"`
+		Responsible json.RawMessage `json:"responsible"`
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
@@ -266,12 +310,50 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 			return
 		}
 		req.UserCode = r.PostForm.Get("user_code")
+		switch r.PostForm.Get("service") {
+		case "true":
+			req.Service = true
+		case "", "false":
+		default:
+			m.fail(w, 400, "invalid_request")
+			return
+		}
+		if value := r.PostForm.Get("purpose"); value != "" {
+			req.Purpose, _ = json.Marshal(value)
+		}
+		if value := r.PostForm.Get("responsible"); value != "" {
+			req.Responsible, _ = json.Marshal(value)
+		}
 	} else if !decodeJSON(w, r, &req, m.Mode()) {
 		return
+	}
+	if r.URL.Path == "/auth/device/deny" {
+		req.Service, req.Purpose, req.Responsible = false, nil, nil
 	}
 	if len(req.UserCode) > 24 || req.UserCode == "" {
 		m.fail(w, 400, "invalid_user_code")
 		return
+	}
+	if !req.Service && (req.Purpose != nil || req.Responsible != nil) || req.Service && m.config.Mode != "oidc" {
+		m.fail(w, 400, "invalid_request")
+		return
+	}
+	purpose := ""
+	responsible := ""
+	if req.Service {
+		if !m.peopleAdmin(p) {
+			m.fail(w, 403, "not_administrator")
+			return
+		}
+		if json.Unmarshal(req.Purpose, &purpose) != nil || json.Unmarshal(req.Responsible, &responsible) != nil {
+			m.fail(w, 400, "invalid_request")
+			return
+		}
+		purpose = strings.TrimSpace(purpose)
+		if !validServicePurpose(purpose) || responsible == "" {
+			m.fail(w, 400, "invalid_request")
+			return
+		}
 	}
 	code := "invalid_user_code"
 	e := m.store.update(r.Context(), func(st *authState) error {
@@ -299,11 +381,35 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 				code = "invalid_scope"
 				return nil
 			}
+			if req.Service {
+				admin, c := m.currentPeopleAdmin(st, r, p)
+				if c != "" {
+					st.Devices[k] = d
+					code = c
+					return nil
+				}
+				if !m.livingOwner(st, responsible) {
+					st.Devices[k] = d
+					code = "responsible_not_living"
+					return nil
+				}
+				owner, _ := m.personRights(st, responsible)
+				if !subset(d.Products, owner.Products) || !subset(d.Permissions, owner.Permissions) {
+					st.Devices[k] = d
+					code = "responsible_lacks_rights"
+					return nil
+				}
+				d.Service, d.Purpose, d.ApprovedBy = true, purpose, admin.ID
+				d.Owner = owner.ID
+				st.Version = 4
+			}
 			d.Status = "approved"
 			if r.URL.Path == "/auth/device/deny" {
 				d.Status = "denied"
 			}
-			d.Owner = p.ID
+			if !req.Service {
+				d.Owner = p.ID
+			}
 			st.Devices[k] = d
 			if m.config.Mode == "oidc" && d.Status == "approved" {
 				accountID := currentSessionAccount(st, r)
@@ -323,7 +429,7 @@ func (m *Manager) deviceApprove(w http.ResponseWriter, r *http.Request, p Princi
 	}
 	if code != "" {
 		status := 400
-		if code == "human_session_required" {
+		if code == "human_session_required" || code == "not_administrator" || code == "stale_administrator" || code == "responsible_lacks_rights" {
 			status = 403
 		}
 		m.fail(w, status, code)
@@ -355,9 +461,12 @@ func (m *Manager) listAgents(w http.ResponseWriter, r *http.Request, p Principal
 					}
 				}
 				u, _ := m.resolvePerson(st, a.Owner)
-				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": u.ID, "status": status, "owner_confirmed": u.LastSignIn != nil, "owner_living": m.livingOwner(st, a.Owner)}
+				row := map[string]any{"id": a.Info.ID, "name": a.Info.Name, "products": a.Info.Products, "permissions": a.Info.Permissions, "sign_in": a.Info.SignIn && !a.Service, "service": a.Service, "purpose": a.Purpose, "created_at": a.Info.CreatedAt, "revoked_at": a.Info.RevokedAt, "owner": u.ID, "status": status, "owner_confirmed": u.LastSignIn != nil, "owner_living": m.livingOwner(st, a.Owner)}
 				if m.peopleAdmin(p) {
 					row["owner_name"] = u.Name
+				}
+				if at := m.stoppedAt(u, status); a.Service && at != nil {
+					row["stopped_at"] = at
 				}
 				if d := m.ownerDeadline(u); d != nil {
 					row["stops_at"] = d
