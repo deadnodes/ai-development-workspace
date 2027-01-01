@@ -37,6 +37,20 @@ func TestDoctorAcceptsSkillsJustInstalledByConnect(t *testing.T) {
 	}
 }
 
+// With several Products automatic selection is ambiguous, but a named Product
+// must not turn that into a failed MCP check.
+func TestDoctorNamedProductOnInstallationWithSeveral(t *testing.T) {
+	t.Setenv("RCP_DOCTOR_TEST_TOKEN", "doctor-token")
+	server := kitServer(t, 2, "doctor-token")
+	var out bytes.Buffer
+	_ = RunDoctor(context.Background(), []string{"--url", server.URL, "--workspace", t.TempDir(), "--product-id", "p0", "--token-env", "RCP_DOCTOR_TEST_TOKEN"}, &out)
+	for _, line := range []string{"OK MCP initialize + tools/list", "OK Product exists"} {
+		if !strings.Contains(out.String(), line) {
+			t.Fatalf("missing %q:\n%s", line, out.String())
+		}
+	}
+}
+
 func TestConnectRefusesUserCodexURLServerWithSameName(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("RCP_DOCTOR_TEST_TOKEN", "doctor-token")

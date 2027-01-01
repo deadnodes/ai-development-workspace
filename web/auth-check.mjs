@@ -41,16 +41,45 @@ assert.equal(run('authExpired'),true);assert.equal(run('Object.keys(state).lengt
 // /auth/me itself can require login, without redirect loops or token fallback.
 run("authExpired=false;");window.fetch=async()=>({ok:false,status:401,json:async()=>({auth_mode:'oidc',error:'unauthorized'})});
 await run('loadIdentity()');assert.equal(run('authExpired'),true);assert.equal(run('browserToken()'),null);
-// OIDC administrators must not request builtin-only user endpoints.
-run("authExpired=false;authMode='oidc';authPrincipal={id:'human/oidc-admin',role:'admin',products:['p'],permissions:['read','admin']};");let oidcPaths=[];
-window.fetch=async(path)=>{oidcPaths.push(path);return {ok:true,status:200,json:async()=>({agents:[]})};};
-await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));assert.equal(document.querySelector('#form-error').textContent,'');run('closeDialog()');
+// OIDC administrators see people, while members do not request that endpoint.
+run("authExpired=false;authMode='oidc';authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p'],permissions:['read','admin']};");let oidcPaths=[],oidcEnable;
+const oidcUsers=[{id:'human/oidc-admin',role:'admin',last_sign_in:'2027-01-01T00:00:00Z'},
+ {id:'human/<member>',name:'<img src=x onerror=alert(1)>',role:'member',disabled_at:'2027-01-01T00:00:00Z',no_access_at:'2027-01-01T00:00:00Z'},
+ {id:'human/active',role:'member'}];
+window.fetch=async(path,options={})=>{oidcPaths.push(path);if(path==='/auth/users/enable')oidcEnable=JSON.parse(options.body);return {ok:true,status:200,json:async()=>path==='/auth/agents'?{agents:[{id:'agent/<bad>',name:'<img src=x onerror=alert(1)>',owner:'human/<member>',status:'owner_sign_in_required',stops_at:'2027-01-02T00:00:00Z',products:['p'],permissions:['read']},{id:'agent/active',name:'Active agent',owner:'human/oidc-admin',status:'active',stops_at:'2027-01-03T00:00:00Z',products:['p'],permissions:['read']},{id:'agent/revoked',name:'Retired agent',status:'revoked',revoked_at:'2027-01-01T00:00:00Z',stops_at:'2027-01-04T00:00:00Z',products:['p'],permissions:['read']}],owner_max_idle_seconds:0}:path==='/auth/users'?{users:oidcUsers}:{ok:true}};};
+await run('showAccount()');assert.ok(oidcPaths.includes('/auth/users'));assert.match(document.querySelector('#fields').textContent,/People/);
+assert.equal(document.querySelector('#fields img'),null);assert.match(document.querySelector('#account-agents').textContent,/Owner must sign in/);
+const agentRows=[...document.querySelectorAll('#account-agents .row')];
+assert.equal(agentRows.length,3);
+assert.doesNotMatch(agentRows[0].textContent,/Stops on /);
+assert.match(agentRows[1].textContent,/\(you\).*Stops on .* unless you sign in again/);
+assert.doesNotMatch(agentRows[2].textContent,/Stops on /);
+assert.equal((agentRows[2].textContent.match(/Revoked/g)||[]).length,1);
+assert.match(document.querySelector('#account-agents').textContent,/Owner: human\/<member>/);
+assert.match(document.querySelector('#account-agents').textContent,/No sign-in limit is set/);
+assert.equal(document.querySelector('[data-disable-user="human/oidc-admin"]'),null);
+assert.ok(document.querySelector('[data-enable-user="human/<member>"]'));
+assert.match(document.querySelector('#account-users').textContent,/Has not signed in since the update/);
+assert.match(document.querySelectorAll('#account-users .row')[0].textContent,/human\/oidc-admin \(you\)/);assert.equal((document.querySelector('#account-users').textContent.match(/\(you\)/g)||[]).length,1);
+assert.match(document.querySelector('#account-users').textContent,/Disabled/);assert.match(document.querySelector('#account-users').textContent,/No access/);
+assert.match(document.querySelector('#account-users').innerHTML,/Disabled<\/span> <span>No access<\/span> <button/);
+const successfulAccountFetch=window.fetch;
+for(const [selector,path] of [['[data-enable-user="human/<member>"]','/auth/users/enable'],['[data-disable-user="human/active"]','/auth/users/disable'],['[data-revoke-agent="agent/active"]','/auth/agents/revoke']]){
+ let refused=0;window.fetch=async(url,options)=>{if(url===path){refused++;return {ok:false,status:403,json:async()=>({error:'Access refused'})};}return successfulAccountFetch(url,options);};
+ document.querySelector('#form-error').textContent='';await document.querySelector(selector).onclick();
+ assert.equal(refused,1);assert.equal(document.querySelector('#form-error').textContent,'Access refused');
+}
+window.fetch=successfulAccountFetch;
+await document.querySelector('[data-enable-user="human/<member>"]').onclick();assert.deepEqual(oidcEnable,{id:'human/<member>'});
+run('closeDialog()');
+run("authPrincipal={id:'human/member',kind:'human',role:'member',products:['p'],permissions:['read']};");oidcPaths=[];
+await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));run('closeDialog()');
 // Builtin shares cookie-only sign-in behavior and exposes the admin user tools.
 window.sessionStorage.setItem('rc-token','must-not-be-used');
-let accountUsers=[{id:'human/u1',name:'<b>Member</b>',role:'member',products:['p'],permissions:['read']},{id:'human/u2',name:'Admin',role:'admin',products:['p'],permissions:['read','admin']}];
+let accountUsers=[{id:'human/u1',name:'<b>Member</b>',role:'member',products:['p'],permissions:['read']},{id:'human/u2',name:'Admin',role:'admin',products:['p'],permissions:['read','admin']},{id:'human/u3',name:'Former member',role:'member',products:['p'],permissions:['read'],disabled_at:'2027-01-01T00:00:00Z'}];
 window.fetch=async(path)=>path==='/auth/me'?({ok:true,status:200,json:async()=>({auth_mode:'builtin',principal:{...principal,role:'admin',products:['*']},csrf_token:'builtin-csrf'})}):({ok:true,status:200,json:async()=>path==='/auth/agents'?{agents:[]}:{users:accountUsers}});
 await run('loadIdentity()');assert.equal(run('authMode'),'builtin');assert.equal(run('browserToken()'),null);assert.equal(window.sessionStorage.getItem('rc-token'),null);
-await run('showAccount()');assert.ok(document.querySelector('#account-users'));assert.match(document.querySelector('#fields').textContent,/Users/);assert.equal(document.querySelector('#account-users b'),null);assert.equal(document.querySelectorAll('#fields input').length,0);assert.equal(document.querySelector('#new-key').textContent,'Create API key');assert.equal(document.querySelector('[data-user-key]').textContent,'Issue sign-in key');assert.equal(fs.readFileSync(new URL('./static/app.js',import.meta.url),'utf8').includes('prompt('),false);
+await run('showAccount()');assert.ok(document.querySelector('#account-users'));assert.match(document.querySelector('#fields').textContent,/Users/);assert.equal(document.querySelector('#account-users b'),null);assert.equal(document.querySelectorAll('#fields input').length,0);assert.equal(document.querySelector('#new-key').textContent,'Create API key');assert.equal(document.querySelector('[data-user-key]').textContent,'Issue sign-in key');assert.ok(document.querySelector('[data-enable-user="human/u3"]'));assert.equal(fs.readFileSync(new URL('./static/app.js',import.meta.url),'utf8').includes('prompt('),false);
 for(const file of ['live.js','worker-history.js','external.js'])assert.match(fs.readFileSync(new URL(`./static/${file}`,import.meta.url),'utf8'),/authMode==='oidc'\|\|authMode==='builtin'/);
 async function submitOnce(path, openForm, payload, responseValue) {
  let count=0,resolvePost,captured;

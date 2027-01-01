@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
 	"sort"
 	"strconv"
@@ -102,6 +103,9 @@ func (s *Service) ResumeSummary(ctx context.Context, featureID string) (any, err
 		memories = memories[len(memories)-20:]
 	}
 	out := map[string]any{"projection": "bounded_feature_summary", "feature": map[string]any{"id": f.ID, "product_id": f.ProductID, "title": contextExcerpt(f.Title, 256), "status": f.Status, "completed_at": f.CompletedAt, "goal": contextExcerpt(f.Goal, 1200), "jira_keys": f.JiraKeys, "jira_issues": jiraIssues, "filled_from": f.FilledFrom, "reviewed_at": f.ReviewedAt, "reviewed_by": f.ReviewedBy, "not_reviewed": f.AwaitingReview()}, "integrations": integrations, "memories": memories, "integrations_truncated": integrationsTruncated, "memories_truncated": memoriesTruncated, "text_excerpted": true, "guidance": "Bounded navigation and latest memory excerpts only; not full history or acceptance evidence. Search graph/text for relevant context; HTTP /api/features/{id}/context retains the full operator context."}
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.AgentAccessWarning != nil {
+		out["agent_access_warning"] = principal.AgentAccessWarning
+	}
 	out["open_questions"], out["open_questions_truncated"] = questions, questionsTruncated
 	mergeRequests, commits, err := s.featureHistorySummary(ctx, f.ProductID, featureID)
 	if err != nil {
@@ -286,6 +290,9 @@ func (s *Service) ProjectContextSummary(ctx context.Context, product string) (an
 		productCard["membership_truncated"] = true
 	}
 	out := map[string]any{"projection": "bounded_project_summary", "product": productCard, "knowledge": map[string]any{"overview": contextExcerpt(k.Overview, 1600), "instructions": contextExcerpt(k.Instructions, 2000), "parameters": contextParameters(k.Parameters)}, "repositories": repos, "components": apps, "environments": envs, "knowledge_nodes": nodes, "text_excerpted": true, "documents_omitted": true, "guidance": "Navigation and excerpts only (32KiB maximum); use graph/text search to locate relevant facts, source documents, and exact evidence. Full operator context remains at HTTP /api/products/{id}/context."}
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.AgentAccessWarning != nil {
+		out["agent_access_warning"] = principal.AgentAccessWarning
+	}
 	code, err := s.projectCodeStatus(ctx, st, product)
 	if err != nil {
 		return nil, err

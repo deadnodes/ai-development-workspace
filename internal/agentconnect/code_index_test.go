@@ -114,7 +114,7 @@ func TestDoctorProductCheckDoesNotFollowRedirect(t *testing.T) {
 		http.Redirect(w, r, destination.URL, http.StatusFound)
 	}))
 	defer source.Close()
-	if ok, err := productContextCheck(context.Background(), source.URL, "test-token", "fixture"); ok || err == nil || err.Error() != "HTTP 302" {
+	if ok, err := productContextCheck(context.Background(), source.URL, "test-token", "", "fixture"); ok || err == nil || err.Error() != "HTTP 302" {
 		t.Fatalf("redirect check = %v, %v", ok, err)
 	}
 }

@@ -28,7 +28,7 @@ type indexBackend interface {
 }
 
 type remoteIndex struct {
-	endpoint, token string
+	endpoint, token, profile string
 }
 
 func noRedirectClient(timeout time.Duration) *http.Client {
@@ -61,6 +61,9 @@ func (r remoteIndex) call(ctx context.Context, method, route string, input, outp
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		if message := unauthorizedMessage(resp, r.profile, r.token); message != "" {
+			return errors.New(message)
+		}
 		return fmt.Errorf("%s %s: HTTP %d", method, req.URL.Path, resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, budget+1))
@@ -297,10 +300,13 @@ func RunIndex(ctx context.Context, args []string, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			remote := remoteIndex{endpoint, token}
+			if tokenEnv != "" {
+				profile = ""
+			}
+			remote := remoteIndex{endpoint: endpoint, token: token, profile: profile}
 			backend, pager = remote, remote
 			if product == "" {
-				product, err = discoverProduct(ctx, endpoint, token)
+				product, err = discoverProduct(ctx, endpoint, token, profile)
 				if err != nil {
 					return err
 				}

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,9 +23,9 @@ type loginFlow struct {
 	Expires                   time.Time
 }
 type session struct {
-	Principal Principal
-	KeyID     string
-	Expires   time.Time
+	PersonID string
+	KeyID    string
+	Expires  time.Time
 }
 type agent struct {
 	ID          string     `json:"id"`
@@ -44,13 +46,17 @@ type agentRecord struct {
 	Owner, Verifier string
 }
 type userRecord struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Role        string     `json:"role"`
-	Products    []string   `json:"products"`
-	Permissions []string   `json:"permissions"`
-	CreatedAt   time.Time  `json:"created_at"`
-	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	Role             string     `json:"role"`
+	Products         []string   `json:"products"`
+	ProductsAssigned bool       `json:"products_assigned"`
+	Permissions      []string   `json:"permissions"`
+	CreatedAt        time.Time  `json:"created_at"`
+	DisabledAt       *time.Time `json:"disabled_at,omitempty"`
+	LastSignIn       *time.Time `json:"last_sign_in,omitempty"`
+	NoAccessAt       *time.Time `json:"no_access_at,omitempty"`
+	IdleSince        *time.Time `json:"idle_since,omitempty"`
 }
 type device struct {
 	Name, UserHash, Status, AgentID, Owner string
@@ -60,16 +66,42 @@ type device struct {
 	Attempts                               int
 }
 type authState struct {
+	Version    int
+	Flows      map[string]loginFlow
+	Sessions   map[string]session
+	Agents     map[string]agentRecord
+	Devices    map[string]device
+	Users      map[string]userRecord
+	OwnerLimit bool
+}
+
+// These are the complete version 1 wire shapes. Decode them strictly before any
+// migration write, so a damaged or future record cannot be partly upgraded.
+type v1Session struct {
+	Principal Principal
+	KeyID     string
+	Expires   time.Time
+}
+type v1UserRecord struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Role        string     `json:"role"`
+	Products    []string   `json:"products"`
+	Permissions []string   `json:"permissions"`
+	CreatedAt   time.Time  `json:"created_at"`
+	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
+}
+type v1AuthState struct {
 	Version  int
 	Flows    map[string]loginFlow
-	Sessions map[string]session
+	Sessions map[string]v1Session
 	Agents   map[string]agentRecord
 	Devices  map[string]device
-	Users    map[string]userRecord
+	Users    map[string]v1UserRecord
 }
 
 func emptyState() authState {
-	return authState{Version: 1, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}, Users: map[string]userRecord{}}
+	return authState{Version: 2, Flows: map[string]loginFlow{}, Sessions: map[string]session{}, Agents: map[string]agentRecord{}, Devices: map[string]device{}, Users: map[string]userRecord{}}
 }
 func (s *authState) prune(now time.Time) {
 	for k, v := range s.Flows {
@@ -90,9 +122,11 @@ func (s *authState) prune(now time.Time) {
 }
 
 type privateStore struct {
-	db   *sql.DB
-	pool *pgxpool.Pool
-	aead cipher.AEAD
+	db                           *sql.DB
+	pool                         *pgxpool.Pool
+	aead                         cipher.AEAD
+	mode                         string
+	startupOwners, startupAgents int
 }
 
 func openStore(ctx context.Context, c Config) (*privateStore, error) {
@@ -104,7 +138,7 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &privateStore{aead: aead}
+	s := &privateStore{aead: aead, mode: c.Mode}
 	if c.DatabaseURL != "" {
 		s.pool, err = pgxpool.New(ctx, c.DatabaseURL)
 		if err != nil {
@@ -128,7 +162,55 @@ func openStore(ctx context.Context, c Config) (*privateStore, error) {
 		s.Close()
 		return nil, err
 	}
-	if err = s.update(ctx, func(*authState) error { return nil }); err != nil {
+	if err = s.update(ctx, func(st *authState) error {
+		now := time.Now()
+		limitOn := c.Mode == "oidc" && c.OwnerMaxIdle != nil && *c.OwnerMaxIdle > 0
+		if c.Mode == "oidc" {
+			for _, a := range st.Agents {
+				if a.Info.RevokedAt != nil || a.Owner == "" {
+					continue
+				}
+				if _, ok := st.Users[a.Owner]; !ok {
+					st.Users[a.Owner] = userRecord{ID: a.Owner, Role: "member", ProductsAssigned: false, Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
+				}
+			}
+			for _, d := range st.Devices {
+				if d.Status != "approved" || d.Owner == "" || !now.Before(d.Expires) {
+					continue
+				}
+				if _, ok := st.Users[d.Owner]; !ok {
+					st.Users[d.Owner] = userRecord{ID: d.Owner, Role: "member", ProductsAssigned: false, Permissions: []string{"read", "write", "deploy"}, CreatedAt: now, IdleSince: &now}
+				}
+			}
+		}
+		if limitOn && !st.OwnerLimit {
+			for id, u := range st.Users {
+				u.IdleSince = &now
+				st.Users[id] = u
+			}
+		}
+		st.OwnerLimit = limitOn
+		if c.Mode == "oidc" {
+			unconfirmed := map[string]bool{}
+			for _, a := range st.Agents {
+				if a.Info.RevokedAt == nil {
+					if u, ok := st.Users[a.Owner]; ok && u.LastSignIn == nil {
+						s.startupAgents++
+						unconfirmed[a.Owner] = true
+					}
+				}
+			}
+			for _, d := range st.Devices {
+				if d.Status == "approved" && d.Owner != "" && now.Before(d.Expires) {
+					if u, ok := st.Users[d.Owner]; ok && u.LastSignIn == nil {
+						unconfirmed[d.Owner] = true
+					}
+				}
+			}
+			s.startupOwners = len(unconfirmed)
+		}
+		return nil
+	}); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("opening encrypted auth state: %w", err)
 	}
@@ -152,7 +234,20 @@ func (s *privateStore) encode(st authState) ([]byte, error) {
 	if _, e = rand.Read(nonce); e != nil {
 		return nil, e
 	}
+	// Keep the authenticated-data label so an old binary decrypts the envelope
+	// and rejects Version 2 with its explicit schema check.
 	return s.aead.Seal(nonce, nonce, b, []byte("rcp-auth-private-v1")), nil
+}
+func strictAuthJSON(b []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return errors.New("invalid auth state schema")
+	}
+	if err := d.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("invalid auth state schema")
+	}
+	return nil
 }
 func (s *privateStore) decode(b []byte) (authState, error) {
 	if len(b) == 0 {
@@ -166,15 +261,36 @@ func (s *privateStore) decode(b []byte) (authState, error) {
 	if e != nil {
 		return authState{}, errors.New("invalid auth encryption key or ciphertext")
 	}
+	var envelope struct{ Version int }
+	// Probe the version without trusting any other field. Only the legacy
+	// upgrade uses strict field decoding.
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(plain, &probe) != nil || json.Unmarshal(probe["Version"], &envelope.Version) != nil {
+		return authState{}, errors.New("invalid auth state schema")
+	}
+	if envelope.Version == 1 {
+		var old v1AuthState
+		if strictAuthJSON(plain, &old) != nil || old.Flows == nil || old.Sessions == nil || old.Agents == nil || old.Devices == nil {
+			return authState{}, errors.New("invalid auth state schema")
+		}
+		st := authState{Version: 1, Flows: old.Flows, Sessions: map[string]session{}, Agents: old.Agents, Devices: old.Devices, Users: map[string]userRecord{}}
+		for id, u := range old.Users {
+			st.Users[id] = userRecord{ID: u.ID, Name: u.Name, Role: u.Role, Products: u.Products, ProductsAssigned: true, Permissions: u.Permissions, CreatedAt: u.CreatedAt, DisabledAt: u.DisabledAt}
+		}
+		if s.mode != "oidc" {
+			for key, oldSession := range old.Sessions {
+				st.Sessions[key] = session{PersonID: oldSession.Principal.ID, KeyID: oldSession.KeyID, Expires: oldSession.Expires}
+			}
+		}
+		return st, nil
+	}
 	var st authState
-	e = json.Unmarshal(plain, &st)
-	if e == nil && st.Users == nil {
-		st.Users = map[string]userRecord{}
+	// Version 2 ignores unknown fields, which the next write loses. Raise
+	// Version when a new field must survive writes by an older release.
+	if envelope.Version != 2 || json.Unmarshal(plain, &st) != nil || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil || st.Users == nil {
+		return authState{}, errors.New("invalid auth state schema")
 	}
-	if e == nil && (st.Version != 1 || st.Flows == nil || st.Sessions == nil || st.Agents == nil || st.Devices == nil) {
-		e = errors.New("invalid auth state schema")
-	}
-	return st, e
+	return st, nil
 }
 func (s *privateStore) update(ctx context.Context, fn func(*authState) error) error {
 	apply := func(b []byte) ([]byte, error) {
@@ -182,11 +298,26 @@ func (s *privateStore) update(ctx context.Context, fn func(*authState) error) er
 		if e != nil {
 			return nil, e
 		}
-		st.prune(time.Now())
+		upgrading := st.Version == 1
+		if upgrading {
+			st.Version = 2
+		} else {
+			st.prune(time.Now())
+		}
 		if e = fn(&st); e != nil {
 			return nil, e
 		}
-		return s.encode(st)
+		encoded, e := s.encode(st)
+		if e != nil {
+			return nil, e
+		}
+		if upgrading {
+			checked, e := s.decode(encoded)
+			if e != nil || checked.Version != 2 {
+				return nil, errors.New("invalid auth state schema")
+			}
+		}
+		return encoded, nil
 	}
 	if s.db != nil {
 		tx, err := s.db.BeginTx(ctx, nil)

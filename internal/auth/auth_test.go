@@ -94,8 +94,8 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	badLogin.RemoteAddr = "127.0.0.1:1000"
 	badW := httptest.NewRecorder()
 	m.Wrap(http.NotFoundHandler()).ServeHTTP(badW, badLogin)
-	if badW.Code != 401 {
-		t.Fatalf("bad token status %d", badW.Code)
+	if badW.Code != 401 || !strings.HasPrefix(badW.Header().Get("Content-Type"), "text/html") || !strings.Contains(badW.Body.String(), "Invalid token.") || !strings.Contains(badW.Body.String(), `name="return_to" value="/"`) {
+		t.Fatalf("bad token login: %d %s", badW.Code, badW.Body.String())
 	}
 	root := httptest.NewRequest("GET", c.PublicURL+"/", nil)
 	root.RemoteAddr = "127.0.0.1:1000"
@@ -136,6 +136,16 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	user := parseBody(t, w)
 	if got := user["products"].([]any); len(got) != 1 || got[0] != "p" {
 		t.Fatalf("new user default product scope: %#v", got)
+	}
+	// An explicit empty list is none, never the configured default, for both roles.
+	for _, role := range []string{"member", "admin"} {
+		w = call(t, m, nil, "POST", "/auth/users", `{"name":"none","role":"`+role+`","products":[],"permissions":["read"]}`, cookie, "")
+		if w.Code != 201 || len(parseBody(t, w)["products"].([]any)) != 0 {
+			t.Fatalf("explicit empty product scope for %s: %d %s", role, w.Code, w.Body.String())
+		}
+		if w = call(t, m, nil, "POST", "/auth/keys", `{"name":"none","user_id":"`+parseBody(t, w)["id"].(string)+`","products":["*"],"permissions":["read"]}`, cookie, ""); w.Code != 400 {
+			t.Fatalf("key wider than an empty person %s: %d %s", role, w.Code, w.Body.String())
+		}
 	}
 	id := user["id"].(string)
 	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"key","user_id":"`+id+`","products":["p"],"permissions":["read"],"sign_in":true}`, cookie, "")
@@ -343,6 +353,15 @@ func TestOIDCChecksAndCookieSecurity(t *testing.T) {
 			w := call(t, m, f, "GET", "/auth/callback?code=valid&state="+state, "", cookie, "")
 			if w.Code != tc.want {
 				t.Fatalf("got %d: %s", w.Code, w.Body.String())
+			}
+			if tc.want == 401 {
+				want := "invalid_identity"
+				if tc.name == "pkce" {
+					want = "invalid_code"
+				}
+				if body := parseBody(t, w); body["error"] != want || body["login_command"] != nil {
+					t.Fatalf("callback error: %#v", body)
+				}
 			}
 			if tc.want == 303 && !f.pkceVerified {
 				t.Fatal("PKCE not verified")
@@ -590,7 +609,7 @@ func TestPrivatePostgresRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = s.update(ctx, func(st *authState) error {
-		st.Sessions[hash("postgres-session")] = session{Principal: Principal{ID: "test-human", Kind: "human"}, Expires: time.Now().Add(time.Hour)}
+		st.Sessions[hash("postgres-session")] = session{PersonID: "test-human", Expires: time.Now().Add(time.Hour)}
 		return nil
 	})
 	if err != nil {
@@ -605,7 +624,7 @@ func TestPrivatePostgresRestart(t *testing.T) {
 	}
 	defer s.Close()
 	err = s.update(ctx, func(st *authState) error {
-		if st.Sessions[hash("postgres-session")].Principal.ID != "test-human" {
+		if st.Sessions[hash("postgres-session")].PersonID != "test-human" {
 			t.Fatal("session not persisted")
 		}
 		return nil
@@ -670,7 +689,7 @@ func TestBuiltinDisableStoreErrorReturns503(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(WithPrincipal(req.Context(), p))
 	w := httptest.NewRecorder()
-	m.builtinManage(w, req, p, "")
+	m.peopleManage(w, req, p)
 	if w.Code != 503 {
 		t.Fatalf("store failure status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -804,7 +823,11 @@ func TestBuiltinScopedAdminCannotManageInstanceUsers(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		m.builtinManage(w, req, scoped, "")
+		if tc.path == "/auth/keys" {
+			m.builtinManage(w, req, scoped, "")
+		} else {
+			m.peopleManage(w, req, scoped)
+		}
 		if w.Code != 403 {
 			t.Fatalf("scoped admin %s %s returned %d: %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
@@ -885,6 +908,9 @@ func TestBuiltinSignInRejectsKeyRevokedAfterLookup(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked key login status=%d body=%s", w.Code, w.Body.String())
 	}
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), "Invalid token.") {
+		t.Fatalf("revoked key did not return sign-in form: %s", w.Body.String())
+	}
 	sessions := 0
 	if e = m.store.update(context.Background(), func(st *authState) error { sessions = len(st.Sessions); return nil }); e != nil {
 		t.Fatal(e)
@@ -910,6 +936,14 @@ func TestBuiltinDeviceCodeDefersProductScopeToApprover(t *testing.T) {
 	approval.Header.Set("Content-Type", "application/json")
 	approval.RemoteAddr = "127.0.0.1:1000"
 	approver := Principal{ID: "human/limited", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+	if err := m.store.update(context.Background(), func(st *authState) error {
+		st.Users[approver.ID] = userRecord{ID: approver.ID, Role: approver.Role, Products: approver.Products, Permissions: approver.Permissions}
+		st.Sessions[hash("limited-session")] = session{PersonID: approver.ID, Expires: time.Now().Add(time.Hour)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approval.AddCookie(&http.Cookie{Name: sessionCookie, Value: "limited-session"})
 	w := httptest.NewRecorder()
 	m.deviceApprove(w, approval, approver)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_scope") {

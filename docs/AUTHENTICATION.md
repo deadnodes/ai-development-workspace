@@ -3,7 +3,7 @@
 `RCP_AUTH_MODE=local` preserves the trusted local installation and its optional
 legacy `RC_TOKEN`. Public installations can use `RCP_AUTH_MODE=oidc` or
 `RCP_AUTH_MODE=builtin`. Both protected modes fail startup when configuration is
-missing and ignores the legacy shared token. It protects both HTTP API and MCP;
+missing and ignore the legacy shared token. They protect both HTTP API and MCP;
 static login assets and health endpoints remain publicly reachable.
 
 All domains, realm/client identities, role names, storage paths and secrets are
@@ -25,6 +25,7 @@ into the application.
 | `DATABASE_URL` | PostgreSQL connection; authentication uses its own private table |
 | `RCP_AUTH_FILE` | Separate SQLite authentication file when PostgreSQL is absent; required in that mode |
 | `RCP_AUTH_SESSION_TTL` | Human session lifetime, default `8h`, bounded to `1m`–`24h` |
+| `RCP_AUTH_OWNER_MAX_IDLE` | OIDC agent-owner sign-in limit; default `720h`, `0` disables it, otherwise `24h`–`8760h`. Rejected in builtin mode |
 | `RCP_AUTH_BOOTSTRAP_TOKEN` | Required initial administrator token in builtin mode (at least 32 characters); optional service bootstrap credential in OIDC mode |
 
 ### Builtin token login
@@ -43,7 +44,7 @@ same dialog; revoking a sign-in key also deletes its browser sessions.
 `release-control login`
 device enrollment remains available after browser sign-in.
 
-For Keycloak, enable the authorization-code flow for a dedicated client and allow
+For the identity provider, enable the authorization-code flow for a dedicated client and allow
 only the exact redirect URI `${RCP_PUBLIC_URL}/auth/callback`. Publish the role
 claim in ID tokens. Configure the issuer to require PKCE S256 as defense in
 depth. At least one membership/admin role must be configured. A valid signed ID
@@ -63,16 +64,24 @@ HttpOnly, Path=/ and SameSite=Lax. Session verifiers are SHA-256 hashes. Mutatio
 requests require the configured exact Origin or (when Origin is absent) the
 session-bound `X-CSRF-Token` returned by `GET /auth/me`. A foreign Origin is
 rejected even if the token is supplied. Approval forms carry a hidden CSRF token.
-Logout deletes only the human session. Identity and role changes at the issuer
-are picked up on the next login; existing sessions expire within the configured
-TTL. This implementation does not subscribe to provider back-channel logout.
+Logout deletes only the human session. The service stores a person record and
+reads it on every request, so local disablement and permission or product changes
+take effect immediately for sessions and agents. A role removed at the provider
+is seen at the next sign-in; that sign-in revokes the person's current access.
+An administrator can disable the person immediately, without waiting for a
+provider event. Sessions still expire within the configured TTL. This
+implementation does not subscribe to provider back-channel logout.
 
 `GET /auth/me` returns `{auth_mode, principal, csrf_token?}`. A principal includes
 `id`, `kind`, `role`, `products` and `permissions`. Human IDs are deterministic,
 keyed pseudonyms of issuer + subject, rather than email, name or caller labels.
 Human permissions are read/write/deploy; configured administrators additionally
-receive admin permission. The application enforces product and action policies
-and derives audit actors from this identity. Production approval requires a
+receive admin permission. In OIDC mode, people without an explicit product
+assignment follow the current `RCP_AUTH_PRODUCTS`; an assigned empty list grants
+no products. Builtin users always have an explicit assignment, including users
+upgraded from version 1. Creating a builtin user without `products` uses
+`RCP_AUTH_PRODUCTS`; an explicit `[]` gives none. The application enforces product
+and action policies and derives audit actors from this identity. Production approval requires a
 human principal. A service bootstrap principal has the explicit identity
 `service/bootstrap`; it cannot approve device enrollment or act as a human.
 
@@ -96,8 +105,14 @@ human principal. A service bootstrap principal has the explicit identity
 5. Store the returned `access_token` in private local credential storage and send
    it as `Authorization: Bearer …` to API/MCP. Do not log or commit it.
 
-The token has its own agent identity and never expires automatically. It remains
-valid independently of browser sessions and issuer refresh tokens until revoked.
+The token has its own agent identity and is not revoked automatically when a
+browser session ends. On every request its rights are intersected with its
+owner's current products and permissions. A missing, disabled, or no-access
+owner stops the agent. OIDC agents also stop when their owner has not signed in
+within `RCP_AUTH_OWNER_MAX_IDLE`. The owner can sign in again to revive the same
+key; approving a device code also refreshes that person's sign-in time. Agent
+role remains `member`, with admin permission only if both the agent and current
+owner have it. The service bootstrap credential is outside this owner limit.
 Concurrent/retried redemption of the same approved device code atomically creates
 one agent and returns the same token until the original device-code expiry. This
 recovers a lost response safely: the server derives the token with HMAC from the
@@ -110,7 +125,89 @@ client credential replacement and explicit revocation of the old credential.
 GET `/auth/agents` lists metadata for the current human's agents (all agents for
 an administrator). POST `/auth/agents/revoke` with `{"id":"agent/…"}` immediately
 revokes an owned agent; administrators may revoke any agent. Tokens cannot list
-or revoke other tokens. Logout does not revoke agents.
+or revoke other tokens. Logout does not revoke agents. The list includes each
+agent's owner, whether that owner has signed in since the update, its deadline,
+and a status: `active`, `revoked`, `owner_disabled`, `owner_no_access`, or
+`owner_sign_in_required`. OIDC responses also include
+`owner_max_idle_seconds`; zero means no limit.
+
+The OIDC owner limit defaults to 720 hours (30 days). Set
+`RCP_AUTH_OWNER_MAX_IDLE=0` only as an explicit choice to have no sign-in limit:
+agents of a person who has left keep working until an administrator disables
+that person. Otherwise, use a Go duration from `24h` through `8760h`. A person's agent
+deadline is the later of their last sign-in and their idle start, plus the
+limit. Starting the limit gives people a fresh full interval. Within the
+smaller of seven days or one quarter of the limit before the deadline, MCP
+`get_project_context` and `resume` include `agent_access_warning` with the
+deadline, owner ID, sign-in URL, and a prompt to ask the owner to sign in before
+that deadline.
+No warning is added for humans, service principals, or a disabled limit.
+
+`GET /auth/users` lists people for an administrator. In OIDC mode, this requires
+a human with both the admin role and permission; agents and service principals
+cannot administer people. `POST /auth/users/disable` ends a person's sessions
+and stops their agents on their next request. An OIDC administrator cannot
+disable themself. `POST /auth/users/enable` clears only disablement; it does not
+clear a no-access marker. Person creation (`POST /auth/users`) and key creation
+(`POST /auth/keys`) remain builtin-only and return 404 in OIDC mode. The list
+includes the effective products, last sign-in, no-access time, confirmation,
+and agent stop deadline when the limit applies. An OIDC person without a sign-in
+since the update is unconfirmed; an agent owner from the old record is retained as
+an unconfirmed member until they sign in. Names and email are not stored for
+OIDC people in this version.
+
+For protected API and authenticated `/auth/` routes, `Wrap` returns a 401 for
+missing, unknown, or dead credentials with `login_command` and a plain message showing
+`release-control login --url <RCP_PUBLIC_URL>`. OIDC callback failures keep
+their specific `invalid_code` or `invalid_identity` error codes; builtin token
+login failures return the HTML sign-in form with `Invalid token.`. If a presented key
+matches a stored verifier, its response may include `reason`: `agent_revoked`,
+`owner_disabled`, `owner_no_access`, or `owner_sign_in_required`. The last reason
+also includes `sign_in_url` and explains that the owner's sign-in revives the
+same key. Missing, malformed, unknown, and incorrect agent keys on protected
+requests, and dead sessions, share the general answer without a reason.
+
+## Update to record version 2 and return to the old version
+
+Stop the old server and take a private-auth copy immediately before starting
+the new version. Keep the same `RCP_AUTH_ENCRYPTION_KEY`. Startup upgrades the
+encrypted authentication record from version 1 to version 2 in one store
+update. Agents, devices, and people are retained. Builtin browser sessions are
+converted to person IDs; OIDC browser sessions are removed once, so people
+must sign in again. A version 1 program refuses the upgraded record with
+`invalid auth state schema`. During a rolling update, old replicas answer 503
+until they are stopped or replaced. Do not switch a builtin installation to
+OIDC yet; linking its old users to provider people comes in a later update.
+
+For PostgreSQL, with the old server stopped, copy the private table right
+before the update:
+
+```sql
+CREATE TABLE rcp_auth_private_before_v2 AS TABLE rcp_auth_private;
+```
+
+To return, stop all new replicas, then run:
+
+```sql
+BEGIN;
+DELETE FROM rcp_auth_private;
+INSERT INTO rcp_auth_private SELECT * FROM rcp_auth_private_before_v2;
+COMMIT;
+```
+
+Start the old image with the same encryption key.
+
+For SQLite, stop the server and copy `RCP_AUTH_FILE` immediately before the
+update. Copy its `-wal` file too if it exists. To return, stop the new server,
+delete the current file together with its `-wal` and `-shm` files, put the
+saved file and saved `-wal` copy back, and start the old program with the same
+encryption key.
+
+Returning loses every auth change since the copy. New agents must be connected
+again and people must sign in again. Keys revoked after the copy and people
+disabled after the copy become active again and must be revoked or disabled
+again. The old version again does not check agent owners. The copy contains
+encrypted credentials; delete it when no longer needed.
 
 ## Private persistence and operation
 
@@ -121,7 +218,7 @@ SQLite uses a distinct `RCP_AUTH_FILE` with transactional updates and creates it
 with mode 0600 on Unix. Use a different file from the domain store. The record contains token
 hashes, pseudonymous ownership, encrypted metadata, encrypted short-lived PKCE
 flows, device grants and sessions. Each write uses a fresh random GCM nonce and
-version-specific authenticated associated data. Authenticated read failures fail
+authenticated associated data. Authenticated read failures fail
 closed; a wrong encryption key prevents startup.
 
 Back up the private authentication table/file separately together with the

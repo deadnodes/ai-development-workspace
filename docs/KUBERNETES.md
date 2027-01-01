@@ -29,6 +29,8 @@ state; the application JSON backup excludes auth credentials. Preserve the
 external encryption key separately. This task requires real login/MCP and
 restore evidence, not just an HTTP health response.
 
+For the authentication record update, follow [version 2 copy and return steps](AUTHENTICATION.md#update-to-record-version-2-and-return-to-the-old-version).
+
 The shared-token examples below describe the legacy installation mode.
 
 

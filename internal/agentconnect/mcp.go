@@ -54,6 +54,12 @@ func RunWhoami(args []string, out io.Writer) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if tokenEnv != "" {
+			profile = ""
+		}
+		if message := unauthorizedMessage(resp, profile, token); message != "" {
+			return errors.New(message)
+		}
 		return fmt.Errorf("whoami request failed: %s", resp.Status)
 	}
 	var body map[string]any
@@ -106,15 +112,28 @@ func RunToken(args []string, out io.Writer) error {
 }
 
 type bearerTransport struct {
-	token string
-	next  http.RoundTripper
+	token, profile string
+	next           http.RoundTripper
 }
+
+type unauthorizedError struct{ message string }
+
+func (e unauthorizedError) Error() string { return e.message }
 
 func (t bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	clone := r.Clone(r.Context())
 	clone.Header = r.Header.Clone()
-	clone.Header.Set("Authorization", "Bearer "+t.token)
-	return t.next.RoundTrip(clone)
+	if t.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	response, err := t.next.RoundTrip(clone)
+	if err == nil && response != nil && response.StatusCode == http.StatusUnauthorized {
+		if message := unauthorizedMessage(response, t.profile, t.token); message != "" {
+			response.Body.Close()
+			return nil, unauthorizedError{message}
+		}
+	}
+	return response, err
 }
 
 type nopWriteCloser struct{ io.Writer }
@@ -180,21 +199,29 @@ func RunMCP(ctx context.Context, args []string, in io.Reader, out io.Writer, loc
 	if err != nil {
 		return err
 	}
-	transport := http.RoundTripper(http.DefaultTransport)
-	if token != "" {
-		transport = bearerTransport{token: token, next: http.DefaultTransport}
+	if tokenEnv != "" {
+		profile = ""
 	}
+	transport := bearerTransport{token: token, profile: profile, next: http.DefaultTransport}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	bootstrap, cancelBootstrap := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelBootstrap()
 	remote, err := mcp.NewClient(&mcp.Implementation{Name: "release-control-agent", Version: "1"}, nil).Connect(bootstrap, &mcp.StreamableClientTransport{Endpoint: endpoint + "/mcp", HTTPClient: client}, nil)
 	if err != nil {
+		var unauthorized unauthorizedError
+		if errors.As(err, &unauthorized) {
+			return unauthorized
+		}
 		return errors.New("cannot connect to remote MCP; check URL and agent authorization")
 	}
 	defer remote.Close()
 	proxy := mcp.NewServer(&mcp.Implementation{Name: "release-control", Version: "1"}, nil)
 	for tool, err := range remote.Tools(bootstrap, nil) {
 		if err != nil {
+			var unauthorized unauthorizedError
+			if errors.As(err, &unauthorized) {
+				return unauthorized
+			}
 			return errors.New("cannot load remote MCP tools")
 		}
 		proxy.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -204,6 +231,10 @@ func RunMCP(ctx context.Context, args []string, in io.Reader, out io.Writer, loc
 	if remote.InitializeResult().Capabilities.Resources != nil {
 		for resource, err := range remote.Resources(bootstrap, nil) {
 			if err != nil {
+				var unauthorized unauthorizedError
+				if errors.As(err, &unauthorized) {
+					return unauthorized
+				}
 				return errors.New("cannot load remote MCP resources")
 			}
 			proxy.AddResource(resource, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
@@ -214,6 +245,10 @@ func RunMCP(ctx context.Context, args []string, in io.Reader, out io.Writer, loc
 	if remote.InitializeResult().Capabilities.Prompts != nil {
 		for prompt, err := range remote.Prompts(bootstrap, nil) {
 			if err != nil {
+				var unauthorized unauthorizedError
+				if errors.As(err, &unauthorized) {
+					return unauthorized
+				}
 				return errors.New("cannot load remote MCP prompts")
 			}
 			proxy.AddPrompt(prompt, func(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {

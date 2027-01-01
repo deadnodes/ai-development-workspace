@@ -47,7 +47,7 @@ func (m *Manager) builtinLoginWithBeforeSessionInsert(w http.ResponseWriter, r *
 		p = Principal{ID: "human/admin", Kind: "human", Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
 	} else if strings.HasPrefix(token, "rcpa_") {
 		lookupErr := m.store.update(r.Context(), func(st *authState) error {
-			p, keyID, _ = builtinSignInPrincipal(st, token, m.config.Products)
+			p, keyID, _ = m.builtinSignInPrincipal(st, token)
 			return nil
 		})
 		if lookupErr != nil {
@@ -56,12 +56,7 @@ func (m *Manager) builtinLoginWithBeforeSessionInsert(w http.ResponseWriter, r *
 		}
 	}
 	if p.ID == "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(401)
-		_ = builtinLoginPage.Execute(w, struct {
-			ReturnTo string
-			Error    bool
-		}{ReturnTo: ret, Error: true})
+		builtinLoginInvalidToken(w, ret)
 		return
 	}
 	if beforeInsert != nil {
@@ -73,39 +68,29 @@ func (m *Manager) builtinLoginWithBeforeSessionInsert(w http.ResponseWriter, r *
 		return
 	}
 	if !valid {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(401)
-		_ = builtinLoginPage.Execute(w, struct {
-			ReturnTo string
-			Error    bool
-		}{ReturnTo: ret, Error: true})
+		builtinLoginInvalidToken(w, ret)
 		return
 	}
 	setCookie(w, sessionCookie, raw, m.config.SessionTTL)
 	http.Redirect(w, r, ret, http.StatusSeeOther)
 }
 
-func builtinSignInPrincipal(st *authState, token string, products []string) (Principal, string, bool) {
+func builtinLoginInvalidToken(w http.ResponseWriter, ret string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = builtinLoginPage.Execute(w, struct {
+		ReturnTo string
+		Error    bool
+	}{ReturnTo: ret, Error: true})
+}
+
+func (m *Manager) builtinSignInPrincipal(st *authState, token string) (Principal, string, bool) {
 	for id, a := range st.Agents {
 		if a.Info.RevokedAt != nil || !a.Info.SignIn || !equal(a.Verifier, hash(token)) {
 			continue
 		}
-		u, ok := st.Users[a.Owner]
-		if a.Owner == "human/admin" {
-			u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
-			ok = true
-		}
-		if !ok || u.DisabledAt != nil {
-			return Principal{}, "", false
-		}
-		p := Principal{ID: u.ID, Owner: u.ID, Kind: "human", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions)}
-		if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
-			p.Permissions = unique(append(p.Permissions, "admin"))
-			if isAdmin(p) {
-				p.Role = "admin"
-			}
-		}
-		return p, id, true
+		p := m.sessionPrincipal(st, session{PersonID: a.Owner, KeyID: id})
+		return p, id, p.ID != ""
 	}
 	return Principal{}, "", false
 }
@@ -119,14 +104,14 @@ func (m *Manager) createBuiltinSession(ctx context.Context, token, keyID string,
 	valid := true
 	err := m.store.update(ctx, func(st *authState) error {
 		if keyID != "" {
-			current, currentKeyID, ok := builtinSignInPrincipal(st, token, m.config.Products)
+			current, currentKeyID, ok := m.builtinSignInPrincipal(st, token)
 			if !ok || currentKeyID != keyID || current.ID != principal.ID || current.Owner != principal.Owner || current.Role != principal.Role || !sameStrings(current.Products, principal.Products) || !sameStrings(current.Permissions, principal.Permissions) {
 				valid = false
 				return nil
 			}
 			principal = current
 		}
-		st.Sessions[hash(raw)] = session{Principal: principal, KeyID: keyID, Expires: time.Now().Add(m.config.SessionTTL)}
+		st.Sessions[hash(raw)] = session{PersonID: principal.ID, KeyID: keyID, Expires: m.now().Add(m.config.SessionTTL)}
 		return nil
 	})
 	return raw, valid, err
@@ -172,21 +157,6 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 			m.fail(w, 403, "admin_required")
 			return
 		}
-		if r.Method == http.MethodGet {
-			var users []userRecord
-			e := m.store.update(r.Context(), func(s *authState) error {
-				for _, u := range s.Users {
-					users = append(users, u)
-				}
-				return nil
-			})
-			if e != nil {
-				m.fail(w, 503, "authentication_unavailable")
-				return
-			}
-			jsonResponse(w, 200, map[string]any{"users": users})
-			return
-		}
 		if !method(w, r, "POST", m.Mode()) {
 			return
 		}
@@ -202,17 +172,18 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 			m.fail(w, 400, "invalid_user")
 			return
 		}
-		if len(q.Products) == 0 {
+		// Absent means the configured default, an explicit empty list means none.
+		if q.Products == nil {
 			q.Products = m.config.Products
 		}
 		if len(q.Permissions) == 0 {
 			q.Permissions = []string{"read"}
 		}
-		if !subset(q.Products, p.Products) || !subset(q.Permissions, p.Permissions) || !scopeAllowed(q.Permissions) || (q.Role != "admin" && intersects(q.Permissions, []string{"admin"})) {
+		if (len(q.Products) != 0 && !subset(q.Products, p.Products)) || !subset(q.Permissions, p.Permissions) || !scopeAllowed(q.Permissions) || (q.Role != "admin" && intersects(q.Permissions, []string{"admin"})) {
 			m.fail(w, 400, "invalid_scope")
 			return
 		}
-		u := userRecord{ID: "human/" + randomToken()[:8], Name: q.Name, Role: q.Role, Products: unique(q.Products), Permissions: unique(q.Permissions), CreatedAt: time.Now()}
+		u := userRecord{ID: "human/" + randomToken()[:8], Name: q.Name, Role: q.Role, Products: unique(q.Products), ProductsAssigned: true, Permissions: unique(q.Permissions), CreatedAt: time.Now()}
 		if q.Role == "admin" {
 			u.Permissions = unique(append(u.Permissions, "admin"))
 		}
@@ -221,45 +192,6 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 			return
 		}
 		jsonResponse(w, 201, u)
-	case "/auth/users/disable":
-		if !isInstanceAdmin(p) {
-			m.fail(w, 403, "admin_required")
-			return
-		}
-		if !method(w, r, "POST", m.Mode()) {
-			return
-		}
-		var q struct {
-			ID string `json:"id"`
-		}
-		if !decodeJSON(w, r, &q, m.Mode()) {
-			return
-		}
-		now := time.Now()
-		found := false
-		err := m.store.update(r.Context(), func(s *authState) error {
-			u, ok := s.Users[q.ID]
-			if ok {
-				u.DisabledAt = &now
-				s.Users[q.ID] = u
-				found = true
-				for k, v := range s.Sessions {
-					if v.Principal.ID == q.ID {
-						delete(s.Sessions, k)
-					}
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			m.fail(w, 503, "authentication_unavailable")
-			return
-		}
-		if !found {
-			m.fail(w, 404, "user_not_found")
-			return
-		}
-		jsonResponse(w, 200, map[string]bool{"ok": true})
 	case "/auth/keys":
 		if !method(w, r, "POST", m.Mode()) {
 			return

@@ -19,12 +19,19 @@ import (
 var ErrForbidden = errors.New("forbidden")
 
 type Principal struct {
-	ID          string   `json:"id"`
-	Owner       string   `json:"owner"`
-	Kind        string   `json:"kind"`
-	Role        string   `json:"role"`
-	Products    []string `json:"products"`
-	Permissions []string `json:"permissions"`
+	ID                 string              `json:"id"`
+	Owner              string              `json:"owner"`
+	Kind               string              `json:"kind"`
+	Role               string              `json:"role"`
+	Products           []string            `json:"products"`
+	Permissions        []string            `json:"permissions"`
+	AgentAccessWarning *AgentAccessWarning `json:"-"`
+}
+type AgentAccessWarning struct {
+	StopsAt   time.Time `json:"stops_at"`
+	Owner     string    `json:"owner"`
+	SignInURL string    `json:"sign_in_url"`
+	Message   string    `json:"message"`
 }
 type principalKey struct{}
 type localAdminKey struct{}
@@ -53,6 +60,7 @@ type Config struct {
 	EncryptionKey                                      []byte
 	DatabaseURL, FilePath, BootstrapToken              string
 	SessionTTL                                         time.Duration
+	OwnerMaxIdle                                       *time.Duration
 }
 
 func ConfigFromEnv() (Config, error) {
@@ -86,6 +94,13 @@ func ConfigFromEnvForData(domainPath string) (Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("RCP_AUTH_SESSION_TTL: %w", err)
 		}
+	}
+	if value := os.Getenv("RCP_AUTH_OWNER_MAX_IDLE"); value != "" {
+		v, err := time.ParseDuration(value)
+		if err != nil {
+			return c, errors.New("RCP_AUTH_OWNER_MAX_IDLE must be a Go duration")
+		}
+		c.OwnerMaxIdle = &v
 	}
 	if (c.Mode == "oidc" || c.Mode == "builtin") && c.DatabaseURL == "" && c.FilePath != "" {
 		if domainPath == "" {
@@ -121,6 +136,12 @@ func csv(s string) []string {
 	return r
 }
 func (c Config) validate() error {
+	if c.Mode != "oidc" && c.OwnerMaxIdle != nil {
+		return errors.New("RCP_AUTH_OWNER_MAX_IDLE is only allowed in oidc mode")
+	}
+	if c.Mode == "oidc" && c.OwnerMaxIdle != nil && *c.OwnerMaxIdle != 0 && (*c.OwnerMaxIdle < 24*time.Hour || *c.OwnerMaxIdle > 8760*time.Hour) {
+		return errors.New("RCP_AUTH_OWNER_MAX_IDLE must be 0 or between 24h and 8760h")
+	}
 	if c.Mode == "local" {
 		return nil
 	}
