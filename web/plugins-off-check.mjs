@@ -97,7 +97,8 @@ try{
  for(const [hash,tab] of pages){const [main,nav]=await off.route(hash,tab);assert.ok(!main.includes('${'),`unfinished template at ${hash}/${tab||''}`);assert.doesNotMatch((main+nav).replace('Builds is off. Switch it on in Settings.',''),/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i);}
  off.run("window.oldTab=graphChoice('f').tab;graphChoice('f').tab='work';state.integrations=[{id:'i',product_id:'p',feature_id:'f',title:'Integration',status:'working',position:0,branches:{r:'feature/f'}}]");
  {const [main]=await off.route('#f');assert.match(main,/Integration/);assert.ok(!main.includes('${'));assert.doesNotMatch(main,/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i);}
- assert.equal(off.run('window.oldTab'),'work','a Feature opens on its work and history');
+ assert.equal(off.run('window.oldTab'),'summary','a Feature opens on its summary');
+ for(const tab of ['summary','checks','notes','history']){off.run(`graphChoice('f').tab='${tab}'`);const [main]=await off.route('#f');assert.ok(!main.includes('${'),tab);assert.doesNotMatch(main,/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i,tab);}
  off.run("graphChoice('f').tab='map';state.integrations=[]");
  {const [main]=await off.route('#f');assert.match(main,/feature\/f|Git change/);assert.doesNotMatch(main,/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i);}
  await off.route('#operations');assert.match(off.w.document.querySelector('#main').textContent,/Managed integration branches/);
@@ -129,13 +130,13 @@ try{
  assert.equal(off.w.document.querySelector('.nav-pipelines').hidden,false,'switch takes effect without reload');
  assert.equal(off.w.document.querySelector('.nav-delivery').hidden,true);
  await off.route('#pipelines');assert.match(off.w.document.querySelector('#main').textContent,/Pipelines/);
- await off.route('#f');assert.ok(off.w.document.querySelector('#worker-history'));
+ off.run("graphChoice('f').tab='history'");await off.route('#f');assert.ok(off.w.document.querySelector('#worker-history'));
  await off.route('#configuration','topology');assert.equal(off.w.document.querySelector('[data-config-tab="compositions"]'),null);
  await off.route('#configuration','providers');assert.match(off.w.document.querySelector('#main').textContent,/Built images/);assert.match(off.w.document.querySelector('#main').textContent,/Artifact retention/);
  await off.route('#f');off.run("graphChoice('f').tab='work';render()");
  const decision={id:'old',product_id:'p',feature_id:'f',kind:'decision',title:'Old',reason:'Why',rejected:[{option:'Other',reason:'Too slow'}],forced_by:'Constraint',decided_by:'Owner',paths:['src/a.go'],merge_request:'https://example.test/mr/1',replaced_by:'new'};
  off.w.decisionFixture=decision;
- off.run("state.memories=[window.decisionFixture,{id:'new',product_id:'p',feature_id:'f',kind:'decision',title:'Current'}];render()");
+ off.run("graphChoice('f').tab='notes';state.memories=[window.decisionFixture,{id:'new',product_id:'p',feature_id:'f',kind:'decision',title:'Current'}];render()");
  let main=off.w.document.querySelector('#main');assert.match(main.textContent,/Other: Too slow/);assert.match(main.textContent,/Forced by/);assert.match(main.textContent,/Decided by/);assert.match(main.textContent,/src\/a.go/);assert.match(main.textContent,/StatusReplaced by Current/);assert.ok(main.querySelector('a[href="https://example.test/mr/1"]'));
  off.run("state.memories=[{...window.decisionFixture,rejected:[],forced_by:'',decided_by:'',paths:[],merge_request:'',replaced_by:''}];render()");
  main=off.w.document.querySelector('#main');assert.doesNotMatch(main.textContent,/Rejected|Forced by|Decided by|Replaced by/);

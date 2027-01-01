@@ -35,10 +35,10 @@ function browser(){
 }
 const b=browser();
 try{
- await tick();assert.equal(b.w.document.querySelector('[data-graph-tab="work"]').getAttribute('aria-pressed'),'true','a Feature opens on its work and history');
+ await tick();assert.equal(b.w.document.querySelector('[data-graph-tab="summary"]').getAttribute('aria-pressed'),'true','a Feature opens on its summary');
  b.click('[data-graph-tab="map"]');assert.equal(b.pending.length,1);assert.equal(b.pending[0].path,'/api/features/feature-one/graph');assert.match(b.text(),/Loading repositories/);
  assert.equal(b.w.document.querySelector('[data-graph-tab="map"]').getAttribute('aria-pressed'),'true');
- assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['map','slices','deployments','work']);
+ assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['summary','work','checks','notes','map','deployments','history','map','slices']);
  assert.equal(b.w.document.querySelector('[data-graph-tab="why"]'),null);
  b.pending.shift().resolve({ok:true,json:async()=>fixture});await tick();
  assert.equal(b.w.document.querySelectorAll('.graph-lane:not(.graph-lane-labels)').length,2);
@@ -57,12 +57,12 @@ try{
  b.click('[data-graph-tab="slices"]');assert.match(b.text(),/API test slice/);assert.match(b.text(),/generated\/dev/);assert.match(b.text(),/source plan, not proof of deployment/);assert.match(b.text(),/Reported · not live/);
  b.click('[data-graph-tab="deployments"]');assert.match(b.text(),/op-pending/);assert.doesNotMatch(b.text(),/op-observed/);assert.match(b.text(),/Runtime unknown/);assert.match(b.text(),/Reported · not live/);
  b.change('#graph-repository','');assert.match(b.text(),/Observed healthy/);assert.match(b.text(),/Pod checked/);assert.match(b.text(),/Runtime unknown/);
- b.click('[data-graph-tab="work"]');assert.match(b.text(),/Implementation plan/);assert.match(b.text(),/Development memory/);
+ b.click('[data-graph-tab="work"]');assert.match(b.text(),/Each step is an integration/);b.click('[data-graph-tab="notes"]');assert.match(b.text(),/Notes & decisions/);
  b.run("state.features[0].jira_keys=['RCP-1'];state.features[0].jira_issues=[{key:'RCP-1',title:'Issue title'}];render()");
- assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['map','slices','deployments','work','jira']);
+ assert.deepEqual([...b.w.document.querySelectorAll('[data-graph-tab]')].map(x=>x.dataset.graphTab),['summary','work','checks','notes','map','deployments','jira','history']);
  b.click('[data-graph-tab="jira"]');assert.match(b.text(),/Issue title/);
  b.run("state.features[0].jira_keys=[];render()");
- assert.equal(b.w.document.querySelector('[data-graph-tab="work"]').getAttribute('aria-pressed'),'true');
+ assert.equal(b.w.document.querySelector('[data-graph-tab="summary"]').getAttribute('aria-pressed'),'true');
  // A failed refresh retains its prior snapshot and exposes an explicit retry.
  b.click('[data-graph-tab="map"]');b.click('[data-graph-refresh]');assert.equal(b.pending.length,1);b.pending.shift().reject(new Error('Graph offline'));await tick();
  assert.match(b.text(),/Graph offline/);assert.match(b.text(),/last successful snapshot/);
@@ -114,9 +114,9 @@ try{
  c.click('[data-graph-tab="jira"]');assert.match(c.text(),/Loading this Feature/);assert.equal(c.w.document.querySelector('#main table'),null);
  c.click('[data-graph-tab="work"]');assert.match(c.text(),/Loading this Feature/);assert.equal(c.w.document.querySelector('[data-action="update_feature"]:not([data-jira])'),null,'an unloaded Feature cannot be edited');
  show({product_id:'p',feature_id:'feature-one'},{...short,goal:'The goal',jira_issues:[{key:'PROJ-1',title:'<img src=x onerror=alert(1)>',role:'idea',status:'Snapshot Testing',status_at:'2026-12-31T12:00:00Z'}]});
- assert.match(c.text(),/The goal/);assert.doesNotMatch(c.text(),/Snapshot Testing/,'the issue table has its own tab');
+ c.click('[data-graph-tab="summary"]');assert.match(c.text(),/The goal/);assert.doesNotMatch(c.text(),/Snapshot Testing/,'the issue table has its own tab');
  c.click('[data-graph-tab="jira"]');assert.match(c.text(),/Snapshot Testing/);assert.equal(c.w.document.querySelectorAll('#main tbody tr').length,2);assert.equal(c.w.document.querySelector('#main img'),null);
  assert.equal(c.pending.length,0);
- c.click('[data-graph-tab="slices"]');assert.equal(c.pending.length,1,'choosing a graph tab loads the graph');assert.match(c.text(),/Loading repositories/);assert.doesNotMatch(c.text(),/Snapshot Testing/);
+ c.click('[data-graph-tab="map"]');c.click('[data-graph-tab="slices"]');assert.equal(c.pending.length,1,'choosing a graph tab loads the graph once');assert.match(c.text(),/Loading repositories/);assert.doesNotMatch(c.text(),/Snapshot Testing/);
  c.click('[data-graph-tab="deployments"]');assert.equal(c.pending.length,1,'one graph request at a time');
 }finally{c.dom.window.close();}

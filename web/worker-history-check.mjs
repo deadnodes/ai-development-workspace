@@ -4,10 +4,10 @@ import vm from 'node:vm';
 import {TextEncoder} from 'node:util';
 import {JSDOM} from 'jsdom';
 
-const dom=new JSDOM(fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8'),{url:'http://localhost/?product=p',runScripts:'outside-only',pretendToBeVisual:true});
+const dom=new JSDOM(fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8'),{url:'http://localhost/?product=p#operations',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,run=s=>vm.runInContext(s,dom.getInternalVMContext()),tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 w.fetch=()=>new Promise(()=>{});w.setInterval=()=>0;w.TextEncoder=TextEncoder;
-for(const file of ['app','worker-history','live'])run(fs.readFileSync(new URL(`./static/${file}.js`,import.meta.url),'utf8'));
+for(const file of ['app','external','graph','worker-history','live'])run(fs.readFileSync(new URL(`./static/${file}.js`,import.meta.url),'utf8'));
 const requests=[];
 w.fetch=(path,options)=>new Promise((resolve,reject)=>requests.push({path,options,resolve,reject}));
 const pending=()=>requests.at(-1);
@@ -21,7 +21,7 @@ const text=()=>w.document.querySelector('#worker-history')?.textContent||'';
 const control=(action,collection='jobs')=>`[data-worker-history="${action}"][data-collection="${collection}"]`;
 const job=(id,extra={})=>({id,product_id:'p',recorded_status:'FAILED',capability:'local_oci_build',attempts:3,links:2,provenance:'recorded_snapshot_unverified',...extra});
 try{
- run(`state={products:[{id:'p',name:'Synthetic Product'},{id:'q',name:'Other'}],features:[{id:'f',product_id:'p',title:'Feature <script>bad</script>'}]};productID='p';render()`);
+ run(`state={projection:{product_id:'p',feature_id:'f',truncated:[]},products:[{id:'p',name:'Synthetic Product'},{id:'q',name:'Other'}],features:[{id:'f',product_id:'p',title:'Feature <script>bad</script>'}]};productID='p';render()`);
  assert.match(text(),/Native worker history/);assert.equal(requests.length,0,'render never reads history');
  click('[data-worker-history="toggle"]');assert.equal(requests.length,1);assert.match(text(),/Loading jobs/);
  assert.equal(new URL(pending().path,'http://x').searchParams.get('limit'),'10');assert.equal(pending().options.method,'GET');assert.equal(pending().options.cache,'no-store');
@@ -46,7 +46,7 @@ try{
  assert.equal(w.document.querySelector('#worker-history script'),null);assert.match(text(),/Feature <script>bad<\/script>/);
  click(control('start','attempts'));assert.equal(new URL(pending().path,'http://x').searchParams.has('cursor'),false);reply(pending());await tick();assert.match(text(),/No attempts recorded/);
  click(control('next'));const stale=pending();assert.equal(run('workerHistory.job'),'');
- run(`productID='q';persistProductRoute(false,'');render()`);assert.equal(stale.options.signal.aborted,true);
+ run(`productID='q';persistProductRoute(false,'#operations');render()`);assert.equal(stale.options.signal.aborted,true);
  reply(stale,[job('stale-private')]);await tick();assert.doesNotMatch(text(),/stale-private/);assert.equal(w.document.querySelector('[data-worker-history="toggle"]').getAttribute('aria-expanded'),'false');
  click('[data-worker-history="toggle"]');reply(pending(),[],false,501);await tick();assert.match(text(),/unavailable on this server/);assert.doesNotMatch(text(),/No native worker jobs/);
  click(control('retry'));reply(pending(),[],false,403);await tick();assert.match(text(),/do not have access/);
@@ -58,7 +58,7 @@ try{
  click(control('start'));reply(pending(),Array.from({length:11},(_,i)=>({id:String(i),product_id:'q'})));await tick();assert.match(text(),/invalid or mismatched scope/);
  click(control('start'));reply(pending());await tick();assert.match(text(),/No native worker jobs/);
  // New feature scope, then a late response for an obsolete request in that scope.
- run(`productID='p';persistProductRoute(false,'#f');render()`);click('[data-worker-history="toggle"]');
+ run(`productID='p';persistProductRoute(false,'#f');graphChoice('f').tab='history';render()`);click('[data-worker-history="toggle"]');
  assert.equal(new URL(pending().path,'http://x').searchParams.get('feature_id'),'f');
  const earlier=pending();run(`loadWorkerHistory('jobs')`);const newer=pending();
  reply(newer,[job('new',{capability:'registry_publish',recorded_status:'SUCCEEDED',provenance:'unknown',links:0})]);await tick();

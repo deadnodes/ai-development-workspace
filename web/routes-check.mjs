@@ -42,7 +42,7 @@ for(const visible of [true,false]){
  assert.deepEqual(calls,['/api/ui-state?product_id=stale&feature_id=bookmark','/api/ui-state?feature_id=bookmark',...(visible?[]:['/api/ui-state?'])]);
  assert.equal(w.location.search,'?product=b');
  assert.equal(w.location.hash,visible?'#bookmark':'');
- assert.equal(w.document.querySelector('#breadcrumb').textContent,visible?'Bookmarked feature':'Overview');
+ assert.equal(w.document.querySelector('#breadcrumb').textContent,visible?'Bookmarked feature':'Features');
  dom.window.close();
 }
 console.log('Product routes, history and stale-hint bookmark recovery passed.');

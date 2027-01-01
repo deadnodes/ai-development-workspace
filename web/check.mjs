@@ -161,7 +161,7 @@ assert.equal(evaluate("externalFormValues('configure_component',{application:'un
 assert.ok(evaluate("forms.configure_component.fields.some(f=>f.name==='rebuild_missing'&&f.type==='boolean')"));
 console.log('Comparison base and opt-in artifact rebuild configuration checks passed.');
 const attentionHTML=evaluate("attentionView([{id:'op',reason:'GIT_SYNC_FAILED',detail:'Installation access must be checked',integration_id:'i',environment_id:'env'}])");
-assert.ok(attentionHTML.includes('GIT SYNC FAILED'));
+assert.ok(attentionHTML.includes('Git sync failed'));
 assert.ok(attentionHTML.includes('Installation access must be checked'));
 assert.ok(attentionHTML.includes('Open feature & integration'));
 assert.ok(attentionHTML.includes('Raw attention record'));
@@ -242,7 +242,7 @@ console.log('Component kinds, source roles and library package evidence remain s
 // Delivery workspace exposes configuration before any operations and keeps product scoping.
 evaluate(`state.applications=[{id:'app',product_id:'p',name:'Backend',repository_id:'src'}];state.environments=[{id:'dev',product_id:'p',name:'DEV'}];state.environment_bindings=[{id:'old',product_id:'p',environment_id:'dev',application_id:'app',purpose:'DEV',allow_deploy:false,path:'old.yaml'},{id:'new',product_id:'p',environment_id:'dev',application_id:'app',purpose:'DEV',allow_deploy:true,repository_id:'gitops',ref:'main',path:'dev/backend.yaml',image_field:'spec.values.image.repository',digest_field:'spec.values.image.tag'},{id:'other-map',product_id:'other',environment_id:'other',application_id:'other',allow_deploy:true}];state.delivery_artifacts=[{id:'image',product_id:'p',application_id:'app',repository_id:'src',source_commit:'abc',tag:'build-17',build_run_id:17,digest:'sha256:123',image_repository:'ghcr.io/demo/backend',availability:'PRESENT'},{id:'foreign',product_id:'other',image_repository:'PRIVATE_OTHER'}];currentForm=null;location.hash='#delivery'`);
 const deliveryHTML=evaluate('deliveryView()');
-for(const text of ['Available environments','Flux / GitOps mapping','dev/backend.yaml','spec.values.image.tag','build-17','sha256:123','Deploy this image','Provider settings'])assert.ok(deliveryHTML.includes(text),text);
+for(const text of ['<h2>Environments</h2>','+ GitOps mapping','dev/backend.yaml','spec.values.image.tag','build-17','sha256:123','Deploy this image','Provider settings'])assert.ok(deliveryHTML.includes(text),text);
 assert.ok(!deliveryHTML.includes('old.yaml'));assert.ok(!deliveryHTML.includes('PRIVATE_OTHER'));
 assert.ok(evaluate('operationsView()').includes('href="#delivery"'));
 assert.equal(evaluate("externalFormValues('configure_environment',{environment:'dev',application:'app'}).path"),'dev/backend.yaml');
