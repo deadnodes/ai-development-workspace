@@ -25,7 +25,7 @@ func requireIntegrationUser(ctx context.Context, in *domain.Integration, allowUn
 	if user == "" {
 		return fmt.Errorf("%w: AGENT_OWNER_UNKNOWN", auth.ErrForbidden)
 	}
-	if in.Assignee != user && !(allowUnassigned && in.Assignee == "") {
+	if !workUserMatches(ctx, in.Assignee) && !(allowUnassigned && in.Assignee == "") {
 		assignee := in.Assignee
 		if assignee == "" {
 			assignee = "unassigned"
@@ -39,8 +39,8 @@ func requireIntegrationUser(ctx context.Context, in *domain.Integration, allowUn
 // unassigned work stays open to everyone, including agents enrolled without an
 // owner; work assigned to another user is refused.
 func rejectForeignWork(ctx context.Context, in *domain.Integration) error {
-	user, enforced := principalUser(ctx)
-	if !enforced || in == nil || in.Assignee == "" || in.Assignee == user {
+	_, enforced := principalUser(ctx)
+	if !enforced || in == nil || in.Assignee == "" || workUserMatches(ctx, in.Assignee) {
 		return nil
 	}
 	return notAssignee(in.Assignee)
@@ -48,11 +48,11 @@ func rejectForeignWork(ctx context.Context, in *domain.Integration) error {
 
 func requireFeatureIneligibilityAuthority(ctx context.Context, st *domain.State, parent *domain.Feature) error {
 	user := workUser(ctx)
-	if product := productByID(*st, parent.ProductID); product != nil && user != "" && product.Owner == user {
+	if product := productByID(*st, parent.ProductID); product != nil && user != "" && !serviceAgentCaller(ctx) && workUserMatches(ctx, product.Owner) {
 		return nil
 	}
 	for _, child := range st.Integrations {
-		if child.FeatureID == parent.ID && child.ProductID == parent.ProductID && child.Status != "ready" && child.Status != "released" && child.Assignee != "" && child.Assignee != user {
+		if child.FeatureID == parent.ID && child.ProductID == parent.ProductID && child.Status != "ready" && child.Status != "released" && child.Assignee != "" && !workUserMatches(ctx, child.Assignee) {
 			return notAssignee(child.Assignee)
 		}
 	}
@@ -64,7 +64,7 @@ func executionVisibleTo(ctx context.Context, in *domain.Integration) bool {
 	if !enforced {
 		return true
 	}
-	return user != "" && in != nil && (in.Assignee == "" || in.Assignee == user)
+	return user != "" && in != nil && (in.Assignee == "" || workUserMatches(ctx, in.Assignee))
 }
 
 func executionOwnedByCaller(ctx context.Context, in *domain.Integration) bool {
@@ -72,7 +72,7 @@ func executionOwnedByCaller(ctx context.Context, in *domain.Integration) bool {
 	if !enforced {
 		return true
 	}
-	return user != "" && in != nil && in.Assignee == user
+	return user != "" && in != nil && workUserMatches(ctx, in.Assignee)
 }
 
 func assignUnassigned(in *domain.Integration, user, actor string, now time.Time) {
@@ -133,7 +133,7 @@ func (s *Service) executeAssignment(ctx context.Context, c domain.Command) (any,
 				if c.Action == "unassign_integration" {
 					return notAssignee("unassigned")
 				}
-			} else if in.Assignee != user {
+			} else if !workUserMatches(ctx, in.Assignee) {
 				return notAssignee(in.Assignee)
 			}
 		}

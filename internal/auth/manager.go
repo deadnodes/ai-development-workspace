@@ -10,13 +10,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html/template"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -27,13 +31,29 @@ const sessionCookie = "__Host-rcp_session"
 const flowCookie = "__Host-rcp_login"
 
 type Manager struct {
-	config   Config
-	store    *privateStore
-	oauth    oauth2.Config
-	verifier *oidc.IDTokenVerifier
-	limitsMu sync.Mutex
-	limits   map[string]*rate.Limiter
-	global   *rate.Limiter
+	config                Config
+	now                   func() time.Time
+	store                 *privateStore
+	oauth                 oauth2.Config
+	verifier              *oidc.IDTokenVerifier
+	provider              *oidc.Provider
+	providerMu            sync.RWMutex
+	discoveryMu           sync.Mutex
+	lastDiscoveryAttempt  time.Time
+	discoveryValues       context.Context
+	discoveryTimeout      time.Duration
+	discoveryPause        time.Duration
+	refusalMu             sync.Mutex
+	lastRefusal           time.Time
+	userInfoTimeout       time.Duration
+	limitsMu              sync.Mutex
+	limits                map[string]*rate.Limiter
+	global                *rate.Limiter
+	privateProductCounter func(context.Context, string) (int, error)
+}
+
+func (m *Manager) SetPrivateProductCounter(counter func(context.Context, string) (int, error)) {
+	m.privateProductCounter = counter
 }
 
 func New(ctx context.Context, c Config) (*Manager, error) {
@@ -52,26 +72,35 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if len(c.Products) == 0 {
 		c.Products = []string{"*"}
 	}
+	if c.Mode == "oidc" && c.OwnerMaxIdle == nil {
+		v := 720 * time.Hour
+		c.OwnerMaxIdle = &v
+	}
 	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
 	if e := c.validate(); e != nil {
 		return nil, e
 	}
-	m := &Manager{config: c, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100)}
+	m := &Manager{config: c, now: time.Now, userInfoTimeout: 5 * time.Second, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100), discoveryValues: context.WithoutCancel(ctx), discoveryTimeout: 5 * time.Second, discoveryPause: 3 * time.Second}
 	if !m.Enabled() {
 		return m, nil
 	}
 	if c.Mode == "oidc" {
-		provider, e := oidc.NewProvider(ctx, c.IssuerURL)
-		if e != nil {
-			return nil, e
+		if e := m.discover(ctx); e != nil {
+			if c.EmergencyToken == "" || !providerUnavailable(e) {
+				// The caller logs this error, so it must not carry the answer.
+				return nil, fmt.Errorf("sign-in provider discovery failed: %s", discoveryFailure(e))
+			}
+			m.lastDiscoveryAttempt = time.Now()
+			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled", "reason", discoveryFailure(e))
 		}
-		m.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
-		m.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{oidc.ScopeOpenID}}
 	}
 	var e error
 	m.store, e = openStore(ctx, c)
 	if e != nil {
 		return nil, e
+	}
+	if c.Mode == "oidc" {
+		slog.Info("auth owner startup", "unconfirmed_owners", m.store.startupOwners, "unconfirmed_agents", m.store.startupAgents, "owner_max_idle", *c.OwnerMaxIdle)
 	}
 	return m, nil
 }
@@ -79,6 +108,53 @@ func (m *Manager) Enabled() bool { return m.config.Mode == "oidc" || m.config.Mo
 func (m *Manager) Mode() string  { return m.config.Mode }
 func (m *Manager) fail(w http.ResponseWriter, status int, code string) {
 	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": m.Mode()})
+}
+
+var callbackFailurePage = template.Must(template.New("callback-failure").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}}</title><style>body{font:17px system-ui;max-width:680px;margin:12vh auto;padding:24px;line-height:1.6}small{color:#555}</style><h1>{{.Title}}</h1><p>{{.Message}}</p><p><a href="/auth/login">Sign in again</a></p><small>{{.Code}}</small></html>`))
+
+func (m *Manager) callbackFail(w http.ResponseWriter, r *http.Request, status int, code string) {
+	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		m.fail(w, status, code)
+		return
+	}
+	title, message := "Sign-in did not finish", "Please try again later."
+	switch code {
+	case "role_required":
+		title, message = "Sign-in was refused", "Your account has no role that allows access. Ask your administrator."
+	case "user_disabled":
+		title, message = "Sign-in was refused", "Your account is disabled. Ask your administrator."
+	case "invalid_state":
+		message = "Your sign-in expired or could not be verified. Start again."
+	case "invalid_scope":
+		message = "The sign-in provider refused the requested scopes. Ask your administrator to allow profile and email for this client or set RCP_OIDC_SCOPES=openid."
+	case "access_denied":
+		title, message = "Sign-in was refused", "The sign-in provider refused the sign-in or it was cancelled."
+	case "provider_error":
+		message = "The sign-in provider returned an error. Your administrator can see the error code in the server log."
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = callbackFailurePage.Execute(w, struct{ Title, Message, Code string }{title, message, code})
+}
+func (m *Manager) unauthorized(w http.ResponseWriter, reason string) {
+	command := "release-control login --url " + m.config.PublicURL
+	body := map[string]string{"error": "unauthorized", "auth_mode": m.Mode(), "login_command": command, "message": "This request has no valid agent key or session. To get an agent key run: " + command}
+	if reason != "" {
+		body["reason"] = reason
+		switch reason {
+		case "agent_revoked":
+			body["message"] = "This agent key was revoked. To get a new one run: " + command
+		case "owner_disabled":
+			body["message"] = "The person this agent belongs to is disabled. An administrator can enable the person, or another person can connect this agent with: " + command
+		case "owner_no_access":
+			body["message"] = "The person this agent belongs to has no access to this service now. The key works again after the person signs in with an allowed role, or another person can connect this agent with: " + command
+		case "owner_sign_in_required":
+			body["sign_in_url"] = m.config.PublicURL + "/auth/login"
+			body["message"] = "The person this agent belongs to has not signed in for too long. Ask them to open " + body["sign_in_url"] + " and sign in: the same key then works again."
+		}
+	}
+	jsonResponse(w, 401, body)
 }
 func (m *Manager) Close() error {
 	if m.store != nil {
@@ -114,7 +190,10 @@ func failureMode(w http.ResponseWriter, status int, code, mode string) {
 	jsonResponse(w, status, map[string]string{"error": code, "auth_mode": mode})
 }
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any, mode ...string) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	return decodeJSONLimit(w, r, v, 8192, mode...)
+}
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64, mode ...string) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if e := dec.Decode(v); e != nil {
@@ -190,6 +269,13 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			}
 			return
 		}
+		if r.URL.Path == "/auth/emergency" && m.config.Mode == "oidc" && m.config.EmergencyToken != "" {
+			if m.limited(w, r) {
+				return
+			}
+			m.emergencyLogin(w, r)
+			return
+		}
 		if r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback" || r.URL.Path == "/auth/device/code" || r.URL.Path == "/auth/device/token" {
 			if m.limited(w, r) {
 				return
@@ -206,7 +292,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			}
 			return
 		}
-		p, raw, e := m.authenticate(r)
+		p, raw, reason, e := m.authenticate(r)
 		if e != nil {
 			m.fail(w, 503, "authentication_unavailable")
 			return
@@ -221,7 +307,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				return
 			}
 			if protected(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/auth/") {
-				m.fail(w, 401, "unauthorized")
+				m.unauthorized(w, reason)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -234,6 +320,10 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if IsEmergencySession(p) && !emergencyAllowed(r.Method, r.URL.Path) {
+			m.fail(w, http.StatusForbidden, "emergency_session")
+			return
+		}
 		switch r.URL.Path {
 		case "/auth/me":
 			if !method(w, r, "GET", m.Mode()) {
@@ -244,6 +334,21 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				userID = p.Owner
 			}
 			body := map[string]any{"auth_mode": m.Mode(), "principal": p, "user_id": userID}
+			if p.Kind == "human" {
+				if e := m.store.update(r.Context(), func(st *authState) error {
+					if IsEmergencySession(p) {
+						if s, ok := st.Sessions[hash(raw)]; ok {
+							body["emergency_expires_at"] = s.Expires.UTC().Format(time.RFC3339)
+						}
+					} else if u, reason := m.personRights(st, p.ID); reason == "" {
+						body["name"], body["email"] = u.Name, u.Email
+					}
+					return nil
+				}); e != nil {
+					m.fail(w, 503, "authentication_unavailable")
+					return
+				}
+			}
 			if raw != "" {
 				body["csrf_token"] = m.mac("csrf", raw)
 			}
@@ -258,7 +363,27 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			m.listAgents(w, r, p)
 		case "/auth/agents/revoke":
 			m.revokeAgent(w, r, p)
-		case "/auth/users", "/auth/users/disable", "/auth/keys":
+		case "/auth/agents/transfer":
+			m.transferAgent(w, r, p)
+		case "/auth/people/link":
+			m.linkPerson(w, r, p)
+		case "/auth/people/unlink":
+			m.unlinkPerson(w, r, p)
+		case "/auth/changes":
+			m.changes(w, r, p)
+		case "/auth/names":
+			m.names(w, r, p)
+		case "/auth/users", "/auth/users/disable", "/auth/users/enable", "/auth/users/products":
+			if r.URL.Path == "/auth/users" && r.Method == http.MethodPost {
+				if m.config.Mode == "builtin" {
+					m.builtinManage(w, r, p, raw)
+				} else {
+					http.NotFound(w, r)
+				}
+			} else {
+				m.peopleManage(w, r, p)
+			}
+		case "/auth/keys":
 			m.builtinManage(w, r, p, raw)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
@@ -269,6 +394,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 		}
 	})
 }
+
 func method(w http.ResponseWriter, r *http.Request, want string, mode ...string) bool {
 	if r.Method == want {
 		return true
@@ -277,62 +403,50 @@ func method(w http.ResponseWriter, r *http.Request, want string, mode ...string)
 	failureMode(w, 405, "method_not_allowed", firstMode(mode))
 	return false
 }
-func (m *Manager) authenticate(r *http.Request) (Principal, string, error) {
+func (m *Manager) authenticate(r *http.Request) (Principal, string, string, error) {
 	var p Principal
 	if header := r.Header.Get("Authorization"); header != "" {
 		parts := strings.Fields(header)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			return p, "", nil
+			return p, "", "", nil
 		}
 		token := parts[1]
 		if m.config.BootstrapToken != "" && equal(hash(token), hash(m.config.BootstrapToken)) {
-			return Principal{ID: "service/bootstrap", Kind: "service", Role: "admin", Products: m.config.Products, Permissions: []string{"read", "write", "deploy", "admin"}}, "", nil
+			return Principal{ID: "service/bootstrap", Kind: "service", Role: "admin", Products: m.config.Products, Permissions: []string{"read", "write", "deploy", "admin"}}, "", "", nil
 		}
 		if !strings.HasPrefix(token, "rcpa_") || len(token) > 128 {
-			return p, "", nil
+			return p, "", "", nil
 		}
+		reason := ""
 		e := m.store.update(r.Context(), func(st *authState) error {
 			for _, a := range st.Agents {
-				if a.Info.RevokedAt == nil && equal(a.Verifier, hash(token)) {
-					p = Principal{ID: a.Info.ID, Owner: a.Owner, Kind: "agent", Role: "member", Products: a.Info.Products, Permissions: a.Info.Permissions}
-					if m.config.Mode == "builtin" {
-						u, ok := st.Users[a.Owner]
-						if a.Owner == "human/admin" {
-							u = userRecord{ID: a.Owner, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
-							ok = true
-						}
-						if !ok || u.DisabledAt != nil {
-							p = Principal{}
-							continue
-						}
-						p.Role = "member"
-						p.Products = intersection(a.Info.Products, u.Products)
-						p.Permissions = intersection(a.Info.Permissions, u.Permissions)
-						if u.Role == "admin" && intersects(a.Info.Permissions, []string{"admin"}) {
-							p.Permissions = unique(append(p.Permissions, "admin"))
-						}
+				if equal(a.Verifier, hash(token)) {
+					if a.Info.RevokedAt != nil {
+						reason = "agent_revoked"
+						break
 					}
+					p, reason = m.agentPrincipal(st, a, m.now())
 					break
 				}
 			}
 			return nil
 		})
-		return p, "", e
+		return p, "", reason, e
 	}
 	cookie, e := r.Cookie(sessionCookie)
 	if e != nil || len(cookie.Value) > 128 {
-		return p, "", nil
+		return p, "", "", nil
 	}
 	e = m.store.update(r.Context(), func(st *authState) error {
-		if s, ok := st.Sessions[hash(cookie.Value)]; ok && time.Now().Before(s.Expires) {
-			p = s.Principal
+		if s, ok := st.Sessions[hash(cookie.Value)]; ok && m.now().Before(s.Expires) {
+			p = m.sessionPrincipal(st, s)
 		}
 		return nil
 	})
 	if p.ID == "" {
-		return p, "", e
+		return p, "", "", e
 	}
-	return p, cookie.Value, e
+	return p, cookie.Value, "", e
 }
 func (m *Manager) csrfOK(r *http.Request, raw string) bool {
 	origin := r.Header.Get("Origin")
@@ -359,6 +473,11 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
+	if e := m.ensureProvider(r.Context()); e != nil {
+		m.providerUnavailablePage(w)
+		return
+	}
+	oauth, _, _ := m.providerSnapshot()
 	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
 	returnTo := r.URL.Query().Get("return_to")
 	u, e := url.Parse(returnTo)
@@ -380,88 +499,198 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCookie(w, flowCookie, state, 10*time.Minute)
-	http.Redirect(w, r, m.oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+	http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
+	oauth, verifier, provider := m.providerSnapshot()
 	state := r.URL.Query().Get("state")
 	cookie, e := r.Cookie(flowCookie)
 	if e != nil || state == "" || len(state) > 128 || !equal(cookie.Value, state) {
-		m.fail(w, 400, "invalid_state")
+		m.callbackFail(w, r, 400, "invalid_state")
 		return
 	}
 	clearCookie(w, flowCookie)
 	var flow loginFlow
 	e = m.store.update(r.Context(), func(st *authState) error { flow = st.Flows[hash(state)]; delete(st.Flows, hash(state)); return nil })
 	if e != nil {
-		m.fail(w, 503, "authentication_unavailable")
+		m.callbackFail(w, r, 503, "authentication_unavailable")
 		return
 	}
 	if flow.Nonce == "" || !time.Now().Before(flow.Expires) {
-		m.fail(w, 400, "invalid_state")
+		m.callbackFail(w, r, 400, "invalid_state")
+		return
+	}
+	// 400, not 502: proxies often replace a 502 body, which would hide the reason.
+	providerError := ""
+	for _, candidate := range r.URL.Query()["error"] {
+		if candidate != "" {
+			providerError = candidate
+			break
+		}
+	}
+	if providerError != "" {
+		logCode := providerError
+		if len(logCode) > 64 {
+			logCode = "unrecognized"
+		} else {
+			for _, c := range logCode {
+				if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+					logCode = "unrecognized"
+					break
+				}
+			}
+		}
+		switch providerError {
+		case "invalid_scope":
+			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "error", logCode, "scopes", strings.Join(oauth.Scopes, " "))
+			m.callbackFail(w, r, 400, "invalid_scope")
+		case "access_denied":
+			slog.Warn("sign-in provider refused sign-in", "error", logCode)
+			m.callbackFail(w, r, 403, "access_denied")
+		default:
+			slog.Warn("sign-in provider returned an error", "error", logCode)
+			m.callbackFail(w, r, 400, "provider_error")
+		}
+		return
+	}
+	if provider == nil {
+		m.providerUnavailablePage(w)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	token, e := m.oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
+	token, e := oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
 	if e != nil {
-		m.fail(w, 401, "invalid_code")
+		m.callbackFail(w, r, 401, "invalid_code")
 		return
 	}
 	rawID, ok := token.Extra("id_token").(string)
 	if !ok {
-		m.fail(w, 401, "invalid_identity")
+		m.callbackFail(w, r, 401, "invalid_identity")
 		return
 	}
-	id, e := m.verifier.Verify(ctx, rawID)
+	id, e := verifier.Verify(ctx, rawID)
 	if e != nil || id.Subject == "" || !equal(id.Nonce, flow.Nonce) {
-		m.fail(w, 401, "invalid_identity")
+		m.callbackFail(w, r, 401, "invalid_identity")
 		return
 	}
 	var claims map[string]any
 	if id.Claims(&claims) != nil {
-		m.fail(w, 401, "invalid_identity")
+		m.callbackFail(w, r, 401, "invalid_identity")
 		return
 	}
 	roles := claimStrings(claims, m.config.RolesClaim)
-	admin := intersects(roles, m.config.AdminRoles)
-	if !admin && !intersects(roles, m.config.AllowedRoles) {
-		m.fail(w, 403, "role_required")
-		return
+	name := cleanProfileText(firstClaim(claims, "name", "preferred_username"))
+	email := cleanProfileText(firstClaim(claims, "email"))
+	if (name == "" || email == "") && token.AccessToken != "" {
+		infoCtx, infoCancel := context.WithTimeout(ctx, m.userInfoTimeout)
+		defer infoCancel()
+		if info, err := provider.UserInfo(infoCtx, oauth2.StaticTokenSource(token)); err == nil && info.Subject == id.Subject {
+			var extra map[string]any
+			if info.Claims(&extra) == nil {
+				if name == "" {
+					name = cleanProfileText(firstClaim(extra, "name", "preferred_username"))
+				}
+				if email == "" {
+					email = cleanProfileText(firstClaim(extra, "email"))
+				}
+			}
+		}
 	}
+	admin := intersects(roles, m.config.AdminRoles)
+	allowed := admin || intersects(roles, m.config.AllowedRoles)
 	role := "member"
 	permissions := []string{"read", "write", "deploy"}
 	if admin {
 		role = "admin"
 		permissions = append(permissions, "admin")
 	}
-	p := Principal{ID: "human/" + m.mac("subject", id.Issuer+"\x00"+id.Subject), Kind: "human", Role: role, Products: m.config.Products, Permissions: permissions}
-	p.Owner = p.ID
+	personID := "human/" + m.mac("subject", id.Issuer+"\x00"+id.Subject)
 	sessionToken := randomToken()
-	e = m.store.update(ctx, func(st *authState) error {
+	blocked := false
+	e = m.store.update(r.Context(), func(st *authState) error {
+		now := m.now()
+		u, known := st.Users[personID]
+		if known && u.DisabledAt != nil {
+			blocked = true
+		}
+		if !allowed {
+			if known {
+				if u.NoAccessAt == nil {
+					u.NoAccessAt = &now
+					st.Users[personID] = u
+				}
+				for key, s := range st.Sessions {
+					if s.PersonID == personID {
+						delete(st.Sessions, key)
+					}
+				}
+			}
+			return nil
+		}
 		if len(st.Sessions) >= 4096 {
 			return errors.New("session capacity")
 		}
-		st.Sessions[hash(sessionToken)] = session{Principal: p, Expires: time.Now().Add(m.config.SessionTTL)}
+		if !known {
+			u = userRecord{ID: personID, ProductsAssigned: false, CreatedAt: now}
+		}
+		u.Role, u.Permissions = role, permissions
+		if name != "" {
+			u.Name = name
+		}
+		if email != "" {
+			u.Email = email
+		}
+		st.Users[personID] = u
+		if link, ok := st.Links[personID]; ok {
+			if person, ok := st.Users[link.Person]; ok && person.DisabledAt != nil {
+				blocked = true
+			}
+		}
+		if blocked {
+			return nil
+		}
+		u.LastSignIn, u.NoAccessAt = &now, nil
+		st.Users[personID] = u
+		st.Sessions[hash(sessionToken)] = session{PersonID: personID, Expires: now.Add(m.config.SessionTTL)}
 		return nil
 	})
 	if e != nil {
-		m.fail(w, 503, "authentication_unavailable")
+		m.callbackFail(w, r, 503, "authentication_unavailable")
+		return
+	}
+	if blocked {
+		m.callbackFail(w, r, 403, "user_disabled")
+		return
+	}
+	if !allowed {
+		m.callbackFail(w, r, 403, "role_required")
 		return
 	}
 	setCookie(w, sessionCookie, sessionToken, m.config.SessionTTL)
 	http.Redirect(w, r, flow.ReturnTo, http.StatusSeeOther)
 }
 func claimStrings(claims map[string]any, path string) []string {
-	var v any = claims
-	for _, key := range strings.Split(path, ".") {
-		m, ok := v.(map[string]any)
-		if !ok {
-			return nil
+	// One reading per configured name and no fallback: a top-level claim called
+	// "a.b" must never stand in for the nested one.
+	var v any
+	if strings.ContainsAny(path, "/:") {
+		v = claims[path]
+	} else {
+		v = claims
+		for _, key := range strings.Split(path, ".") {
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil
+			}
+			v = m[key]
 		}
-		v = m[key]
+	}
+	if s, ok := v.(string); ok {
+		return []string{s}
 	}
 	values, ok := v.([]any)
 	if !ok {
@@ -474,6 +703,30 @@ func claimStrings(claims map[string]any, path string) []string {
 		}
 	}
 	return out
+}
+func firstClaim(claims map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if s, ok := claims[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+func cleanProfileText(s string) string {
+	s = strings.ToValidUTF8(strings.TrimSpace(s), "")
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if r != ' ' && !unicode.IsPrint(r) {
+			continue
+		}
+		if count >= 200 {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
 }
 func intersects(a, b []string) bool {
 	for _, x := range a {

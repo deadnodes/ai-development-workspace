@@ -191,7 +191,7 @@ func adoptLegacyGroupOwner(ctx context.Context, st *domain.State, g *domain.Exec
 		return
 	}
 	for _, id := range g.MemberIntegrationIDs {
-		if in := integration(st, id); in != nil && in.Assignee != "" && in.Assignee != candidate {
+		if in := integration(st, id); in != nil && in.Assignee != "" && in.Assignee != candidate && !workUserMatches(ctx, in.Assignee) {
 			return
 		}
 	}
@@ -200,7 +200,7 @@ func adoptLegacyGroupOwner(ctx context.Context, st *domain.State, g *domain.Exec
 }
 
 func requireExecutionGroupOwner(ctx context.Context, group domain.ExecutionGroup) error {
-	if user, enforced := principalUser(ctx); enforced && (user == "" || user != group.Owner) {
+	if user, enforced := principalUser(ctx); enforced && (user == "" || !workUserMatches(ctx, group.Owner)) {
 		return notAssignee(group.Owner)
 	}
 	return nil
@@ -1594,7 +1594,7 @@ func executionEventVisibleTo(ctx context.Context, st *domain.State, event domain
 		return groupIdleOwnerVisible(ctx, event.Owner)
 	}
 	if event.Type == "work_available" {
-		return event.Owner != "" && event.Owner == workUser(ctx)
+		return workUserMatches(ctx, event.Owner)
 	}
 	return executionVisibleTo(ctx, integration(st, event.IntegrationID))
 }

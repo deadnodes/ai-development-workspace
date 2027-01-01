@@ -204,6 +204,13 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		}
 		defer response.Body.Close()
 		if response.StatusCode != http.StatusOK {
+			profile := o.Profile
+			if o.TokenEnv != "" {
+				profile = ""
+			}
+			if message := unauthorizedMessage(response, profile, token); message != "" {
+				return errors.New(message)
+			}
 			return fmt.Errorf("Control Plane %s returned HTTP %d", path, response.StatusCode)
 		}
 		data, err := io.ReadAll(io.LimitReader(response.Body, 2<<20+1))
@@ -270,7 +277,11 @@ func Install(ctx context.Context, o Options) (Binding, error) {
 		return binding, errors.New("agent kit contains reserved installation markers")
 	}
 	if o.ProductID == "" {
-		o.ProductID, err = discoverProduct(ctx, endpoint, token)
+		profile := o.Profile
+		if o.TokenEnv != "" {
+			profile = ""
+		}
+		o.ProductID, err = discoverProduct(ctx, endpoint, token, profile)
 		if err != nil {
 			return binding, err
 		}

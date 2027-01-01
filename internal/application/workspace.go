@@ -652,6 +652,12 @@ func (s *Service) ImportWorkspace(ctx context.Context, actor string, in Workspac
 		return nil, invalid("actor, workspace format and product required")
 	}
 	in.Product.Owner, _ = auth.PrivateProductViewer(ctx)
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.Service {
+		if in.Product.Visibility == "private" {
+			return nil, auth.ErrForbidden
+		}
+		in.Product.Owner = principal.Owner
+	}
 	in.Product.Members = nil
 	switch in.Product.Visibility {
 	case "":

@@ -95,14 +95,22 @@ func RunSkill(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("upload skill: %w", err)
 	}
 	defer response.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
 	if response.StatusCode != http.StatusOK {
+		requestProfile := *profile
+		if *tokenEnv != "" {
+			requestProfile = ""
+		}
+		if message := unauthorizedMessage(response, requestProfile, token); message != "" {
+			return errors.New(message)
+		}
+		decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
 		var failure struct {
 			Error string `json:"error"`
 		}
 		_ = decoder.Decode(&failure)
 		return fmt.Errorf("upload skill: HTTP %d %s", response.StatusCode, failure.Error)
 	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
 	var receipt domain.ProductAgentSkill
 	if err := decoder.Decode(&receipt); err != nil || receipt.Name != skill.Name || receipt.ProductID != *product || receipt.Version == 0 {
 		return errors.New("skill upload returned an invalid receipt")

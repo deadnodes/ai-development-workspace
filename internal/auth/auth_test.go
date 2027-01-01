@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +23,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
 )
 
@@ -31,6 +34,10 @@ type testIssuer struct {
 	claims           map[string]any
 	mu               sync.Mutex
 	pkceVerified     bool
+	publishUserInfo  bool
+	userinfo         map[string]any
+	userinfoStatus   int
+	userinfoCalls    int
 }
 
 func newIssuer(t *testing.T) *testIssuer {
@@ -45,7 +52,22 @@ func newIssuer(t *testing.T) *testIssuer {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			jsonResponse(w, 200, map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+			metadata := map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}
+			if f.publishUserInfo {
+				metadata["userinfo_endpoint"] = f.server.URL + "/userinfo"
+			}
+			jsonResponse(w, 200, metadata)
+		case "/userinfo":
+			f.userinfoCalls++
+			if r.Header.Get("Authorization") != "Bearer provider-secret-not-persisted" {
+				w.WriteHeader(401)
+				return
+			}
+			if f.userinfoStatus != 0 {
+				w.WriteHeader(f.userinfoStatus)
+				return
+			}
+			jsonResponse(w, 200, f.userinfo)
 		case "/keys":
 			jsonResponse(w, 200, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: "test", Algorithm: "RS256", Use: "sig"}}})
 		case "/token":
@@ -94,8 +116,8 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	badLogin.RemoteAddr = "127.0.0.1:1000"
 	badW := httptest.NewRecorder()
 	m.Wrap(http.NotFoundHandler()).ServeHTTP(badW, badLogin)
-	if badW.Code != 401 {
-		t.Fatalf("bad token status %d", badW.Code)
+	if badW.Code != 401 || !strings.HasPrefix(badW.Header().Get("Content-Type"), "text/html") || !strings.Contains(badW.Body.String(), "Invalid token.") || !strings.Contains(badW.Body.String(), `name="return_to" value="/"`) {
+		t.Fatalf("bad token login: %d %s", badW.Code, badW.Body.String())
 	}
 	root := httptest.NewRequest("GET", c.PublicURL+"/", nil)
 	root.RemoteAddr = "127.0.0.1:1000"
@@ -136,6 +158,16 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	user := parseBody(t, w)
 	if got := user["products"].([]any); len(got) != 1 || got[0] != "p" {
 		t.Fatalf("new user default product scope: %#v", got)
+	}
+	// An explicit empty list is none, never the configured default, for both roles.
+	for _, role := range []string{"member", "admin"} {
+		w = call(t, m, nil, "POST", "/auth/users", `{"name":"none","role":"`+role+`","products":[],"permissions":["read"]}`, cookie, "")
+		if w.Code != 201 || len(parseBody(t, w)["products"].([]any)) != 0 {
+			t.Fatalf("explicit empty product scope for %s: %d %s", role, w.Code, w.Body.String())
+		}
+		if w = call(t, m, nil, "POST", "/auth/keys", `{"name":"none","user_id":"`+parseBody(t, w)["id"].(string)+`","products":["*"],"permissions":["read"]}`, cookie, ""); w.Code != 400 {
+			t.Fatalf("key wider than an empty person %s: %d %s", role, w.Code, w.Body.String())
+		}
 	}
 	id := user["id"].(string)
 	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"key","user_id":"`+id+`","products":["p"],"permissions":["read"],"sign_in":true}`, cookie, "")
@@ -344,6 +376,15 @@ func TestOIDCChecksAndCookieSecurity(t *testing.T) {
 			if w.Code != tc.want {
 				t.Fatalf("got %d: %s", w.Code, w.Body.String())
 			}
+			if tc.want == 401 {
+				want := "invalid_identity"
+				if tc.name == "pkce" {
+					want = "invalid_code"
+				}
+				if body := parseBody(t, w); body["error"] != want || body["login_command"] != nil {
+					t.Fatalf("callback error: %#v", body)
+				}
+			}
 			if tc.want == 303 && !f.pkceVerified {
 				t.Fatal("PKCE not verified")
 			}
@@ -354,6 +395,151 @@ func TestOIDCChecksAndCookieSecurity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type callbackTokenTransport func(*http.Request) (*http.Response, error)
+
+func (f callbackTokenTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOIDCCallbackProviderRefusals(t *testing.T) {
+	c := Config{Mode: "oidc", PublicURL: "https://rcp.example", EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), FilePath: filepath.Join(t.TempDir(), "auth.db")}
+	store, err := openStore(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{config: c, store: store, oauth: oauth2.Config{ClientID: "client", RedirectURL: c.PublicURL + "/auth/callback", Scopes: []string{"openid", "profile", "email"}, Endpoint: oauth2.Endpoint{TokenURL: "https://invalid.example/token"}}}
+	t.Cleanup(func() { _ = m.Close() })
+	startFlow := func() (string, *http.Cookie) {
+		t.Helper()
+		state := randomToken()
+		if err := m.store.update(context.Background(), func(st *authState) error {
+			st.Flows[hash(state)] = loginFlow{Nonce: "nonce", Verifier: "verifier", Expires: time.Now().Add(time.Minute)}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return state, &http.Cookie{Name: flowCookie, Value: state}
+	}
+	tokenCalls := 0
+	client := &http.Client{Transport: callbackTokenTransport(func(*http.Request) (*http.Response, error) {
+		tokenCalls++
+		return nil, http.ErrUseLastResponse
+	})}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	request := func(state, providerError, accept string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		u := "/auth/callback?" + url.Values{
+			"state":             {state},
+			"code":              {"valid"},
+			"error":             {providerError},
+			"error_description": {"<script>secret description</script>"},
+			"error_uri":         {"https://invalid.example/<script>"},
+		}.Encode()
+		r := httptest.NewRequest("GET", "https://rcp.example"+u, nil)
+		r.Header.Set("Accept", accept)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r = r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, client))
+		w := httptest.NewRecorder()
+		m.callback(w, r)
+		return w
+	}
+	state, cookie := startFlow()
+	logs.Reset()
+	w := request("wrong", "invalid_scope", "application/json", cookie)
+	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_state" || logs.Len() != 0 {
+		t.Fatalf("wrong state leaked provider error: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	if w = request("", "invalid_scope", "application/json", cookie); w.Code != 400 || parseBody(t, w)["error"] != "invalid_state" || logs.Len() != 0 {
+		t.Fatalf("missing state leaked provider error: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	if w = request(state, "invalid_scope", "application/json", nil); w.Code != 400 || parseBody(t, w)["error"] != "invalid_state" || logs.Len() != 0 {
+		t.Fatalf("missing cookie leaked provider error: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	missing := "missing-flow"
+	if w = request(missing, "invalid_scope", "application/json", &http.Cookie{Name: flowCookie, Value: missing}); w.Code != 400 || parseBody(t, w)["error"] != "invalid_state" || logs.Len() != 0 {
+		t.Fatalf("missing flow leaked provider error: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	for _, tc := range []struct {
+		providerError, code, title, message, logCode string
+		status                                       int
+	}{
+		{"invalid_scope", "invalid_scope", "Sign-in did not finish", "allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "invalid_scope", 400},
+		{"access_denied", "access_denied", "Sign-in was refused", "refused the sign-in or it was cancelled", "access_denied", 403},
+		{"server_error", "provider_error", "Sign-in did not finish", "administrator can see the error code in the server log", "server_error", 400},
+		{"<script>hostile</script>", "provider_error", "Sign-in did not finish", "administrator can see the error code in the server log", "unrecognized", 400},
+		{strings.Repeat("a", 65), "provider_error", "Sign-in did not finish", "administrator can see the error code in the server log", "unrecognized", 400},
+	} {
+		t.Run(tc.code+"/"+tc.logCode, func(t *testing.T) {
+			state, cookie := startFlow()
+			beforeCalls := tokenCalls
+			logs.Reset()
+			w := request(state, tc.providerError, "text/html", cookie)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.title) || !strings.Contains(w.Body.String(), tc.message) || !strings.Contains(w.Body.String(), tc.code) {
+				t.Fatalf("HTML refusal: %d %s", w.Code, w.Body.String())
+			}
+			for _, c := range w.Result().Cookies() {
+				if c.Name == sessionCookie {
+					t.Fatal("refusal set session cookie")
+				}
+			}
+			if tokenCalls != beforeCalls {
+				t.Fatal("refusal with code called token endpoint")
+			}
+			if !strings.Contains(logs.String(), "error="+tc.logCode) || tc.code == "invalid_scope" && !strings.Contains(logs.String(), "scopes=\"openid profile email\"") || strings.Contains(logs.String(), "secret description") || strings.Contains(logs.String(), tc.providerError) && tc.logCode == "unrecognized" || strings.Contains(w.Body.String(), "<script>") || strings.Contains(w.Body.String(), "secret description") || strings.Contains(w.Body.String(), "hostile") || strings.Contains(w.Body.String(), "error_uri") {
+				t.Fatalf("unsafe refusal output: %s / %s", w.Body.String(), logs.String())
+			}
+			logs.Reset()
+			replay := request(state, tc.providerError, "application/json", cookie)
+			if replay.Code != 400 || parseBody(t, replay)["error"] != "invalid_state" || logs.Len() != 0 {
+				t.Fatalf("flow reused: %d %s", replay.Code, replay.Body.String())
+			}
+		})
+	}
+	state, cookie = startFlow()
+	flowHash := hash(state)
+	if err := m.store.update(context.Background(), func(st *authState) error {
+		flow := st.Flows[flowHash]
+		flow.Expires = time.Now().Add(-time.Minute)
+		st.Flows[flowHash] = flow
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	w = request(state, "invalid_scope", "application/json", cookie)
+	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_state" || logs.Len() != 0 {
+		t.Fatalf("expired state leaked provider error: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	state, cookie = startFlow()
+	logs.Reset()
+	w = request(state, "<script>hostile</script>", "application/json", cookie)
+	if w.Code != 400 || parseBody(t, w)["error"] != "provider_error" || strings.Contains(w.Body.String(), "secret description") || strings.Contains(w.Body.String(), "hostile") || strings.Contains(w.Body.String(), "error_uri") || strings.Contains(logs.String(), state) || strings.Contains(logs.String(), "code=valid") || strings.Contains(logs.String(), "hostile") {
+		t.Fatalf("unsafe JSON refusal: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	state, cookie = startFlow()
+	beforeCalls := tokenCalls
+	logs.Reset()
+	duplicate := "/auth/callback?" + url.Values{"state": {state}, "code": {"valid"}, "error": {"", "invalid_scope"}}.Encode()
+	r := httptest.NewRequest("GET", "https://rcp.example"+duplicate, nil)
+	r.AddCookie(cookie)
+	r = r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, client))
+	w = httptest.NewRecorder()
+	m.callback(w, r)
+	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_scope" || tokenCalls != beforeCalls || !strings.Contains(logs.String(), "error=invalid_scope") {
+		t.Fatalf("later nonempty provider error was bypassed: %d %s %s", w.Code, w.Body.String(), logs.String())
+	}
+	m.oauth.Scopes = []string{"openid", "custom"}
+	state, cookie = startFlow()
+	logs.Reset()
+	w = request(state, "invalid_scope", "application/json", cookie)
+	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_scope" || !strings.Contains(logs.String(), "scopes=\"openid custom\"") {
+		t.Fatalf("configured scopes missing from warning: %d %s %s", w.Code, w.Body.String(), logs.String())
 	}
 }
 func startDevice(t *testing.T, m *Manager, f *testIssuer) map[string]any {
@@ -501,7 +687,8 @@ func TestScopeAndServiceCannotApprove(t *testing.T) {
 	c.Products = []string{"product-a"}
 	c.BootstrapToken = strings.Repeat("b", 40)
 	m := makeManager(t, f, c)
-	for _, body := range []string{`{"name":"bad","scope":"admin"}`, `{"name":"bad","products":["*"]}`, `{"name":"bad","products":["q"]}`} {
+	// Product scope is now checked at approval, after the person is known.
+	for _, body := range []string{`{"name":"bad","scope":"admin"}`} {
 		w := call(t, m, f, "POST", "/auth/device/code", body, nil, "")
 		if w.Code != 400 {
 			t.Fatal("invalid scope accepted")
@@ -590,7 +777,7 @@ func TestPrivatePostgresRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = s.update(ctx, func(st *authState) error {
-		st.Sessions[hash("postgres-session")] = session{Principal: Principal{ID: "test-human", Kind: "human"}, Expires: time.Now().Add(time.Hour)}
+		st.Sessions[hash("postgres-session")] = session{PersonID: "test-human", Expires: time.Now().Add(time.Hour)}
 		return nil
 	})
 	if err != nil {
@@ -605,7 +792,7 @@ func TestPrivatePostgresRestart(t *testing.T) {
 	}
 	defer s.Close()
 	err = s.update(ctx, func(st *authState) error {
-		if st.Sessions[hash("postgres-session")].Principal.ID != "test-human" {
+		if st.Sessions[hash("postgres-session")].PersonID != "test-human" {
 			t.Fatal("session not persisted")
 		}
 		return nil
@@ -670,7 +857,7 @@ func TestBuiltinDisableStoreErrorReturns503(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(WithPrincipal(req.Context(), p))
 	w := httptest.NewRecorder()
-	m.builtinManage(w, req, p, "")
+	m.peopleManage(w, req, p)
 	if w.Code != 503 {
 		t.Fatalf("store failure status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -804,7 +991,11 @@ func TestBuiltinScopedAdminCannotManageInstanceUsers(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		m.builtinManage(w, req, scoped, "")
+		if tc.path == "/auth/keys" {
+			m.builtinManage(w, req, scoped, "")
+		} else {
+			m.peopleManage(w, req, scoped)
+		}
 		if w.Code != 403 {
 			t.Fatalf("scoped admin %s %s returned %d: %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
@@ -885,6 +1076,9 @@ func TestBuiltinSignInRejectsKeyRevokedAfterLookup(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked key login status=%d body=%s", w.Code, w.Body.String())
 	}
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), "Invalid token.") {
+		t.Fatalf("revoked key did not return sign-in form: %s", w.Body.String())
+	}
 	sessions := 0
 	if e = m.store.update(context.Background(), func(st *authState) error { sessions = len(st.Sessions); return nil }); e != nil {
 		t.Fatal(e)
@@ -909,7 +1103,15 @@ func TestBuiltinDeviceCodeDefersProductScopeToApprover(t *testing.T) {
 	approval := httptest.NewRequest("POST", c.PublicURL+"/auth/device/approve", strings.NewReader(`{"user_code":"`+deviceCodeResult["user_code"].(string)+`"}`))
 	approval.Header.Set("Content-Type", "application/json")
 	approval.RemoteAddr = "127.0.0.1:1000"
-	approver := Principal{ID: "human/limited", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+	approver := Principal{ID: "human/limited1", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+	if err := m.store.update(context.Background(), func(st *authState) error {
+		st.Users[approver.ID] = userRecord{ID: approver.ID, Role: approver.Role, Products: approver.Products, Permissions: approver.Permissions}
+		st.Sessions[hash("limited-session")] = session{PersonID: approver.ID, Expires: time.Now().Add(time.Hour)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	approval.AddCookie(&http.Cookie{Name: sessionCookie, Value: "limited-session"})
 	w := httptest.NewRecorder()
 	m.deviceApprove(w, approval, approver)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_scope") {

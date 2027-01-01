@@ -26,8 +26,8 @@ const discoveryBodyLimit = 128 << 10
 // decode JSON, SSE or an error body. A valid JSON prefix is never accepted after
 // silent truncation. Declared oversize is rejected without reading the body.
 type discoveryTransport struct {
-	origin, token string
-	next          http.RoundTripper
+	origin, token, profile string
+	next                   http.RoundTripper
 }
 
 func (t discoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -54,6 +54,12 @@ func (t discoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer response.Body.Close()
 	if response.ContentLength > discoveryBodyLimit {
 		return nil, errors.New("discovery response exceeds 128 KiB")
+	}
+	if response.StatusCode == http.StatusUnauthorized {
+		if message := unauthorizedMessage(response, t.profile, t.token); message != "" {
+			return nil, unauthorizedError{message}
+		}
+		return nil, errors.New("discovery unauthorized")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, discoveryBodyLimit+1))
 	if err != nil || len(data) > discoveryBodyLimit {
@@ -154,7 +160,7 @@ func strictDiscoverySSE(data []byte) ([]byte, error) {
 	return normalized.Bytes(), nil
 }
 
-func discoverProduct(ctx context.Context, endpoint, token string) (string, error) {
+func discoverProduct(ctx context.Context, endpoint, token, profile string) (string, error) {
 	fail := func() (string, error) {
 		return "", errors.New("provide --product-id: bounded Product discovery unavailable, malformed or ambiguous")
 	}
@@ -162,13 +168,21 @@ func discoverProduct(ctx context.Context, endpoint, token string) (string, error
 	defer cancel()
 	transport := &http.Transport{Proxy: nil, DisableCompression: true, MaxResponseHeaderBytes: 16384, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 5 * time.Second}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Timeout: 15 * time.Second, Transport: discoveryTransport{origin: endpoint, token: token, next: transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 15 * time.Second, Transport: discoveryTransport{origin: endpoint, token: token, profile: profile, next: transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "release-control-connect", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint + "/mcp", HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: discoveryBodyLimit}, nil)
 	if err != nil {
+		var unauthorized unauthorizedError
+		if errors.As(err, &unauthorized) {
+			return "", unauthorized
+		}
 		return fail()
 	}
 	defer session.Close()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_state", Arguments: map[string]any{"limit": 2}})
+	var unauthorized unauthorizedError
+	if errors.As(err, &unauthorized) {
+		return "", unauthorized
+	}
 	if err != nil || result == nil || result.IsError || result.StructuredContent == nil {
 		return fail()
 	}

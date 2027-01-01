@@ -151,6 +151,7 @@ func run() error {
 	defer authManager.Close()
 	var store interface {
 		application.Store
+		CountPrivateProducts(context.Context, string) (int, error)
 		Close()
 	}
 	if dbURL != "" {
@@ -171,8 +172,10 @@ func run() error {
 		return err
 	}
 	defer store.Close()
+	authManager.SetPrivateProductCounter(store.CountPrivateProducts)
 	githubProvider := github.New()
 	service := application.NewWithProvider(store, githubProvider)
+	service.ConfigureServiceAgentAttention(authManager)
 	service.ConfigureGitLabProvider(gitlab.New())
 	buildsConfigured := false
 	deliveryConfigured := false

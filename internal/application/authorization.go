@@ -27,14 +27,32 @@ func instanceAdmin(p auth.Principal) bool {
 }
 
 func maySetProductVisibility(ctx context.Context, product *domain.Product) bool {
+	if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && principal.Service {
+		return false
+	}
 	if bootstrapPrincipal(ctx) {
 		return true
 	}
 	if auth.IsLocalAdmin(ctx) {
 		return true
 	}
-	user, _ := auth.PrivateProductViewer(ctx)
-	return user != "" && user == product.Owner
+	if _, authenticated := auth.FromContext(ctx); !authenticated {
+		return false
+	}
+	return workUserMatches(ctx, product.Owner)
+}
+
+// workUserMatches compares stored human ownership with the current effective
+// person and any account ID attached to that person. New writes still use the
+// effective ID returned by principalUser/workUser.
+func workUserMatches(ctx context.Context, storedID string) bool {
+	if storedID == "" {
+		return false
+	}
+	if _, authenticated := auth.FromContext(ctx); authenticated {
+		return auth.PersonIDMatches(ctx, storedID)
+	}
+	return storedID == "local"
 }
 
 // principalUser identifies the human whose work an authenticated agent may take.
@@ -184,7 +202,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 			case domain.UserOrchestrator:
 				return false
 			case domain.ExecutionEvent:
-				if hiddenIdleEvents[item.ID] || item.Type == "work_available" && item.Owner != workUser(ctx) {
+				if hiddenIdleEvents[item.ID] || item.Type == "work_available" && !workUserMatches(ctx, item.Owner) {
 					return false
 				}
 			case domain.Event:
@@ -211,7 +229,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 				if item.Action == "propose_dependency" || item.Action == "decide_dependency" {
 					return visibleEdges[item.EntityID]
 				}
-				if owner := workEventOwners[item.EntityID]; owner != "" && owner != workUser(ctx) {
+				if owner := workEventOwners[item.EntityID]; owner != "" && !workUserMatches(ctx, owner) {
 					return false
 				}
 			}
@@ -358,10 +376,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		if source, target := productByID(st, feature.ProductID), productByID(st, c.ProductID); source != nil && target != nil && source.Visibility == "private" && targetMayReadNonReaders(ctx, st, source, target) {
 			if p, ok := auth.FromContext(ctx); ok {
 				caller := p.ID
-				if p.Kind == "agent" {
+				if p.Kind == "agent" && !p.Service {
 					caller = p.Owner
 				}
-				if caller != source.Owner {
+				// Showing a private Feature to more people is the owner's decision.
+				if caller != source.Owner && (p.Service || !workUserMatches(ctx, source.Owner)) {
 					return missing("feature", c.FeatureID)
 				}
 			}
@@ -392,6 +411,11 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 		return ErrNotFound
 	}
 	if c.Action == "create_product" {
+		if p.Kind == "agent" && p.Service {
+			if visibility, _ := c.Data["visibility"].(string); visibility == "private" {
+				return auth.ErrForbidden
+			}
+		}
 		if pr := productByID(st, c.ID); pr != nil && !productVisibleTo(ctx, pr) {
 			return ErrNotFound
 		}

@@ -147,7 +147,7 @@ func unlinkedGitCommits(st domain.State, productID string, usual map[string]stri
 					"suggested_action": "Ask the agent to attach this commit to a Feature/Integration.",
 				}
 				items[key] = item
-			} else if observedAt, ok := item["observed_at"].(time.Time); ok && observation.ObservedAt.After(observedAt) {
+			} else if observedAt, ok := item["observed_at"].(time.Time); ok && !observation.ObservedAt.Before(observedAt) {
 				item["message"] = commit.Message
 				item["author"] = commit.Author
 				item["url"] = commit.URL

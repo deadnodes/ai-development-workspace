@@ -3877,7 +3877,7 @@ Cancel a queued native worker check job.
 
 **Same operation:** `http_route:GET /api/attention`
 
-Read failed/blocked operations and other product-scoped attention items.
+Read failed/blocked operations and other product-scoped attention items, including service-agent stops for current OIDC administrators.
 
 **When:** Use during resume or after an operation reports an error; open each referenced record for detail.
 
@@ -3885,7 +3885,7 @@ Read failed/blocked operations and other product-scoped attention items.
 
 - `product_id` (string, required): Product scope
 
-**Output:** Attention items with operation/context references.
+**Output:** Attention items with operation/context references; only current OIDC administrators see service-agent stop warnings.
 
 **Errors:**
 
@@ -4830,7 +4830,7 @@ Record a batch of owner-approved, context-validated answers atomically.
 
 **Related:** `list_questions`, `get_dependency_graph`, `next_work`
 
-**Authority:** Only the addressee or their agent may answer. The verdict is caller-supplied, not a server fact check.
+**Authority:** Only the addressee or their personal agent may answer. A service agent gets PERSON_REQUIRED, except that it may close a verified owner action in its own name. The verdict is caller-supplied, not a server fact check.
 
 ### `withdraw_question` — execute_action
 
@@ -4855,7 +4855,7 @@ Withdraw an open question and retain the reason.
 
 **Related:** `list_questions`, `get_dependency_graph`, `next_work`
 
-**Authority:** Only the asker, addressee, or their agents may withdraw.
+**Authority:** Only the asker, addressee, or their personal agents may withdraw. A service agent may withdraw only its own question.
 
 ### `set_idea_promotion` — execute_action
 
@@ -4880,7 +4880,7 @@ Set the Product's agent approval policy.
 
 **Related:** `list_questions`, `get_dependency_graph`, `next_work`
 
-**Authority:** Default ask_owner; agent_allowed does not grant Product access or release rights.
+**Authority:** Default ask_owner; agent_allowed lets agents promote ideas and also accept or reject proposed dependencies without asking. It does not grant Product access or release rights.
 
 ### `request_idea_promotion` — execute_action
 
@@ -6740,6 +6740,7 @@ Record a durable engineering choice and rejected options on a Feature.
 
 - `NOT_FOUND`: Feature or replaced decision is outside the Product or missing.
 - `VALIDATION`: Decision fields exceed bounds or the target was already replaced.
+- `PERSON_REQUIRED`: A service agent may leave decided_by empty or name itself, not a person.
 
 **Example:** `{"action":"record_decision","actor":"agent","feature_id":"FEATURE","data":{"title":"Use Caddy","reason":"Certificates renew automatically","rejected":[{"option":"nginx","reason":"Needs separate certificate setup"}],"paths":["deploy/Caddyfile"]}}`
 
@@ -7057,7 +7058,7 @@ Create up to twenty Features from issue and merge request text with server-owned
 
 Mark a Feature reviewed or not reviewed by the acting identity.
 
-**When:** Use after the person agreed in the chat to the filled Features you showed, never without that, or with reviewed:false to put an earlier Feature into review.
+**When:** Use after the person agreed in the chat to the filled Features you showed, never without that, or with reviewed:false to put an earlier Feature into review. A service agent may only use reviewed:false.
 
 **Inputs:**
 
@@ -7072,6 +7073,7 @@ Mark a Feature reviewed or not reviewed by the acting identity.
 **Errors:**
 
 - `NOT_FOUND`: Feature not found.
+- `PERSON_REQUIRED`: A service agent cannot confirm for a person; the person or their personal agent must do it.
 - `VALIDATION`: Feature was not filled from unlinked work when reviewed is true; reviewed false is refused when a Feature is ready for execution or has an unfinished execution.
 
 **Example:** `{"action":"review_feature","feature_id":"FEATURE","data":{"reviewed":false}}`

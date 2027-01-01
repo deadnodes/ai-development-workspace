@@ -90,6 +90,122 @@ func TestPrivateProductStateAndCommandScope(t *testing.T) {
 	}
 }
 
+func TestServiceAgentProductBoundary(t *testing.T) {
+	store := &memoryStore{domain.EmptyState()}
+	service := New(store)
+	owner := userCtx("human/person000", "human", "", "member")
+	caller := auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/service", Kind: "agent", Service: true, Owner: "human/person000", Role: "member", Products: []string{"*"}, Permissions: []string{"read", "write"}, FormerIDs: []string{"human/account000"}})
+	if _, err := service.Execute(owner, domain.Command{Action: "create_product", ID: "private-p", Data: map[string]any{"name": "Private", "visibility": "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Execute(caller, domain.Command{Action: "create_product", ID: "service-private", Data: map[string]any{"name": "Forbidden", "visibility": "private"}}); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("service agent created a private Product: %v", err)
+	}
+	if _, err := service.Execute(caller, domain.Command{Action: "create_product", ID: "service-shared", Data: map[string]any{"name": "Shared"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.state.Products[1].Owner; got != "human/person000" {
+		t.Fatalf("shared Product owner=%q, want responsible person", got)
+	}
+	if err := store.Update(context.Background(), func(st *domain.State) error {
+		st.Products = append(st.Products, domain.Product{Meta: domain.Meta{ID: "unowned"}, Name: "Unowned", Visibility: "shared"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Execute(caller, domain.Command{Action: "adopt_product_ownership", ProductID: "unowned"}); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("service agent adopted Product ownership: %v", err)
+	}
+	for _, visibility := range []string{"shared", "private"} {
+		_, err := service.ImportWorkspace(caller, "agent/service", WorkspaceConfiguration{Format: "release-control-workspace", Product: domain.Product{Meta: domain.Meta{ID: "import-" + visibility}, Name: "Import", Visibility: visibility}})
+		if !errors.Is(err, auth.ErrForbidden) {
+			t.Fatalf("service agent imported %s Product: %v", visibility, err)
+		}
+	}
+	if _, err := service.Execute(caller, domain.Command{Action: "create_feature", ID: "hidden-f", ProductID: "private-p", Data: map[string]any{"title": "Hidden", "goal": "Hidden"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("service agent wrote responsible person's private Product: %v", err)
+	}
+	if _, err := service.Execute(owner, domain.Command{Action: "add_product_member", ProductID: "private-p", Data: map[string]any{"user_id": "agent/service"}}); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := service.State(caller)
+	if err != nil || len(visible.Products) != 3 {
+		t.Fatalf("explicit service membership visibility: products=%d error=%v", len(visible.Products), err)
+	}
+	for _, command := range []domain.Command{
+		{Action: "set_product_visibility", ProductID: "private-p", Data: map[string]any{"visibility": "shared"}},
+		{Action: "add_product_member", ProductID: "private-p", Data: map[string]any{"user_id": "human/other000"}},
+		{Action: "remove_product_member", ProductID: "private-p", Data: map[string]any{"user_id": "agent/service"}},
+	} {
+		if _, err := service.Execute(caller, command); !errors.Is(err, auth.ErrForbidden) {
+			t.Fatalf("service agent changed private Product via %s: %v", command.Action, err)
+		}
+	}
+}
+
+func TestLinkedPersonRetainsBothPrivateProductIdentities(t *testing.T) {
+	store := &memoryStore{domain.EmptyState()}
+	service := New(store)
+	personID, accountID := "human/person000", "human/account000"
+	person := auth.WithPrincipal(context.Background(), auth.Principal{ID: personID, Kind: "human", Role: "member", Products: []string{"*"}, Permissions: []string{"read", "write"}})
+	account := auth.WithPrincipal(context.Background(), auth.Principal{ID: accountID, Kind: "human", Role: "member", Products: []string{"*"}, Permissions: []string{"read", "write"}})
+	linked := auth.WithPrincipal(context.Background(), auth.Principal{ID: personID, Kind: "human", Role: "member", Products: []string{"*"}, Permissions: []string{"read", "write"}, FormerIDs: []string{accountID}})
+	agent := auth.WithPrincipal(context.Background(), auth.Principal{ID: "agent/key", Owner: personID, Kind: "agent", Role: "member", Products: []string{"*"}, Permissions: []string{"read", "write"}, FormerIDs: []string{accountID}})
+	third := userCtx("human/third0000", "human", "", "member")
+	for _, tc := range []struct {
+		ctx context.Context
+		id  string
+	}{
+		{person, "person-product"}, {account, "account-product"},
+	} {
+		if _, err := service.Execute(tc.ctx, domain.Command{Action: "create_product", ID: tc.id, Data: map[string]any{"name": tc.id, "visibility": "private"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertProducts := func(ctx context.Context, want ...string) {
+		t.Helper()
+		state, err := service.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, product := range state.Products {
+			seen[product.ID] = true
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("visible products %v, want %v", seen, want)
+		}
+		for _, id := range want {
+			if !seen[id] {
+				t.Fatalf("missing visible product %s from %v", id, seen)
+			}
+		}
+	}
+	assertProducts(account, "account-product")
+	assertProducts(linked, "person-product", "account-product")
+	assertProducts(agent, "person-product", "account-product")
+	assertProducts(third)
+	if _, err := service.Execute(linked, domain.Command{Action: "create_product", ID: "new-product", Data: map[string]any{"name": "New", "visibility": "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.state.Products[2].Owner; got != personID {
+		t.Fatalf("new private product owner = %s, want old person ID", got)
+	}
+	if _, err := service.Execute(linked, domain.Command{Action: "set_product_visibility", ProductID: "account-product", Data: map[string]any{"visibility": "shared"}}); err != nil {
+		t.Fatalf("linked person could not manage account-owned product: %v", err)
+	}
+	if _, err := service.Execute(third, domain.Command{Action: "set_product_visibility", ProductID: "person-product", Data: map[string]any{"visibility": "shared"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("third person changed hidden product: %v", err)
+	}
+	// Restore privacy before checking the unlink projection.
+	if _, err := service.Execute(linked, domain.Command{Action: "set_product_visibility", ProductID: "account-product", Data: map[string]any{"visibility": "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	assertProducts(person, "person-product", "new-product")
+	assertProducts(account, "account-product")
+	assertProducts(third)
+}
+
 func TestPrivateProductLifecycleAndOwnerRules(t *testing.T) {
 	m := &memoryStore{domain.EmptyState()}
 	s := New(m)

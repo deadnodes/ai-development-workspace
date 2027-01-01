@@ -23,11 +23,11 @@ func (s *Store) RuntimeFreshness(ctx context.Context, ids []string) (map[string]
 	for i, key := range ids {
 		operations[i], targets[i], _ = strings.Cut(key, "\x00")
 	}
-	user, restricted := auth.PrivateProductViewer(ctx)
+	users, restricted := auth.PrivateProductViewerIDs(ctx)
 	rows, err := s.pool.Query(ctx, `SELECT f.operation_id, f.target, f.observation_id, f.observed_at, f.healthy
 		FROM runtime_observation_freshness f JOIN unnest($1::text[], $2::text[]) AS wanted(operation_id, target) USING (operation_id, target)
 		WHERE NOT $3::boolean OR EXISTS (SELECT 1 FROM records observation JOIN records product ON product.kind='products' AND product.id=observation.product_id
-		WHERE observation.kind='runtime_observations' AND observation.id=f.observation_id AND (NOT $5::boolean OR (`+fmt.Sprintf(privateProductDeniedSQL, "product.", "$4")+`) IS NOT TRUE))`, operations, targets, auth.RequiresExistingProduct(ctx), user, restricted)
+		WHERE observation.kind='runtime_observations' AND observation.id=f.observation_id AND (NOT $5::boolean OR (`+fmt.Sprintf(privateProductDeniedSQL, "product.", "$4")+`) IS NOT TRUE))`, operations, targets, auth.RequiresExistingProduct(ctx), users, restricted)
 	if err != nil {
 		return nil, err
 	}

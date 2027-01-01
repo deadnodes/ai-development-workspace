@@ -6,6 +6,8 @@ For a shared installation, use `RCP_AUTH_MODE=oidc` and the settings in
 [AUTHENTICATION.md](AUTHENTICATION.md). Configure public HTTPS origin, issuer,
 client ID, allowed/admin roles and product grants in installation ConfigMaps;
 provide client secret and the 32-byte auth encryption key through Secrets.
+Keep optional `RCP_AUTH_EMERGENCY_TOKEN` in Secret-backed environment data too;
+leave it unset in normal operation. See [Emergency sign-in](AUTHENTICATION.md#emergency-sign-in).
 The base reads both `release-control-config` ConfigMap and Secret through
 `envFrom`. Keep credentials out of ConfigMaps and Git. `RC_TOKEN` is a legacy
 local-mode option and cannot bypass OIDC. Ingress class and addresses belong
@@ -28,6 +30,8 @@ and switching clients. A PostgreSQL backup includes private encrypted auth
 state; the application JSON backup excludes auth credentials. Preserve the
 external encryption key separately. This task requires real login/MCP and
 restore evidence, not just an HTTP health response.
+
+For the authentication record update, follow [version 2 copy and return steps](AUTHENTICATION.md#update-to-record-version-2-and-return-to-the-old-version).
 
 The shared-token examples below describe the legacy installation mode.
 

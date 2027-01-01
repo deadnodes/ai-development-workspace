@@ -7,24 +7,39 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"releasecontrol/internal/sqlitefile"
 )
 
 var ErrForbidden = errors.New("forbidden")
 
+const EmergencyAdminID = "human/emergency-admin"
+
+func IsEmergencySession(p Principal) bool { return p.Kind == "human" && p.ID == EmergencyAdminID }
+
 type Principal struct {
-	ID          string   `json:"id"`
-	Owner       string   `json:"owner"`
-	Kind        string   `json:"kind"`
-	Role        string   `json:"role"`
-	Products    []string `json:"products"`
-	Permissions []string `json:"permissions"`
+	ID                 string              `json:"id"`
+	Owner              string              `json:"owner"`
+	Kind               string              `json:"kind"`
+	Service            bool                `json:"service,omitempty"`
+	Role               string              `json:"role"`
+	Products           []string            `json:"products"`
+	Permissions        []string            `json:"permissions"`
+	FormerIDs          []string            `json:"-"`
+	AgentAccessWarning *AgentAccessWarning `json:"-"`
+}
+type AgentAccessWarning struct {
+	StopsAt   time.Time `json:"stops_at"`
+	Owner     string    `json:"owner"`
+	SignInURL string    `json:"sign_in_url"`
+	Message   string    `json:"message"`
 }
 type principalKey struct{}
 type localAdminKey struct{}
@@ -49,18 +64,39 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 type Config struct {
 	Mode, PublicURL, IssuerURL, ClientID, ClientSecret string
 	RolesClaim                                         string
-	AllowedRoles, AdminRoles, Products                 []string
+	AllowedRoles, AdminRoles, Products, Scopes         []string
 	EncryptionKey                                      []byte
 	DatabaseURL, FilePath, BootstrapToken              string
+	EmergencyToken                                     string `json:"-"`
 	SessionTTL                                         time.Duration
+	OwnerMaxIdle                                       *time.Duration
 }
+
+func (c Config) String() string       { return "auth.Config{mode=" + c.Mode + "}" }
+func (c Config) GoString() string     { return c.String() }
+func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 func ConfigFromEnv() (Config, error) {
 	return ConfigFromEnvForData(os.Getenv("RCP_DATA_PATH"))
 }
 
 func ConfigFromEnvForData(domainPath string) (Config, error) {
-	c := Config{Mode: os.Getenv("RCP_AUTH_MODE"), PublicURL: os.Getenv("RCP_PUBLIC_URL"), IssuerURL: os.Getenv("RCP_OIDC_ISSUER_URL"), ClientID: os.Getenv("RCP_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("RCP_OIDC_CLIENT_SECRET"), RolesClaim: os.Getenv("RCP_OIDC_ROLES_CLAIM"), AllowedRoles: csv(os.Getenv("RCP_OIDC_ALLOWED_ROLES")), AdminRoles: csv(os.Getenv("RCP_OIDC_ADMIN_ROLES")), Products: csv(os.Getenv("RCP_AUTH_PRODUCTS")), DatabaseURL: os.Getenv("DATABASE_URL"), FilePath: os.Getenv("RCP_AUTH_FILE"), BootstrapToken: os.Getenv("RCP_AUTH_BOOTSTRAP_TOKEN"), SessionTTL: 8 * time.Hour}
+	c := Config{Mode: os.Getenv("RCP_AUTH_MODE"), PublicURL: os.Getenv("RCP_PUBLIC_URL"), IssuerURL: os.Getenv("RCP_OIDC_ISSUER_URL"), ClientID: os.Getenv("RCP_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("RCP_OIDC_CLIENT_SECRET"), RolesClaim: os.Getenv("RCP_OIDC_ROLES_CLAIM"), AllowedRoles: csv(os.Getenv("RCP_OIDC_ALLOWED_ROLES")), AdminRoles: csv(os.Getenv("RCP_OIDC_ADMIN_ROLES")), Products: csv(os.Getenv("RCP_AUTH_PRODUCTS")), DatabaseURL: os.Getenv("DATABASE_URL"), FilePath: os.Getenv("RCP_AUTH_FILE"), BootstrapToken: os.Getenv("RCP_AUTH_BOOTSTRAP_TOKEN"), EmergencyToken: os.Getenv("RCP_AUTH_EMERGENCY_TOKEN"), SessionTTL: 8 * time.Hour}
+	if raw, set := os.LookupEnv("RCP_OIDC_SCOPES"); set {
+		if c.Mode == "builtin" {
+			return c, errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
+		}
+		c.Scopes = strings.Fields(raw)
+		badSeparator := false
+		for _, r := range raw {
+			if unicode.IsSpace(r) && r != ' ' {
+				badSeparator = true
+			}
+		}
+		if badSeparator || len(c.Scopes) == 0 {
+			return c, errors.New("RCP_OIDC_SCOPES must be space-separated printable scopes containing openid")
+		}
+	}
 	if c.Mode == "" {
 		c.Mode = "local"
 		if c.IssuerURL != "" || c.ClientID != "" || c.PublicURL != "" {
@@ -86,6 +122,13 @@ func ConfigFromEnvForData(domainPath string) (Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("RCP_AUTH_SESSION_TTL: %w", err)
 		}
+	}
+	if value := os.Getenv("RCP_AUTH_OWNER_MAX_IDLE"); value != "" {
+		v, err := time.ParseDuration(value)
+		if err != nil {
+			return c, errors.New("RCP_AUTH_OWNER_MAX_IDLE must be a Go duration")
+		}
+		c.OwnerMaxIdle = &v
 	}
 	if (c.Mode == "oidc" || c.Mode == "builtin") && c.DatabaseURL == "" && c.FilePath != "" {
 		if domainPath == "" {
@@ -121,6 +164,40 @@ func csv(s string) []string {
 	return r
 }
 func (c Config) validate() error {
+	if c.EmergencyToken != "" {
+		if c.Mode != "oidc" {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN requires oidc mode")
+		}
+		if len(c.EmergencyToken) < 32 {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must contain at least 32 random characters")
+		}
+		if equal(hash(c.EmergencyToken), hash(c.BootstrapToken)) || equal(hash(c.EmergencyToken), hash(c.ClientSecret)) {
+			return errors.New("RCP_AUTH_EMERGENCY_TOKEN must differ from other credentials")
+		}
+	}
+	if len(c.Scopes) != 0 {
+		seen := map[string]bool{}
+		for _, scope := range c.Scopes {
+			if scope == "" || seen[scope] {
+				return errors.New("RCP_OIDC_SCOPES contains an empty or duplicate scope")
+			}
+			for _, ch := range scope {
+				if ch < '!' || ch > '~' || ch == '"' || ch == '\'' || ch == '\\' {
+					return errors.New("RCP_OIDC_SCOPES contains an invalid scope")
+				}
+			}
+			seen[scope] = true
+		}
+		if !seen["openid"] {
+			return errors.New("RCP_OIDC_SCOPES requires openid")
+		}
+	}
+	if c.Mode != "oidc" && c.OwnerMaxIdle != nil {
+		return errors.New("RCP_AUTH_OWNER_MAX_IDLE is only allowed in oidc mode")
+	}
+	if c.Mode == "oidc" && c.OwnerMaxIdle != nil && *c.OwnerMaxIdle != 0 && (*c.OwnerMaxIdle < 24*time.Hour || *c.OwnerMaxIdle > 8760*time.Hour) {
+		return errors.New("RCP_AUTH_OWNER_MAX_IDLE must be 0 or between 24h and 8760h")
+	}
 	if c.Mode == "local" {
 		return nil
 	}
@@ -141,7 +218,7 @@ func (c Config) validate() error {
 		}
 	}
 	if c.Mode == "builtin" {
-		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
+		if c.IssuerURL != "" || c.ClientID != "" || c.ClientSecret != "" || len(c.Scopes) != 0 || os.Getenv("RCP_OIDC_ROLES_CLAIM") != "" || os.Getenv("RCP_OIDC_ALLOWED_ROLES") != "" || os.Getenv("RCP_OIDC_ADMIN_ROLES") != "" {
 			return errors.New("RCP_OIDC_* variables are not allowed in builtin mode")
 		}
 		if len(c.EncryptionKey) != 32 || len(c.BootstrapToken) < 32 || (c.DatabaseURL == "" && c.FilePath == "") {

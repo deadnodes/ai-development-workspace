@@ -29,6 +29,21 @@ func humanWorkCaller(ctx context.Context) bool {
 	return !authenticated || principal.Kind == "human"
 }
 
+func serviceAgentCaller(ctx context.Context) bool {
+	principal, ok := auth.FromContext(ctx)
+	return ok && principal.Kind == "agent" && principal.Service
+}
+
+// requirePersonsWord refuses service agents where RCP records what a person
+// said. A personal agent relays its owner's chat; a service agent has no chat
+// with a person and may only take the responsible person's work.
+func requirePersonsWord(ctx context.Context) error {
+	if serviceAgentCaller(ctx) {
+		return fmt.Errorf("%w: PERSON_REQUIRED: a service agent cannot answer, decide or confirm for a person; the person or their personal agent must do it", auth.ErrForbidden)
+	}
+	return nil
+}
+
 func workProduct(ctx context.Context, st *domain.State, productID, permission string) (*domain.Product, error) {
 	product := productByID(*st, productID)
 	if product == nil || !productVisibleTo(ctx, product) {
@@ -62,6 +77,13 @@ func questionByID(st *domain.State, questionID string) *domain.Memory {
 
 func questionBlocked(memory domain.Memory) bool {
 	return memory.Kind == "question" && memory.Status == "open" && memory.Question != nil && memory.Question.Blocking
+}
+
+func sameFeatureContent(old, edited *domain.Feature) bool {
+	samePriority := old.Priority == nil && edited.Priority == nil || old.Priority != nil && edited.Priority != nil && *old.Priority == *edited.Priority
+	return samePriority && old.Title == edited.Title && old.Problem == edited.Problem && old.Goal == edited.Goal && old.Context == edited.Context &&
+		old.Owner == edited.Owner && old.Status == edited.Status && slices.Equal(old.Requirements, edited.Requirements) &&
+		slices.Equal(old.Constraints, edited.Constraints) && slices.Equal(old.Repositories, edited.Repositories)
 }
 
 const supersededIdeaReason = "Superseded by a change to the idea revision"
@@ -204,7 +226,7 @@ func askQuestion(ctx context.Context, st *domain.State, c domain.Command, now ti
 			if err := requireIntegrationUser(ctx, child, false); err != nil {
 				return domain.Memory{}, err
 			}
-			if authenticated && (child.Assignee == "" || child.Assignee != workUser(ctx)) {
+			if authenticated && (child.Assignee == "" || !workUserMatches(ctx, child.Assignee)) {
 				return domain.Memory{}, notAssignee(child.Assignee)
 			}
 			execution = executionFor(st, child.ID)
@@ -277,8 +299,17 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 			return nil, err
 		}
 		details := *question.Question
-		if workUser(ctx) != details.AddressedTo {
+		if !workUserMatches(ctx, details.AddressedTo) {
 			return nil, auth.ErrForbidden
+		}
+		// A verified owner action is a checked fact, so a service agent may close
+		// it, but only in its own name.
+		answeredByUser, decidedBy := workUser(ctx), workUser(ctx)
+		if serviceAgentCaller(ctx) {
+			if details.Kind != "owner_action" {
+				return nil, requirePersonsWord(ctx)
+			}
+			answeredByUser, decidedBy = "", c.Actor
 		}
 		if details.Kind == "owner_action" {
 			if principal, ok := auth.FromContext(ctx); ok && principal.Kind == "agent" && (answer.Validation.Verdict != "consistent" || strings.TrimSpace(answer.Validation.Note) == "") {
@@ -333,14 +364,14 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 				return nil, missing("question", question.ID)
 			}
 		}
-		details.Answer = &domain.QuestionAnswer{Text: answer.Text, OptionID: answer.OptionID, AnsweredBy: c.Actor, AnsweredByUser: workUser(ctx), AnsweredAt: now, Validation: answer.Validation, Override: answer.Override}
+		details.Answer = &domain.QuestionAnswer{Text: answer.Text, OptionID: answer.OptionID, AnsweredBy: c.Actor, AnsweredByUser: answeredByUser, AnsweredAt: now, Validation: answer.Validation, Override: answer.Override}
 		question.Question, question.Status, question.UpdatedAt = &details, "answered", now
 		snapshot := *question
 		optionText := ""
 		if optionIndex >= 0 {
 			optionText = fmt.Sprintf("\nSelected option: %s (%s)", details.Options[optionIndex].Label, answer.OptionID)
 		}
-		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, DecidedBy: workUser(ctx), Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
+		st.Memories = append(st.Memories, domain.Memory{Meta: workMeta(c, snapshot.ProductID, snapshot.FeatureID, now), IntegrationID: snapshot.IntegrationID, Kind: "decision", Title: snapshot.Title, Reason: "Answer to question " + snapshot.ID, DecidedBy: decidedBy, Body: fmt.Sprintf("Question: %s\n\n%s\n\nAnswer: %s%s", snapshot.Title, snapshot.Body, answer.Text, optionText)})
 		workAudit(st, snapshot.Meta, "answer_question", c.Actor, now)
 		if details.DecisionFor == "idea_promotion" && answer.OptionID == "approve" {
 			supersedeIdeaDecisions(st, feature(st, snapshot.FeatureID), c.Actor, now)
@@ -369,7 +400,10 @@ func withdrawQuestion(ctx context.Context, st *domain.State, c domain.Command, n
 	}
 	user := workUser(ctx)
 	details := *question.Question
-	if c.Actor != details.AskedBy && (user == "" || user != details.AddressedTo && user != details.AskedByUser) {
+	if c.Actor != details.AskedBy && serviceAgentCaller(ctx) {
+		return domain.Memory{}, requirePersonsWord(ctx)
+	}
+	if c.Actor != details.AskedBy && (user == "" || !workUserMatches(ctx, details.AddressedTo) && !workUserMatches(ctx, details.AskedByUser)) {
 		return domain.Memory{}, auth.ErrForbidden
 	}
 	if question.Status != "open" || strings.TrimSpace(input.Reason) == "" {
@@ -388,5 +422,5 @@ func withdrawQuestion(ctx context.Context, st *domain.State, c domain.Command, n
 // orchestrator cannot approve its own request.
 func isDecisionRelay(ctx context.Context, product *domain.Product, details *domain.QuestionDetails) bool {
 	principal, ok := auth.FromContext(ctx)
-	return ok && product != nil && principal.Kind == "agent" && principal.Owner != "" && principal.Owner == product.Owner && principal.ID != details.AskedBy
+	return ok && product != nil && principal.Kind == "agent" && principal.Owner != "" && workUserMatches(ctx, product.Owner) && principal.ID != details.AskedBy
 }

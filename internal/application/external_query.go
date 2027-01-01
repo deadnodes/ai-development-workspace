@@ -557,7 +557,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			key := mergeRequestKey{repositoryID, mr.ProviderBaseURL, mr.IID}
 			old, ok := latestMR[key]
 			rank := snapshotConnectionRank(&st, mr.RepositoryID, mr.ConnectionRef)
-			if !ok || rank > latestMRRank[key] || rank == latestMRRank[key] && snapshotSeenAt(mr.LastSeenAt, mr.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+			if !ok || rank > latestMRRank[key] || rank == latestMRRank[key] && !snapshotSeenAt(mr.LastSeenAt, mr.ObservedAt).Before(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
 				latestMR[key] = mr
 				latestMRRank[key] = rank
 			}
@@ -594,7 +594,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			key := commitStatusKey{repositoryID, status.ProviderBaseURL, status.SHA}
 			old, ok := latestStatus[key]
 			rank := snapshotConnectionRank(&st, status.RepositoryID, status.ConnectionRef)
-			if !ok || rank > latestStatusRank[key] || rank == latestStatusRank[key] && snapshotSeenAt(status.LastSeenAt, status.ObservedAt).After(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
+			if !ok || rank > latestStatusRank[key] || rank == latestStatusRank[key] && !snapshotSeenAt(status.LastSeenAt, status.ObservedAt).Before(snapshotSeenAt(old.LastSeenAt, old.ObservedAt)) {
 				latestStatus[key] = status
 				latestStatusRank[key] = rank
 			}
@@ -752,7 +752,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			items = retentionAttentionReport(s.evaluateRetention(st, id, time.Now().UTC(), freshness))
 		}
 		for _, question := range st.Memories {
-			if question.ProductID == id && question.Kind == "question" && question.Status == "open" && question.Question != nil && question.Question.AddressedTo == workUser(ctx) {
+			if question.ProductID == id && question.Kind == "question" && question.Status == "open" && question.Question != nil && workUserMatches(ctx, question.Question.AddressedTo) {
 				items = append(items, map[string]any{"id": "question:" + question.ID, "question_id": question.ID, "feature_id": question.FeatureID, "code": "OPEN_QUESTION", "text": question.Title})
 			}
 		}
@@ -934,6 +934,22 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		// Git branch drift is read-only context, not an Operations task. It is
 		// available through get_git_state / the feature graph; a concrete deploy
 		// operation still performs its own freshness and divergence checks.
+		if s.serviceAgentAttention != nil {
+			warnings, err := s.serviceAgentAttention.ServiceAgentAttention(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, warnings...)
+			if provider, ok := s.serviceAgentAttention.(interface {
+				EmergencySignInAttention(context.Context, string) ([]map[string]any, error)
+			}); ok {
+				warnings, err = provider.EmergencySignInAttention(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, warnings...)
+			}
+		}
 		sort.Slice(items, func(i, j int) bool { return items[i]["id"].(string) < items[j]["id"].(string) })
 		return items, nil
 	}
@@ -970,7 +986,7 @@ func (s *Service) listSupervisorOrchestrators(ctx context.Context, productID str
 	}
 	user := workUser(ctx)
 	for _, registration := range authoritative.UserOrchestrators {
-		if registration.UnregisteredAt == nil && registration.UserID == user &&
+		if registration.UnregisteredAt == nil && (registration.UserID == user || workUserMatches(ctx, registration.UserID)) &&
 			(registration.ProductID == productID || registration.ProductID == "") && registrationVisible(&authoritative, registration, productID) {
 			items = append(items, registration.Harness)
 		}

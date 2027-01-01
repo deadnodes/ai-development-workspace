@@ -22,7 +22,7 @@ func (s *SQLiteStore) RuntimeFreshness(ctx context.Context, ids []string) (map[s
 	for i, key := range ids {
 		operations[i], targets[i], _ = strings.Cut(key, "\x00")
 	}
-	user, restricted := auth.PrivateProductViewer(ctx)
+	users, restricted := auth.PrivateProductViewerIDs(ctx)
 	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return nil, err
@@ -31,7 +31,7 @@ func (s *SQLiteStore) RuntimeFreshness(ctx context.Context, ids []string) (map[s
 	rows, err := tx.Query(ctx, `SELECT f.operation_id, f.target, f.observation_id, f.observed_at, f.healthy
 		FROM runtime_observation_freshness f JOIN json_each($1) operations ON f.operation_id=operations.value JOIN json_each($2) targets ON targets.key=operations.key AND f.target=targets.value
 		WHERE NOT $3 OR EXISTS (SELECT 1 FROM records observation JOIN records product ON product.kind='products' AND product.id=observation.product_id
-		WHERE observation.kind='runtime_observations' AND observation.id=f.observation_id AND (NOT $5 OR (`+fmt.Sprintf(sqlitePrivateProductDeniedSQL, "product.", "$4")+`) IS NOT TRUE))`, operations, targets, auth.RequiresExistingProduct(ctx), user, restricted)
+		WHERE observation.kind='runtime_observations' AND observation.id=f.observation_id AND (NOT $5 OR (`+fmt.Sprintf(sqlitePrivateProductDeniedSQL, "product.", "$4")+`) IS NOT TRUE))`, operations, targets, auth.RequiresExistingProduct(ctx), users, restricted)
 	if err != nil {
 		return nil, err
 	}
