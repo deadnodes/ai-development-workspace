@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"log/slog"
@@ -86,7 +87,8 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if c.Mode == "oidc" {
 		if e := m.discover(ctx); e != nil {
 			if c.EmergencyToken == "" || !providerUnavailable(e) {
-				return nil, e
+				// The caller logs this error, so it must not carry the answer.
+				return nil, fmt.Errorf("sign-in provider discovery failed: %s", discoveryFailure(e))
 			}
 			m.lastDiscoveryAttempt = time.Now()
 			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled", "reason", discoveryFailure(e))

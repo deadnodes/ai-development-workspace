@@ -515,8 +515,9 @@ startup requires successful discovery as usual.
 
 Each failed attempt writes one warning with the kind of failure: `timeout`,
 `dns`, `connection`, `certificate`, `http_<code>`, `invalid_document`,
-`issuer_mismatch` or `invalid_configuration`. The answer of the provider and
-the reason are never shown on the page, and the answer is not logged.
+`issuer_mismatch`, `invalid_configuration` or `other`. A refused startup names
+the same kind in its error. The reason is never shown on the page, and the
+answer of the provider is neither shown nor logged.
 
 If the provider fails after RCP has started, `/auth/login` still redirects to
 the provider and shows no link to the emergency sign-in. Operators must know
@@ -536,7 +537,10 @@ the emergency session ends. Then use one of two ways.
 
 **Through the provider.** Give the administrator role (`RCP_OIDC_ADMIN_ROLES`) to
 an account that is not disabled, for example a new one. Sign in with it, open
-the account dialog and enable the others. The mode does not change.
+the account dialog and enable the others. The mode does not change. An
+administrator can enable only people whose Products they have themselves: when
+`RCP_AUTH_PRODUCTS` is not `*`, a new account may be unable to enable an
+administrator of all Products, and then only the second way remains.
 
 **Through builtin mode**, when the roles at the provider are out of reach:
 

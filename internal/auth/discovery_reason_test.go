@@ -54,6 +54,13 @@ func TestEmergencyDiscoveryFailureReasonInLog(t *testing.T) {
 		t.Run(tc.reason, func(t *testing.T) {
 			c := emergencyConfig(t)
 			c.IssuerURL = untrusted.URL
+			refusing := emergencyConfigForPath(c, t)
+			if tc.starts {
+				refusing.EmergencyToken = ""
+			}
+			if _, err := New(oidc.ClientContext(context.Background(), &http.Client{Transport: tc.transport}), refusing); err == nil || err.Error() != "sign-in provider discovery failed: "+tc.reason {
+				t.Fatalf("refused startup: %v", err)
+			}
 			if tc.starts {
 				logs.Reset()
 				m, err := New(oidc.ClientContext(context.Background(), &http.Client{Transport: tc.transport}), c)
