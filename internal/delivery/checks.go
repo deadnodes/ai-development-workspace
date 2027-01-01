@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-// CommitStatusObserver reads bounded pipeline and commit status summaries for an exact SHA.
 // ErrStatusUnavailable says that the connection may not read checks. Callers
 // keep the rest of their observation and record no status.
 var ErrStatusUnavailable = errors.New("commit status is not readable through this connection")
 
+// CommitStatusObserver reads bounded pipeline and commit status summaries for an exact SHA.
 type CommitStatusObserver interface {
 	CommitStatus(context.Context, Connection, string, string) (CommitStatusSummary, error)
 }

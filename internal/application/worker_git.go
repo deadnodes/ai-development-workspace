@@ -282,7 +282,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			if err != nil {
 				return err
 			}
-			st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, Kind: "progress", Title: "GitHub pull requests synchronized", Body: string(body), Session: op.ID})
+			st.Memories = append(st.Memories, domain.Memory{Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, Kind: "progress", Title: "Pull requests synchronized", Body: string(body), Session: op.ID})
 			live := integration(st, in.ID)
 			if live == nil {
 				return invalid("integration removed during observation")

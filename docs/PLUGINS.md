@@ -61,7 +61,7 @@ These parts are agreed for later plugins:
 
 ### Git hosts
 
-A git host is a `ConnectionKind` with `Git` rules: how a repository name is checked and how its web address is built. Its client must implement `delivery.GitHost`: test the connection, list repositories, read branches, compare. Everything else is a small optional interface that core looks for when it needs it: merge requests, commit statuses, history, reviews, builds, GitOps writes, branch and source writes. A read-only host has no stub methods, and a command that needs a missing part answers, for example, `GitLab connections cannot write GitOps`.
+A git host is a `ConnectionKind` with `Git` rules: how a repository name is checked and how its web address is built. Its client must implement `delivery.GitHost`: test the connection, list repositories, read branches and their merge requests, compare. Everything else is a small optional interface that core looks for when it needs it: commit statuses, history, reviews, builds, GitOps writes, branch and source writes. A read-only host has no stub methods, and a command that needs a missing part answers, for example, `GitLab connections cannot write GitOps`.
 
 Core finds the client by the kind of the connection in one place. An empty kind means GitHub, because old connections are stored without one; it is never filled in, since running operations compare stored connections exactly. An unknown kind is an error.
 

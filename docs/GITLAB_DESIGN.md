@@ -4,7 +4,7 @@
 
 The adapter observes source context only. It does not dispatch Jenkins jobs, write GitOps, or manage Terraform/Argo CD. Future integration points are build evidence keyed by repository+SHA (Jenkins), desired-state commit/reconciliation evidence (Argo CD), and external-system/dependency records (Terraform); no new authority is implied here.
 
-The adapter implements the required `delivery.GitHost` (`TestConnection`, `DiscoverRepositories`, `Branches`, `Compare`) and the optional read interfaces it supports. It has no build, GitOps or write methods: core looks for those parts on the client and answers that GitLab connections cannot do it. See [Git hosts](PLUGINS.md#git-hosts).
+The adapter implements the required `delivery.GitHost` (`TestConnection`, `DiscoverRepositories`, `Branches`, `Compare`, `ObserveBranch`, `DiscoverBranchPullRequests`, `ObservePullRequest`) and the optional read interfaces it supports. It has no build, GitOps or write methods: core looks for those parts on the client and answers that GitLab connections cannot do it. See [Git hosts](PLUGINS.md#git-hosts).
 
 Read ports already available: `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The adapter does not implement the writing ports `EnsureRef`, `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
 
