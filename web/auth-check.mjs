@@ -89,6 +89,8 @@ run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p
 run('closeDialog()');
 run("authPrincipal={id:'human/member',kind:'human',role:'member',products:['p'],permissions:['read']};");oidcPaths=[];
 await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));assert.ok(!oidcPaths.includes('/auth/changes'));run('closeDialog()');
+// Class rules such as .hint set display, so without this rule hidden notes stay visible.
+assert.match(fs.readFileSync(new URL('./static/style.css',import.meta.url),'utf8'),/\[hidden\]\{display:none!important\}/);
 // Service agents have their own administrator section and a handover choice before disablement.
 run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p'],permissions:['read','admin']};authMode='oidc';authExpired=false;");
 const soon=new Date(Date.now()+2*86400000).toISOString(),later=new Date(Date.now()+30*86400000).toISOString();
