@@ -35,6 +35,7 @@ func TestNoActionLowersRecordVersion(t *testing.T) {
 
 	f := newIssuer(t)
 	c := configFor(t, f.server.URL)
+	c.EmergencyToken = testEmergencyToken
 	limit := 30 * 24 * time.Hour
 	c.OwnerMaxIdle = &limit
 	m := makeManager(t, f, c)
@@ -63,6 +64,8 @@ func TestNoActionLowersRecordVersion(t *testing.T) {
 		return nil
 	}
 	step(t, m, "GET /auth/login", call(t, m, f, "GET", "/auth/login", "", nil, ""), 302)
+	step(t, m, "GET /auth/emergency", call(t, m, f, "GET", "/auth/emergency", "", nil, ""), 200)
+	step(t, m, "POST /auth/emergency", emergencyPost(m, testEmergencyToken, c.PublicURL, nil), 303)
 	get("/auth/me")
 
 	code := post("/auth/device/code", `{"name":"Robot","scope":"read","products":["p"]}`, 200)

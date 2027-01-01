@@ -929,6 +929,15 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				return nil, err
 			}
 			items = append(items, warnings...)
+			if provider, ok := s.serviceAgentAttention.(interface {
+				EmergencySignInAttention(context.Context, string) ([]map[string]any, error)
+			}); ok {
+				warnings, err = provider.EmergencySignInAttention(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, warnings...)
+			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i]["id"].(string) < items[j]["id"].(string) })
 		return items, nil

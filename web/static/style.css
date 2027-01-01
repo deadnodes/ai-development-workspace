@@ -23,3 +23,8 @@ header .header-actions button { white-space: nowrap; }
 
 .check-label span{overflow-wrap:anywhere;min-width:0}
 [hidden]{display:none!important}
+
+.emergency-notice{margin:16px 38px 0;padding:12px 16px;border-radius:8px;color:var(--amber);background:#fff2d5}
+@media(max-width:720px){.emergency-notice{margin:16px 18px 0}}
+.emergency-session button:not(:is(#identity,#sign-out,#close-dialog,#cancel,#retry,#resume,#pipeline-retry,#pipeline-newer,#pipeline-older,[data-config-tab],[data-graph-tab],[data-graph-repo],[data-graph-env],[data-graph-pr],[data-graph-close],[data-graph-refresh],[data-provider-query],[data-intelligence-preview],[data-load-attention],[data-worker-history],[data-stage-id],[data-copy],[data-copy-link],[data-work-refresh],[data-work-more],[data-workspace="context"],[data-workspace="export"],[data-revoke-agent],[data-service-revoke],[data-orphan-revoke],[data-disable-user],#dialog[data-emergency-stop] #save)){display:none!important}
+.emergency-session :is([data-plugin-connection],label:has([data-plugin-switch]),[data-owner-answers] input,[data-owner-answers] textarea){display:none!important}

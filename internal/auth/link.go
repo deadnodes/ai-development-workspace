@@ -48,6 +48,10 @@ func (m *Manager) linkPerson(w http.ResponseWriter, r *http.Request, p Principal
 			code = c
 			return nil
 		}
+		if q.Account == EmergencyAdminID || q.Person == EmergencyAdminID {
+			code = "emergency_identity"
+			return nil
+		}
 		if q.Account == q.Person {
 			code = "same_account_and_person"
 			return nil
@@ -148,7 +152,7 @@ func linkStatus(code string) int {
 		return 404
 	case "same_account_and_person", "account_is_builtin", "person_is_account", "account_never_signed_in":
 		return 400
-	case "not_administrator", "stale_administrator", "cannot_link_self_to_disabled", "outside_your_products", "administrator_account_required", "account_no_access", "account_disabled":
+	case "not_administrator", "stale_administrator", "cannot_link_self_to_disabled", "outside_your_products", "administrator_account_required", "account_no_access", "account_disabled", "emergency_identity":
 		return 403
 	default:
 		return 409

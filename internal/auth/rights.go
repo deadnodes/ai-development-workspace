@@ -28,6 +28,9 @@ func (m *Manager) linkedAccount(st *authState, person string) string {
 // resolvePerson is the only source of effective person identity and facts.
 // The pointer leaves both persisted user records untouched.
 func (m *Manager) resolvePerson(st *authState, id string) (userRecord, string) {
+	if id == EmergencyAdminID {
+		return userRecord{}, "owner_no_access"
+	}
 	if m.config.Mode == "builtin" && id == "human/admin" {
 		return userRecord{ID: id, Role: "admin", Products: []string{"*"}, ProductsAssigned: true, Permissions: []string{"read", "write", "deploy", "admin"}}, ""
 	}
@@ -107,6 +110,9 @@ func (m *Manager) personRights(st *authState, id string) (userRecord, string) {
 }
 
 func (m *Manager) livingOwner(st *authState, id string) bool {
+	if id == EmergencyAdminID {
+		return false
+	}
 	if m.config.Mode != "oidc" {
 		_, reason := m.personRights(st, id)
 		return reason == ""
@@ -196,6 +202,12 @@ func removeString(items []string, target string) []string {
 }
 
 func (m *Manager) sessionPrincipal(st *authState, s session) Principal {
+	if s.PersonID == EmergencyAdminID {
+		if m.config.Mode != "oidc" || m.config.EmergencyToken == "" || s.EmergencyMAC == "" || !equal(s.EmergencyMAC, m.mac("emergency-session", m.config.EmergencyToken)) {
+			return Principal{}
+		}
+		return Principal{ID: EmergencyAdminID, Owner: EmergencyAdminID, Kind: "human", Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}
+	}
 	if m.config.Mode == "oidc" && builtinPersonID(s.PersonID) || m.config.Mode == "builtin" && !builtinPersonID(s.PersonID) {
 		return Principal{}
 	}

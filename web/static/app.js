@@ -30,7 +30,7 @@ const date = v => v ? new Date(v).toLocaleString() : '';
 const badge = v => `<span class="tag ${esc(v)}">${esc(v === 'ready_for_execution' ? 'Ready for execution' : v === 'idea' ? 'Idea' : v || 'unknown')}</span>`;
 const items = v => list(v).length ? `<ul>${v.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>` : '<span class="muted">None recorded</span>';
 const detail = (label,v) => v && (!Array.isArray(v)||v.length) ? `<dt>${esc(label)}</dt><dd>${Array.isArray(v)?items(v):esc(v)}</dd>` : '';
-const button = (action,label,attrs={}) => `<button class="${action==='delete_product'?'danger-outline':''}" data-action="${action}" ${Object.entries(attrs).map(([k,v])=>`data-${k}="${esc(v)}"`).join(' ')}>${esc(label)}</button>`;
+const button = (action,label,attrs={}) => isEmergencySession()?'':`<button class="${action==='delete_product'?'danger-outline':''}" data-action="${action}" ${Object.entries(attrs).map(([k,v])=>`data-${k}="${esc(v)}"`).join(' ')}>${esc(label)}</button>`;
 const urlProduct = () => new URLSearchParams(location.search || '').get('product');
 let state = {}, productID = urlProduct() || localStorage.getItem('rc-product') || '', currentForm = null, configurationTab = 'topology';
 function persistProductRoute(push=false,hash=location.hash){
@@ -49,10 +49,18 @@ const featureID = () => decodeURIComponent(location.hash.slice(1));
 const selectedFeature = () => list(state.features).find(f=>f.id===featureID());
 const inFeature = name => list(state[name]).filter(x=>x.feature_id===featureID());
 const productItems = name => list(state[name]).filter(x=>x.product_id===productID);
-let authMode='local',authPrincipal=null,authCSRF='',authExpired=false,authName='',authEmail='';
+let authMode='local',authPrincipal=null,authCSRF='',authExpired=false,authName='',authEmail='',authEmergencyUntil='';
+function isEmergencySession(){return authMode==='oidc'&&authPrincipal?.id==='human/emergency-admin';}
+function syncEmergencyNotice(){
+ document.body.classList.toggle('emergency-session',isEmergencySession());
+ let banner=$('#emergency-notice');
+ if(!banner){banner=document.createElement('div');banner.id='emergency-notice';banner.className='emergency-notice';banner.setAttribute('role','status');$('header').insertAdjacentElement('afterend',banner);}
+ banner.hidden=!isEmergencySession();
+ banner.textContent=isEmergencySession()?`Emergency session until ${date(authEmergencyUntil)}. You can look and stop access; nothing else.`:'';
+}
 function browserToken(){return authMode==='oidc'||authMode==='builtin'?null:sessionStorage.getItem('rc-token');}
 function requireSignIn(){
- authExpired=true;authPrincipal=null;authCSRF='';state={};
+ authExpired=true;authPrincipal=null;authCSRF='';authEmergencyUntil='';state={};syncEmergencyNotice();
  if(typeof resetWorkerHistory==='function')resetWorkerHistory();
  if(typeof resetOwnerWork==='function')resetOwnerWork();
  if(typeof resetPluginPages==='function')resetPluginPages();
@@ -67,14 +75,16 @@ function requireSignIn(){
 async function loadIdentity(){
  try{
   const response=await fetch('/auth/me',{credentials:'same-origin',cache:'no-store'});
-  if(response.status===404)return; // Explicit local/legacy mode.
+  if(response.status===404){authMode='local';authPrincipal=null;authEmergencyUntil='';syncEmergencyNotice();return;} // Explicit local/legacy mode.
   const identity=await response.json();
   if(identity.auth_mode==='oidc'||identity.auth_mode==='builtin'){
    authMode=identity.auth_mode;sessionStorage.removeItem('rc-token');
    if(response.status===401){requireSignIn();return;}
    if(!response.ok)throw new Error('Unable to load your session.');
-   authPrincipal=identity.principal;authCSRF=identity.csrf_token||'';authExpired=false;authName=identity.name||'';authEmail=identity.email||'';
+   authPrincipal=identity.principal;authCSRF=identity.csrf_token||'';authExpired=false;authName=identity.name||'';authEmail=identity.email||'';authEmergencyUntil=identity.emergency_expires_at||'';syncEmergencyNotice();
    $('#identity').textContent=authName||authPrincipal?.id||'Account';
+  }else if(identity.auth_mode==='local'){
+   authMode='local';authPrincipal=null;authEmergencyUntil='';syncEmergencyNotice();
   }
  }catch(error){notice('Unable to check your session. Retry with Refresh.',true);}
 }
@@ -288,7 +298,7 @@ async function showAccount(){
  if(authExpired||!authPrincipal){location.assign('/auth/login');return;}
  const oidcAdmin=authMode==='oidc'&&authPrincipal.kind==='human'&&authPrincipal.role==='admin'&&list(authPrincipal.permissions).includes('admin');
  const builtinAdmin=authMode==='builtin'&&authPrincipal.role==='admin'&&list(authPrincipal.products).includes('*');
- currentForm=null;$('#save').disabled=false;$('#save').type='submit';$('#save').onclick=null;$('#dialog-title').textContent='Your account';$('#form-help').textContent='Your identity and permissions are verified by the server.';
+ currentForm=null;$('#dialog').removeAttribute('data-emergency-stop');$('#save').disabled=false;$('#save').type='submit';$('#save').onclick=null;$('#dialog-title').textContent='Your account';$('#form-help').textContent='Your identity and permissions are verified by the server.';
  $('#fields').innerHTML=`<dl>${detail('Name',authName)}${detail('Email',authEmail)}${detail('Identity',authPrincipal.id)}${detail('Role',authPrincipal.role)}${detail('Products',authPrincipal.products)}${detail('Permissions',authPrincipal.permissions)}</dl>${oidcAdmin?'<h3>Service agents</h3><div id="service-agents">Loading service agents…</div>':''}<h3>${authMode==='builtin'?'API keys':'Independent agents'}</h3><div id="account-agents">Loading agents…</div>${oidcAdmin?'<h3>Keys without a living owner</h3><div id="orphan-agents">Loading keys…</div>':''}${authMode==='builtin'?'<button type="button" id="new-key">Create API key</button>':''}${oidcAdmin||builtinAdmin?`<h3>${oidcAdmin?'People':'Users'}</h3><div id="account-users">Loading users…</div>${builtinAdmin?'<button type="button" id="new-user">Create user</button>':''}`:''}${oidcAdmin?'<h3>Changes</h3><div id="account-changes">Loading changes…</div>':''}<button type="button" id="sign-out">Sign out</button>`;
  $('#save').hidden=true;$('#form-error').textContent='';$('#dialog').showModal();
  $('#sign-out').onclick=async()=>{try{await request('/auth/logout',{});closeDialog();requireSignIn();}catch(error){if(!authExpired)$('#form-error').textContent=error.message;}};
@@ -306,7 +316,7 @@ async function showAccount(){
  if(authMode==='oidc'&&oidcAdmin&&result.owner_max_idle_seconds===0)$('#account-agents').insertAdjacentHTML('beforeend','<p>No sign-in limit is set. Agents of a person who has left keep working until an administrator disables that person.</p>');
  const accountAction=async(path,id)=>{try{await request(path,{id});await showAccount();}catch(error){if(!authExpired)$('#form-error').textContent=error.message;}};
  for(const b of document.querySelectorAll('[data-revoke-agent]'))b.onclick=()=>accountAction('/auth/agents/revoke',b.dataset.revokeAgent);
- const form=(title,html,onSubmit,trigger=null)=>{ $('#dialog-title').textContent=title;$('#form-help').textContent='';$('#fields').innerHTML=html;$('#form-error').textContent='';$('#save').hidden=false;$('#save').disabled=false;$('#save').type='button';$('#save').textContent=title;let inFlight=false;$('#save').onclick=async()=>{if(inFlight)return;inFlight=true;$('#save').disabled=true;if(trigger)trigger.disabled=true;try{await onSubmit();if(trigger)trigger.disabled=false;}catch(e){$('#form-error').textContent=e.message;inFlight=false;$('#save').disabled=false;if(trigger)trigger.disabled=false;}};};
+ const form=(title,html,onSubmit,trigger=null)=>{ $('#dialog').removeAttribute('data-emergency-stop');$('#dialog-title').textContent=title;$('#form-help').textContent='';$('#fields').innerHTML=html;$('#form-error').textContent='';$('#save').hidden=false;$('#save').disabled=false;$('#save').type='button';$('#save').textContent=title;let inFlight=false;$('#save').onclick=async()=>{if(inFlight)return;inFlight=true;$('#save').disabled=true;if(trigger)trigger.disabled=true;try{await onSubmit();if(trigger)trigger.disabled=false;}catch(e){$('#form-error').textContent=e.message;inFlight=false;$('#save').disabled=false;if(trigger)trigger.disabled=false;}};};
  const opts=(name,label,value='')=>`<label>${label}<input id="${name}" value="${esc(value)}"></label>`;
  const plainList=value=>list(value).length?list(value).map(esc).join(', '):'none';
  const previewCount=value=>typeof value==='number'?String(value):'unknown';
@@ -358,7 +368,7 @@ async function showAccount(){
  const productName=id=>list(state.products).find(x=>x.id===id)?.name||id;
  const productLabel=u=>!u.products_assigned&&authMode==='oidc'?'default':list(u.products).includes('*')?'all':!list(u.products).length?'none':list(u.products).map(productName).join(', ');
  const allPeople=list(users.users),unlinkedAccounts=allPeople.filter(u=>u.kind==='account'&&!u.linked_account&&u.last_sign_in);
- $('#account-users').innerHTML=allPeople.map(u=>`<div class="row"><strong>${esc(u.id==='human/admin'?'Builtin administrator':u.name||u.id)}</strong>${u.id===authPrincipal.id?' (you)':''}${u.email?` <span class="meta">${esc(u.email)}</span>`:''}<p class="meta">${u.name?`${esc(u.id)} · `:''}${esc(u.role)} · Products: ${esc(productLabel(u))}</p>${oidcAdmin&&(u.kind!=='builtin'||u.linked_account)?`<p class="meta">${u.last_sign_in?`Last sign-in: ${esc(date(u.last_sign_in))}`:'Has not signed in since the update'}</p>`:''}${oidcAdmin&&u.kind==='builtin'?`<p class="meta">${u.linked_account?`Account: ${esc(u.linked_account.name||u.linked_account.id)} · ${esc(u.linked_account.email||'no email')} · ${esc(u.linked_account.id)}`:'No account'}</p>`:''}${u.disabled_at?'<span>Disabled</span> ':''}${u.no_access_at?'<span>No access</span> ':''}${u.id===authPrincipal.id?'':`<button type="button" data-products-user="${esc(u.id)}">Products</button>${u.disabled_at?`<button type="button" data-enable-user="${esc(u.id)}">Enable</button>`:`<button type="button" data-disable-user="${esc(u.id)}">Disable</button>`}${builtinAdmin?`<button type="button" data-user-key="${esc(u.id)}">Issue sign-in key</button>`:''}`}${oidcAdmin&&u.kind==='builtin'?(u.linked_account?`<button type="button" data-unlink-account="${esc(u.linked_account.id)}" data-unlink-person="${esc(u.id)}">Unlink</button>`:`<button type="button" data-link-person="${esc(u.id)}">Link account</button>`):''}</div>`).join('')||'<p class="muted">No people.</p>';
+ $('#account-users').innerHTML=allPeople.map(u=>`<div class="row"><strong>${esc(u.id==='human/admin'?'Builtin administrator':u.name||u.id)}</strong>${u.id===authPrincipal.id?' (you)':''}${u.email?` <span class="meta">${esc(u.email)}</span>`:''}<p class="meta">${u.name?`${esc(u.id)} · `:''}${esc(u.role)} · Products: ${esc(productLabel(u))}</p>${oidcAdmin&&(u.kind!=='builtin'||u.linked_account)?`<p class="meta">${u.last_sign_in?`Last sign-in: ${esc(date(u.last_sign_in))}`:'Has not signed in since the update'}</p>`:''}${oidcAdmin&&u.kind==='builtin'?`<p class="meta">${u.linked_account?`Account: ${esc(u.linked_account.name||u.linked_account.id)} · ${esc(u.linked_account.email||'no email')} · ${esc(u.linked_account.id)}`:'No account'}</p>`:''}${u.disabled_at?'<span>Disabled</span> ':''}${u.no_access_at?'<span>No access</span> ':''}${builtinAdmin&&u.id==='human/admin'?`<p class="meta">This concerns only sign-in through the provider: an account linked to this record cannot sign in there until the record is enabled. The builtin administrator itself works.</p><button type="button" data-enable-user="${esc(u.id)}">Enable</button>`:u.id===authPrincipal.id?'':`<button type="button" data-products-user="${esc(u.id)}">Products</button>${u.disabled_at?`<button type="button" data-enable-user="${esc(u.id)}">Enable</button>`:`<button type="button" data-disable-user="${esc(u.id)}">Disable</button>`}${builtinAdmin?`<button type="button" data-user-key="${esc(u.id)}">Issue sign-in key</button>`:''}`}${oidcAdmin&&u.kind==='builtin'?(u.linked_account?`<button type="button" data-unlink-account="${esc(u.linked_account.id)}" data-unlink-person="${esc(u.id)}">Unlink</button>`:`<button type="button" data-link-person="${esc(u.id)}">Link account</button>`):''}</div>`).join('')||'<p class="muted">No people.</p>';
  if(oidcAdmin){
   const orphaned=agents.filter(a=>!a.service&&!a.revoked_at&&a.owner_living===false);
   $('#orphan-agents').innerHTML=(orphaned.length?'<p class="muted">Link people first: a linked person gets their keys back. Transfer or revoke only what is left.</p>':'')+orphaned.map(a=>`<div class="row"><strong>${esc(a.name||a.id)}</strong><p class="meta">${esc(a.id)} · Owner: ${who(a.owner)}</p><button type="button" data-transfer-agent="${esc(a.id)}">Transfer</button> <button type="button" data-orphan-revoke="${esc(a.id)}">Revoke</button></div>`).join('')||'<p class="muted">No keys without a living owner.</p>';
@@ -376,7 +386,11 @@ async function showAccount(){
   const missing=[...ids].filter(id=>typeof id==='string'&&/^(human|agent)\//.test(id)&&!knownNames.has(id));
   for(let n=0;n<missing.length;n+=200){const batch=missing.slice(n,n+200),answer=await request('/auth/names',{ids:batch});for(const id of batch)knownNames.set(id,answer.names?.[id]||null);}
   const changeValue=(key,value)=>typeof value==='string'&&['person','account','from','to','owner','id'].includes(key)?`${who(value)}${knownNames.get(value)?` (${esc(value)})`:''}`:esc(Array.isArray(value)?value.join(', '):JSON.stringify(value));
-  $('#account-changes').innerHTML=changeRows.map(change=>`<div class="row"><strong>${esc(change.action)}</strong> <span class="meta">${esc(date(change.at))}</span><p class="meta">By ${who(change.by_id)}</p><p>${Object.entries(change.details||{}).map(([key,value])=>`${esc(key)}: ${changeValue(key,value)}`).join(' · ')}</p></div>`).join('')||'<p class="muted">No changes.</p>';
+  $('#account-changes').innerHTML=changeRows.map(change=>{
+   const title=change.action==='emergency_sign_in'?'Emergency sign-in':change.action==='emergency_sign_in_refused'?'Emergency sign-in refused':change.action;
+   const details=change.action==='emergency_sign_in'?`Session ends at ${esc(date(change.details?.session_end))}`:change.action==='emergency_sign_in_refused'?'An invalid emergency token was entered.':Object.entries(change.details||{}).map(([key,value])=>`${esc(key)}: ${changeValue(key,value)}`).join(' · ');
+   return `<div class="row"><strong>${esc(title)}</strong> <span class="meta">${esc(date(change.at))}</span><p class="meta">By ${who(change.by_id)}</p><p>${details}</p></div>`;
+  }).join('')||'<p class="muted">No changes.</p>';
  }
  for(const b of document.querySelectorAll('[data-products-user]'))b.onclick=()=>{
   const user=users.users.find(u=>u.id===b.dataset.productsUser);
@@ -398,7 +412,7 @@ async function showAccount(){
  for(const b of document.querySelectorAll('[data-disable-user]'))b.onclick=()=>{
   const person=allPeople.find(u=>u.id===b.dataset.disableUser),services=oidcAdmin?agents.filter(a=>a.service&&!a.revoked_at&&a.owner===person.id):[];
   if(!services.length)return accountAction('/auth/users/disable',person.id);
-  form('Disable person',`<p>Disabling ${esc(person.name||person.id)} (${esc(person.id)}) stops these service agents at once. Hand them over first if they must continue.</p><ul>${services.map(a=>`<li>${esc(a.name||a.id)} — ${esc(a.purpose||'')} <button type="button" data-disable-handover="${esc(a.id)}">Hand over</button></li>`).join('')}</ul>`,async()=>{await request('/auth/users/disable',{id:person.id});await showAccount();},b);
+  form('Disable person',`<p>Disabling ${esc(person.name||person.id)} (${esc(person.id)}) stops these service agents at once.${isEmergencySession()?'':' Hand them over first if they must continue.'}</p><ul>${services.map(a=>`<li>${esc(a.name||a.id)} — ${esc(a.purpose||'')} <button type="button" data-disable-handover="${esc(a.id)}">Hand over</button></li>`).join('')}</ul>`,async()=>{await request('/auth/users/disable',{id:person.id});await showAccount();},b);$('#dialog').setAttribute('data-emergency-stop','');
   for(const handover of document.querySelectorAll('[data-disable-handover]'))handover.onclick=()=>openTransfer(services.find(a=>a.id===handover.dataset.disableHandover),allPeople,handover);
  };
  for(const b of document.querySelectorAll('[data-enable-user]'))b.onclick=()=>accountAction('/auth/users/enable',b.dataset.enableUser);

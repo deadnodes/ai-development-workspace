@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"log/slog"
@@ -36,6 +37,14 @@ type Manager struct {
 	oauth                 oauth2.Config
 	verifier              *oidc.IDTokenVerifier
 	provider              *oidc.Provider
+	providerMu            sync.RWMutex
+	discoveryMu           sync.Mutex
+	lastDiscoveryAttempt  time.Time
+	discoveryValues       context.Context
+	discoveryTimeout      time.Duration
+	discoveryPause        time.Duration
+	refusalMu             sync.Mutex
+	lastRefusal           time.Time
 	userInfoTimeout       time.Duration
 	limitsMu              sync.Mutex
 	limits                map[string]*rate.Limiter
@@ -71,22 +80,19 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if e := c.validate(); e != nil {
 		return nil, e
 	}
-	m := &Manager{config: c, now: time.Now, userInfoTimeout: 5 * time.Second, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100)}
+	m := &Manager{config: c, now: time.Now, userInfoTimeout: 5 * time.Second, limits: map[string]*rate.Limiter{}, global: rate.NewLimiter(20, 100), discoveryValues: context.WithoutCancel(ctx), discoveryTimeout: 5 * time.Second, discoveryPause: 3 * time.Second}
 	if !m.Enabled() {
 		return m, nil
 	}
 	if c.Mode == "oidc" {
-		provider, e := oidc.NewProvider(ctx, c.IssuerURL)
-		if e != nil {
-			return nil, e
+		if e := m.discover(ctx); e != nil {
+			if c.EmergencyToken == "" || !providerUnavailable(e) {
+				// The caller logs this error, so it must not carry the answer.
+				return nil, fmt.Errorf("sign-in provider discovery failed: %s", discoveryFailure(e))
+			}
+			m.lastDiscoveryAttempt = time.Now()
+			slog.Warn("sign-in provider unavailable at startup; emergency sign-in is enabled", "reason", discoveryFailure(e))
 		}
-		m.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
-		m.provider = provider
-		scopes := c.Scopes
-		if len(scopes) == 0 {
-			scopes = []string{oidc.ScopeOpenID, "profile", "email"}
-		}
-		m.oauth = oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.PublicURL + "/auth/callback", Scopes: scopes}
 	}
 	var e error
 	m.store, e = openStore(ctx, c)
@@ -263,6 +269,13 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			}
 			return
 		}
+		if r.URL.Path == "/auth/emergency" && m.config.Mode == "oidc" && m.config.EmergencyToken != "" {
+			if m.limited(w, r) {
+				return
+			}
+			m.emergencyLogin(w, r)
+			return
+		}
 		if r.URL.Path == "/auth/login" || r.URL.Path == "/auth/callback" || r.URL.Path == "/auth/device/code" || r.URL.Path == "/auth/device/token" {
 			if m.limited(w, r) {
 				return
@@ -307,6 +320,10 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if IsEmergencySession(p) && !emergencyAllowed(r.Method, r.URL.Path) {
+			m.fail(w, http.StatusForbidden, "emergency_session")
+			return
+		}
 		switch r.URL.Path {
 		case "/auth/me":
 			if !method(w, r, "GET", m.Mode()) {
@@ -319,7 +336,11 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			body := map[string]any{"auth_mode": m.Mode(), "principal": p, "user_id": userID}
 			if p.Kind == "human" {
 				if e := m.store.update(r.Context(), func(st *authState) error {
-					if u, reason := m.personRights(st, p.ID); reason == "" {
+					if IsEmergencySession(p) {
+						if s, ok := st.Sessions[hash(raw)]; ok {
+							body["emergency_expires_at"] = s.Expires.UTC().Format(time.RFC3339)
+						}
+					} else if u, reason := m.personRights(st, p.ID); reason == "" {
 						body["name"], body["email"] = u.Name, u.Email
 					}
 					return nil
@@ -373,6 +394,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 		}
 	})
 }
+
 func method(w http.ResponseWriter, r *http.Request, want string, mode ...string) bool {
 	if r.Method == want {
 		return true
@@ -451,6 +473,11 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
+	if e := m.ensureProvider(r.Context()); e != nil {
+		m.providerUnavailablePage(w)
+		return
+	}
+	oauth, _, _ := m.providerSnapshot()
 	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
 	returnTo := r.URL.Query().Get("return_to")
 	u, e := url.Parse(returnTo)
@@ -472,12 +499,13 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCookie(w, flowCookie, state, 10*time.Minute)
-	http.Redirect(w, r, m.oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+	http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, "GET", m.Mode()) {
 		return
 	}
+	oauth, verifier, provider := m.providerSnapshot()
 	state := r.URL.Query().Get("state")
 	cookie, e := r.Cookie(flowCookie)
 	if e != nil || state == "" || len(state) > 128 || !equal(cookie.Value, state) {
@@ -517,7 +545,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		switch providerError {
 		case "invalid_scope":
-			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "error", logCode, "scopes", strings.Join(m.oauth.Scopes, " "))
+			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "error", logCode, "scopes", strings.Join(oauth.Scopes, " "))
 			m.callbackFail(w, r, 400, "invalid_scope")
 		case "access_denied":
 			slog.Warn("sign-in provider refused sign-in", "error", logCode)
@@ -528,9 +556,13 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if provider == nil {
+		m.providerUnavailablePage(w)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	token, e := m.oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
+	token, e := oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(flow.Verifier))
 	if e != nil {
 		m.callbackFail(w, r, 401, "invalid_code")
 		return
@@ -540,7 +572,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		m.callbackFail(w, r, 401, "invalid_identity")
 		return
 	}
-	id, e := m.verifier.Verify(ctx, rawID)
+	id, e := verifier.Verify(ctx, rawID)
 	if e != nil || id.Subject == "" || !equal(id.Nonce, flow.Nonce) {
 		m.callbackFail(w, r, 401, "invalid_identity")
 		return
@@ -553,10 +585,10 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	roles := claimStrings(claims, m.config.RolesClaim)
 	name := cleanProfileText(firstClaim(claims, "name", "preferred_username"))
 	email := cleanProfileText(firstClaim(claims, "email"))
-	if (name == "" || email == "") && m.provider != nil && token.AccessToken != "" {
+	if (name == "" || email == "") && token.AccessToken != "" {
 		infoCtx, infoCancel := context.WithTimeout(ctx, m.userInfoTimeout)
 		defer infoCancel()
-		if info, err := m.provider.UserInfo(infoCtx, oauth2.StaticTokenSource(token)); err == nil && info.Subject == id.Subject {
+		if info, err := provider.UserInfo(infoCtx, oauth2.StaticTokenSource(token)); err == nil && info.Subject == id.Subject {
 			var extra map[string]any
 			if info.Claims(&extra) == nil {
 				if name == "" {

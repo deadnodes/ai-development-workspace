@@ -28,6 +28,7 @@ into the application.
 | `RCP_AUTH_SESSION_TTL` | Human session lifetime, default `8h`, bounded to `1m`–`24h` |
 | `RCP_AUTH_OWNER_MAX_IDLE` | OIDC agent-owner sign-in limit; default `720h`, `0` disables it, otherwise `24h`–`8760h`. Rejected in builtin mode |
 | `RCP_AUTH_BOOTSTRAP_TOKEN` | Required initial administrator token in builtin mode (at least 32 characters); optional service bootstrap credential in OIDC mode |
+| `RCP_AUTH_EMERGENCY_TOKEN` | Optional OIDC-only emergency browser sign-in token; unset or empty disables the route. At least 32 characters, distinct from the bootstrap token and OIDC client secret |
 
 ### Builtin token login
 
@@ -468,6 +469,98 @@ no-browser-session, and private Product restrictions.
     step. Service agents of the person stop at once; hand them over first if they
     must continue. Revoke or transfer keys as appropriate. Unlink cannot undo any
     access that occurred while the wrong link existed.
+
+## Emergency sign-in
+
+Keep emergency sign-in off in normal operation. When preparing for an identity
+provider outage, generate a distinct token with at least 32 random characters
+using a cryptographically secure generator. Store it in the installation's
+secret store with access limited to the operators who may use it. Do not put the
+token in chat, source files, command output, or a public configuration example.
+Set `RCP_AUTH_EMERGENCY_TOKEN` only with `RCP_AUTH_MODE=oidc`; its value must
+differ from `RCP_AUTH_BOOTSTRAP_TOKEN` and `RCP_OIDC_CLIENT_SECRET`. Without a
+value, `/auth/emergency` behaves like an unknown auth route.
+
+Open `/auth/emergency` in a browser and enter the token when an administrator
+must stop access while the provider cannot be reached. The form also works if
+the provider is healthy; an outage cannot be detected reliably. Each successful
+sign-in creates a virtual `human/emergency-admin` browser session for at most
+one hour, or less when `RCP_AUTH_SESSION_TTL` is shorter. Requests do not extend
+it. The usual secure cookie and CSRF protection apply. This identity is not a
+stored person, cannot be linked to a provider account, cannot own a private
+Product, and cannot be a living owner of an agent.
+
+The session reads, disables a person, revokes an agent, denies a device code,
+and signs out. Everything else is refused. Agents keep working with their own
+keys during the outage, so Product work does not need this session. It sees no
+private Product content. Like any administrator, it sees private Product IDs in
+the lists of people and agents, and the shared repository registry, which names
+repositories whose usual Product is private.
+
+Successful sign-ins are recorded in the append-only auth Changes table with
+the session end time. Wrong-token refusals are recorded at most once per minute
+per server process; admitted wrong attempts each produce a warning log. No
+record contains the token. Normal administrators see the entries in Changes
+and receive an `EMERGENCY_SIGN_IN` attention item for seven days after each
+successful sign-in, up to twenty items. Rate-limited attempts use the existing
+response and do not add a Changes row.
+
+With the emergency token configured, an OIDC server may start while provider
+discovery is unavailable and logs a warning. `/auth/login` retries discovery
+on demand, with bounded and spaced attempts; during an outage it returns a
+short 503 page linking to `/auth/emergency`. Normal sign-in resumes after
+discovery succeeds without restarting the server. A provider that responds
+with an issuer mismatch still prevents startup. Without the emergency token,
+startup requires successful discovery as usual.
+
+Each failed attempt writes one warning with the kind of failure: `timeout`,
+`dns`, `connection`, `certificate`, `http_<code>`, `invalid_document`,
+`issuer_mismatch`, `invalid_configuration` or `other`. A refused startup names
+the same kind in its error. The reason is never shown on the page, and the
+answer of the provider is neither shown nor logged.
+
+If the provider fails after RCP has started, `/auth/login` still redirects to
+the provider and shows no link to the emergency sign-in. Operators must know
+the address `/auth/emergency` in advance.
+
+To turn emergency sign-in off, remove `RCP_AUTH_EMERGENCY_TOKEN` from the
+secret store and restart every server replica. Existing emergency sessions
+then fail authentication. Changing the token and restarting likewise ends
+sessions made with the old token. Clearing only a browser cookie signs out that
+browser, but does not turn the route off for others.
+
+### When every administrator is disabled
+
+An emergency session can disable anybody and enable nobody. First stop the
+server, change or remove `RCP_AUTH_EMERGENCY_TOKEN`, and start it again, so that
+the emergency session ends. Then use one of two ways.
+
+**Through the provider.** Give the administrator role (`RCP_OIDC_ADMIN_ROLES`) to
+an account that is not disabled, for example a new one. Sign in with it, open
+the account dialog and enable the others. The mode does not change. An
+administrator can enable only people whose Products they have themselves: when
+`RCP_AUTH_PRODUCTS` is not `*`, a new account may be unable to enable an
+administrator of all Products, and then only the second way remains.
+
+**Through builtin mode**, when the roles at the provider are out of reach:
+
+1. Stop the server and start it with `RCP_AUTH_MODE=builtin`,
+   `RCP_AUTH_BOOTSTRAP_TOKEN` and the same auth storage and encryption key.
+   Remove the `RCP_OIDC_*` settings and `RCP_AUTH_EMERGENCY_TOKEN`; builtin mode
+   refuses them.
+2. Sign in with the bootstrap token and open the account dialog.
+3. Enable the administrator. Links do not apply in builtin mode, so a linked
+   person has two rows, the account and the person: enable both. When the account
+   is linked to the builtin administrator, the second row is **Builtin
+   administrator**. It is shown only while its record is disabled, and enabling
+   is the only change allowed; the change is recorded as `enable`.
+4. Stop the server, restore the `oidc` settings and start it. The administrator
+   signs in through the provider and enables the others.
+
+The builtin administrator and their ordinary keys work in builtin mode whatever
+this record says. Enabling it starts again the service agents for which the
+builtin administrator is responsible, already in builtin mode, and after the
+return to `oidc` also the ordinary keys. Revoke first what must not come back.
 
 ## Auth record versions
 

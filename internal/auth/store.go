@@ -27,6 +27,8 @@ type session struct {
 	PersonID string
 	KeyID    string
 	Expires  time.Time
+	// An older reader sees PersonID without a user row and grants no rights.
+	EmergencyMAC string `json:",omitempty"`
 }
 type agent struct {
 	ID          string     `json:"id"`
@@ -448,6 +450,10 @@ func (st *authState) appendChange(at time.Time, by, action string, details any) 
 
 func logAuthChanges(changes []authChange) {
 	for _, change := range changes {
+		if change.Action == "emergency_sign_in" || change.Action == "emergency_sign_in_refused" {
+			slog.Warn("auth change", "at", change.At, "by_id", change.ByID, "action", change.Action, "details", string(change.Details))
+			continue
+		}
 		slog.Info("auth change", "at", change.At, "by_id", change.ByID, "action", change.Action, "details", string(change.Details))
 	}
 }
@@ -475,6 +481,43 @@ func (s *privateStore) listChanges(ctx context.Context, before int64) ([]authCha
 		return result, rows.Err()
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id,at,by_id,action,details FROM rcp_auth_changes WHERE ($1::bigint=0 OR id<$1) ORDER BY id DESC LIMIT 100`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c authChange
+		if err := rows.Scan(&c.ID, &c.At, &c.ByID, &c.Action, &c.Details); err != nil {
+			return nil, err
+		}
+		result = append(result, c)
+	}
+	return result, rows.Err()
+}
+
+func (s *privateStore) recentEmergencySignIns(ctx context.Context, since time.Time) ([]authChange, error) {
+	result := []authChange{}
+	if s.db != nil {
+		rows, err := s.db.QueryContext(ctx, `SELECT id,at,by_id,action,details FROM rcp_auth_changes WHERE action='emergency_sign_in' AND julianday(at)>=julianday($1) ORDER BY id DESC LIMIT 20`, since.UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c authChange
+			var at, details string
+			if err := rows.Scan(&c.ID, &at, &c.ByID, &c.Action, &details); err != nil {
+				return nil, err
+			}
+			if c.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
+				return nil, err
+			}
+			c.Details = json.RawMessage(details)
+			result = append(result, c)
+		}
+		return result, rows.Err()
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id,at,by_id,action,details FROM rcp_auth_changes WHERE action='emergency_sign_in' AND at >= $1 ORDER BY id DESC LIMIT 20`, since)
 	if err != nil {
 		return nil, err
 	}
