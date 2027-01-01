@@ -528,6 +528,36 @@ then fail authentication. Changing the token and restarting likewise ends
 sessions made with the old token. Clearing only a browser cookie signs out that
 browser, but does not turn the route off for others.
 
+### When every administrator is disabled
+
+An emergency session can disable anybody and enable nobody. First stop the
+server, change or remove `RCP_AUTH_EMERGENCY_TOKEN`, and start it again, so that
+the emergency session ends. Then use one of two ways.
+
+**Through the provider.** Give the administrator role (`RCP_OIDC_ADMIN_ROLES`) to
+an account that is not disabled, for example a new one. Sign in with it, open
+the account dialog and enable the others. The mode does not change.
+
+**Through builtin mode**, when the roles at the provider are out of reach:
+
+1. Stop the server and start it with `RCP_AUTH_MODE=builtin`,
+   `RCP_AUTH_BOOTSTRAP_TOKEN` and the same auth storage and encryption key.
+   Remove the `RCP_OIDC_*` settings and `RCP_AUTH_EMERGENCY_TOKEN`; builtin mode
+   refuses them.
+2. Sign in with the bootstrap token and open the account dialog.
+3. Enable the administrator. Links do not apply in builtin mode, so a linked
+   person has two rows, the account and the person: enable both. When the account
+   is linked to the builtin administrator, the second row is **Builtin
+   administrator**. It is shown only while its record is disabled, and enabling
+   is the only change allowed; the change is recorded as `enable`.
+4. Stop the server, restore the `oidc` settings and start it. The administrator
+   signs in through the provider and enables the others.
+
+The builtin administrator and their ordinary keys work in builtin mode whatever
+this record says. Enabling it starts again the service agents for which the
+builtin administrator is responsible, already in builtin mode, and after the
+return to `oidc` also the ordinary keys. Revoke first what must not come back.
+
 ## Auth record versions
 
 There is one current format. The number only makes an older program refuse a

@@ -35,13 +35,18 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 				return nil
 			}
 			for id := range st.Users {
-				if m.config.Mode == "builtin" && id == "human/admin" {
+				if m.config.Mode == "builtin" && id == "human/admin" && st.Users[id].DisabledAt == nil {
 					continue
 				}
 				if m.config.Mode == "oidc" && !builtinPersonID(id) && st.Links[id].Person != "" {
 					continue
 				}
 				u, _ := m.resolvePerson(st, id)
+				if m.config.Mode == "builtin" && id == "human/admin" {
+					// The builtin administrator works; the stored record is the one
+					// that counts again in oidc mode.
+					u.DisabledAt = st.Users[id].DisabledAt
+				}
 				kind := "account"
 				if builtinPersonID(id) {
 					kind = "builtin"
@@ -126,12 +131,16 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 		if reason != "" {
 			return nil
 		}
-		if target.ID == current.ID {
+		u, ok := st.Users[target.ID]
+		// The bootstrap token may bring back the stored administrator record
+		// after everybody was disabled. Nothing else about it changes here.
+		adminRecord := m.config.Mode == "builtin" && target.ID == "human/admin"
+		recovery := adminRecord && ok && u.DisabledAt != nil && r.URL.Path == "/auth/users/enable"
+		if target.ID == current.ID && !recovery {
 			code = "cannot_change_self"
 			return nil
 		}
-		u, ok := st.Users[target.ID]
-		if !ok {
+		if !ok || adminRecord && !recovery {
 			return nil
 		}
 		found = true
@@ -185,7 +194,7 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			code = "invalid_request"
 			return nil
 		}
-		if r.URL.Path == "/auth/users/disable" || r.URL.Path == "/auth/users/enable" {
+		if !recovery && (r.URL.Path == "/auth/users/disable" || r.URL.Path == "/auth/users/enable") {
 			for key, s := range st.Sessions {
 				if s.PersonID == target.ID || intersects(target.FormerIDs, []string{s.PersonID}) {
 					delete(st.Sessions, key)
@@ -193,6 +202,9 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			}
 		}
 		st.Users[target.ID] = u
+		if recovery {
+			return st.appendChange(m.now(), current.ID, "enable", map[string]any{"id": target.ID})
+		}
 		if IsEmergencySession(current) && disableChanged {
 			return st.appendChange(m.now(), current.ID, "disable", map[string]any{"id": target.ID})
 		}
