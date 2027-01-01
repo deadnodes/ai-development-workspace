@@ -288,7 +288,7 @@ const coreRoutes = `
 / | /mcp | GET /api/agent-kit | GET /api/attention | GET /api/code-sdk/rcp.ts
 GET /api/code/map | GET /api/code/outline | GET /api/code/repositories | GET /api/code/search | GET /api/code/status
 GET /api/commits | GET /api/connections/{id}/repositories | GET /api/context/excerpt | GET /api/context/graph | GET /api/context/search
-GET /api/execution-groups/{id} | GET /api/features/{id}/context | GET /api/features/{id}/graph | GET /api/integrations/{id}/context
+GET /api/execution-groups/{id} | GET /api/features/{id}/branch-state | GET /api/features/{id}/context | GET /api/features/{id}/graph | GET /api/integrations/{id}/context
 GET /api/integrations/{id}/git | GET /api/intelligence-tasks/{id} | GET /api/merge-requests | GET /api/next-work | GET /api/operations/{id}
 GET /api/pipelines | GET /api/plugins | GET /api/products/{id}/configuration | GET /api/products/{id}/context | GET /api/products/{id}/dependency-graph
 GET /api/products/{id}/execution-events | GET /api/products/{id}/executions | GET /api/products/{id}/knowledge/search | GET /api/products/{id}/local-checkouts/{checkout}/git | GET /api/products/{id}/supervisor-orchestrators

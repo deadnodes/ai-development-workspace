@@ -82,6 +82,9 @@ var privateProductReadMatrix = map[string]privateRead{
 	"UIStateFeature": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.UIState(ctx, "", product+"-feature")
 	},
+	"FeatureBranchState": func(ctx context.Context, service *Service, product string) (any, error) {
+		return service.FeatureBranchState(ctx, product+"-feature")
+	},
 	"SearchContext": func(ctx context.Context, service *Service, product string) (any, error) {
 		return service.SearchContext(ctx, domain.ContextSearchRequest{ProductID: product, Query: "fixturekeyword", IncludeCode: true})
 	},
@@ -235,6 +238,7 @@ type privateFixtureStore interface {
 type privateBoundedFixture interface {
 	stateMetadataReader
 	uiStateReader
+	branchStateReader
 	contextRetrievalReader
 	workerHistoryReader
 	RuntimeFreshnessStore
@@ -354,7 +358,9 @@ func seedPrivateReadMatrix(t *testing.T, store privateFixtureStore, workspace st
 			state.IntegrationRevisions = append(state.IntegrationRevisions, domain.IntegrationRevision{Meta: featureMeta("-revision"), IntegrationID: product + "-integration", RepositoryID: product + "-repository", HeadCommit: sha})
 			state.WorkerJobs = append(state.WorkerJobs, domain.WorkerJob{Meta: featureMeta("-job"), OperationID: product + "-operation", IntegrationID: product + "-integration", Status: "SUCCEEDED", RequestKey: product + "-job", Inputs: domain.WorkerInputs{RepositoryID: product + "-repository", RevisionID: product + "-revision", SourceSHA: sha}})
 			state.WorkerAttempts = append(state.WorkerAttempts, domain.WorkerAttempt{Meta: featureMeta("-attempt"), JobID: product + "-job", Fence: 1, Status: "SUCCEEDED"})
-			state.GitObservations = append(state.GitObservations, domain.GitObservation{Meta: meta("-git"), RepositoryID: product + "-repository", Branch: "main", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: strings.Repeat("c", 40), Message: product + " unlinked"}}})
+			state.GitObservations = append(state.GitObservations,
+				domain.GitObservation{Meta: meta("-git"), RepositoryID: product + "-repository", Branch: "main", Status: "unknown", Commits: []delivery.CommitInfo{{SHA: strings.Repeat("c", 40), Message: product + " unlinked"}}},
+				domain.GitObservation{Meta: meta("-branch-git"), IntegrationID: product + "-integration", RepositoryID: product + "-repository", Branch: "work", Status: "ahead", ObservedAt: now})
 			state.MergeRequestObservations = append(state.MergeRequestObservations, domain.MergeRequestObservation{Meta: domain.Meta{ID: product + "-merge-request"}, RegisteredRepositoryID: product + "-repository", IID: 1, Title: product + " merge request", State: "open"})
 			state.BaseCommits = append(state.BaseCommits, domain.BaseCommit{Meta: domain.Meta{ID: product + "-base-commit"}, RegisteredRepositoryID: product + "-repository", Branch: "main", CommitInfo: delivery.CommitInfo{SHA: strings.Repeat("d", 40), Message: product + " base commit"}})
 			state.RepositoryHistorySyncs = append(state.RepositoryHistorySyncs, domain.RepositoryHistorySync{Meta: domain.Meta{ID: product + "-history"}, RegisteredRepositoryID: product + "-repository", Kind: "merge_requests"})
