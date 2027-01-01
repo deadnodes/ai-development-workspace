@@ -126,7 +126,7 @@ func TestIntelligenceActualHTTPMCPAndLocalRestart(t *testing.T) {
 	body, _ = io.ReadAll(r.Body)
 	r.Body.Close()
 	if bytes.Contains(body, []byte("Useful customer wording")) || bytes.Contains(body, []byte("Confidential selected")) {
-		t.Fatal("raw payload leaked in unscoped state export")
+		t.Fatal("raw payload leaked in browser state")
 	}
 	// Actual MCP schema accepts the same typed request and rejects unexpected input.
 	c.Data["request_key"] = "mcp-model-request-02"
