@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 
 const html=fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8');
+const jenkinsModule=await import('./static/plugins/jenkins.js');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 const settle=async()=>{for(let i=0;i<5;i++)await tick();};
 const state={products:[{id:'p',name:'Product'}],features:[{id:'f',product_id:'p',title:'Feature',status:'active'}],integrations:[],repositories:[{id:'r',product_id:'p',name:'repo',role:'APPLICATION'}],environments:[{id:'e',product_id:'p',name:'Dev',cluster:'cluster',namespace:'namespace'}],applications:[],memories:[],projection:{kind:'bounded_browser',product_id:'p',feature_id:'f'}};
@@ -14,8 +15,8 @@ const row=(id,on)=>({id,title:id==='builds'?'Builds':'Delivery',installation_on:
 const rows=(builds,delivery)=>[row('builds',builds),{...row('delivery',delivery),stopped_by:builds?'':'Builds'}];
 const response=(data,status=200)=>({ok:status<400,status,json:async()=>data});
 
-async function browser(catalogue,{pluginReply=null}={}){
- const dom=new JSDOM(html,{url:'http://localhost/?product=p',runScripts:'outside-only'}),w=dom.window,calls=[];
+async function browser(catalogue,{pluginReply=null,url='http://localhost/?product=p',pipelinePage={items:[],profiles:[],environments:[]},jenkins=false}={}){
+ const dom=new JSDOM(html,{url,runScripts:'outside-only'}),w=dom.window,calls=[];
  w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
  w.HTMLDialogElement.prototype.close=function(){this.open=false;};
  let current=catalogue,attentionReply=null;
@@ -24,17 +25,62 @@ async function browser(catalogue,{pluginReply=null}={}){
   if(path.startsWith('/api/ui-state?'))return Promise.resolve(response(state));
   if(path==='/api/statuses')return Promise.resolve(response({}));
   if(path.startsWith('/api/plugins'))return pluginReply?pluginReply(path):Promise.resolve(current?response(current):response({error:'catalogue unavailable'},500));
-  if(path.startsWith('/api/pipelines?'))return Promise.resolve(response({items:[],profiles:[],environments:[]}));
+  if(path.startsWith('/api/pipelines?'))return Promise.resolve(response(pipelinePage));
   if(path.startsWith('/api/attention?'))return attentionReply?attentionReply(path):Promise.resolve(response([]));
   return Promise.resolve(response({}));
  };
+ if(jenkins)w.testImport=()=>Promise.resolve(jenkinsModule);
  const run=code=>vm.runInContext(code,dom.getInternalVMContext());
  for(const name of ['app','settings','owner-work','external','flow','library','workspace','retention','branches','graph','runtime','worker-history','pipelines','live'])run(fs.readFileSync(new URL(`./static/${name}.js`,import.meta.url),'utf8'));
+ if(jenkins)run('importPluginPage=path=>globalThis.testImport(path)');
  await settle();
  w.graphFixture=graph;
  run("featureGraphs.set('f',{data:window.graphFixture,state});");
  const route=async(hash,tab)=>{w.history.replaceState(null,'','/?product=p'+hash);if(tab)run(`configurationTab=${JSON.stringify(tab)}`);run('render()');await settle();return [w.document.querySelector('#main').innerHTML,w.document.querySelector('aside nav').innerHTML];};
  return {dom,w,run,calls,route,setRows(value){current=value;},setAttentionReply(value){attentionReply=value;}};
+}
+
+const pipelineCalls=calls=>calls.filter(path=>path.startsWith('/api/pipelines?'));
+const nextPipelineParams=async(b,act,delay=settle)=>{const count=pipelineCalls(b.calls).length;act();await delay();const next=pipelineCalls(b.calls)[count];assert.ok(next,'control change requests pipelines');return new URL(next,'http://localhost').searchParams;};
+{
+ const b=await browser(rows(true,false),{url:'http://localhost/?product=p&pipeline_env=dev#pipelines',pipelinePage:{items:[],profiles:['repo'],environments:['dev','stage']}});
+ try{
+  const status=b.w.document.querySelector('#pipeline-status');status.value='failed';
+  let params=await nextPipelineParams(b,()=>status.dispatchEvent(new b.w.Event('change',{bubbles:true})));
+  assert.equal(params.get('status'),'failed','status works with Delivery off');
+  const profile=b.w.document.querySelector('#pipeline-profile');profile.value='repo';
+  params=await nextPipelineParams(b,()=>profile.dispatchEvent(new b.w.Event('change',{bubbles:true})));
+  assert.equal(params.get('profile_id'),'repo','repository works with Delivery off');
+  const search=b.w.document.querySelector('#pipeline-search');search.value='branch';
+  params=await nextPipelineParams(b,()=>search.dispatchEvent(new b.w.Event('input',{bubbles:true})),async()=>{await new Promise(resolve=>setTimeout(resolve,330));await settle();});
+  assert.equal(params.get('q'),'branch','search works with Delivery off');
+  assert.equal(b.w.document.querySelector('#pipeline-environment'),null);
+  assert.equal(new URL(b.w.location.href).searchParams.get('pipeline_env'),'dev','hidden filter remains in the address');
+  for(const path of pipelineCalls(b.calls))assert.equal(new URL(path,'http://localhost').searchParams.has('environment_id'),false,'Delivery off hides environment from every request');
+ }finally{b.dom.window.close();}
+}
+{
+ const b=await browser(rows(true,true),{url:'http://localhost/?product=p&pipeline_env=dev#pipelines',pipelinePage:{items:[],profiles:['repo'],environments:['dev','stage']}});
+ try{
+  assert.equal(new URL(pipelineCalls(b.calls)[0],'http://localhost').searchParams.get('environment_id'),'dev','Delivery on applies address environment');
+  const env=b.w.document.querySelector('#pipeline-environment');assert.equal(env.value,'dev');env.value='stage';
+  const params=await nextPipelineParams(b,()=>env.dispatchEvent(new b.w.Event('change',{bubbles:true})));
+  assert.equal(params.get('environment_id'),'stage','environment control changes the request');
+ }finally{b.dom.window.close();}
+}
+{
+ const catalogue=[...rows(false,false),{id:'jenkins',title:'Jenkins',page:'plugins/jenkins.js',installation_on:true,product_on:true,needs:[],commands:[],connection_kinds:[]}];
+ const b=await browser(catalogue,{url:'http://localhost/?product=p#pipelines',jenkins:true,pipelinePage:{items:[],jenkins_builds:[],jenkins_jobs:[]}});
+ try{
+  assert.equal(b.w.document.querySelector('#pipeline-source').value,'jenkins');
+  const job=b.w.document.querySelector('#pipeline-job-path');job.value='folder/job';
+  const params=await nextPipelineParams(b,()=>job.dispatchEvent(new b.w.Event('change',{bubbles:true})));
+  assert.equal(params.get('job_path'),'folder/job','default Jenkins source sends Job path');
+  const address=new URL(b.w.location.href).searchParams;
+  assert.equal(address.get('pipeline_job_path'),'folder/job','default Jenkins source writes Job path to address');
+  assert.equal(address.has('undefined'),false,'address has no undefined parameter');
+  assert.equal(address.has('pipeline_source'),false,'default source needs no address parameter');
+ }finally{b.dom.window.close();}
 }
 
 const on=await browser(rows(true,true)),failed=await browser(null);
