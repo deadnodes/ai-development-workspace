@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {JSDOM} from 'jsdom';
 
 const source=fs.readFileSync(new URL('./static/app.js',import.meta.url),'utf8');
 const start=source.indexOf('const esc =');
@@ -31,4 +32,27 @@ assert.equal(vm.runInContext('calls[3].body.ids.length',context),1);
 vm.runInContext("authMode='local'",context);
 assert.equal(vm.runInContext("who('human/local')",context),'human/local');
 assert.equal(vm.runInContext('calls.length',context),4);
+// Render the feature page, then let the name response update its revision list.
+const page={products:[{id:'p',name:'P'}],features:[{id:'f',product_id:'p',title:'Feature',status:'working'}],integrations:[{id:'i',product_id:'p',feature_id:'f',title:'Integration',status:'working',position:1}],integration_revisions:[{id:'rev-1',integration_id:'i',actor:'agent/reviser',created_at:'2026-01-01T00:00:00Z'}]};
+const pageDOM=new JSDOM(fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8'),{url:'http://localhost/?product=p#f',runScripts:'outside-only',pretendToBeVisual:true});
+const w=pageDOM.window,run=s=>vm.runInContext(s,pageDOM.getInternalVMContext()),tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+const requests=[];let answerNames;
+w.fetch=(path,options={})=>{requests.push({path,options});if(path==='/auth/names')return new Promise(resolve=>{answerNames=resolve;});if(path==='/auth/me')return Promise.resolve({ok:true,status:200,json:async()=>({auth_mode:'oidc',principal:{id:'human/viewer'},name:'Viewer'})});return Promise.resolve({ok:true,status:200,json:async()=>path==='/api/statuses'?{catalog:{},transitions:{}}:page});};
+run(source);await tick();await tick();
+const revision=()=>w.document.querySelector('.revision-label')?.closest('article');
+assert.equal(revision()?.querySelector('.meta').textContent.trim().split(' · ')[0],'agent/reviser');
+assert.ok(requests.some(x=>x.path==='/auth/names'));
+answerNames({ok:true,status:200,json:async()=>({names:{'agent/reviser':{name:'<img src=x>',owner:'human/owner',owner_name:'Owner'}}})});
+await tick();await tick();
+assert.equal(revision()?.querySelector('.meta').textContent.trim().split(' · ')[0],'<img src=x>');
+assert.equal(revision()?.querySelector('.meta [title="agent/reviser"]').textContent,'<img src=x> · Owner');
+assert.equal(revision()?.querySelector('img'),null);
+page.integration_revisions[0].actor='human/missing';run('render()');await tick();answerNames({ok:true,status:200,json:async()=>({names:{}})});await tick();await tick();
+assert.match(revision()?.querySelector('.meta').textContent,/human\/missing/);
+page.integration_revisions[0].actor='human/refused';run('render()');await tick();answerNames({ok:false,status:403,json:async()=>({})});await tick();await tick();
+assert.match(revision()?.querySelector('.meta').textContent,/human\/refused/);
+const nameRequests=requests.filter(x=>x.path==='/auth/names').length;run("authMode='local';render()");await tick();
+assert.match(revision()?.querySelector('.meta').textContent,/human\/refused/);
+assert.equal(requests.filter(x=>x.path==='/auth/names').length,nameRequests);
+pageDOM.window.close();
 console.log('Name page checks passed.');
