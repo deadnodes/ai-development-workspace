@@ -64,11 +64,14 @@ func applyManagedBranch(st *domain.State, c domain.Command, m domain.Meta) (any,
 	return op, m, nil
 }
 func (s *Service) tickManagedBranch(ctx context.Context, op domain.ExternalOperation, token string) error {
-	provider, ok := s.provider.(delivery.RefProvider)
-	if !ok || len(op.Sources) != 1 {
+	if len(op.Sources) != 1 {
 		return s.finish(ctx, op, token, "BLOCKED", "provider cannot create managed refs", nil)
 	}
 	source := op.Sources[0]
+	provider, err := hostPart[delivery.RefProvider](s, source.Connection, "create branches")
+	if err != nil {
+		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
+	}
 	st, err := s.State(ctx)
 	if err != nil {
 		return err
@@ -83,7 +86,11 @@ func (s *Service) tickManagedBranch(ctx context.Context, op domain.ExternalOpera
 		return s.finish(ctx, op, token, "BLOCKED", "connection changed", nil)
 	}
 	if op.Kind == "CREATE_BRANCH" {
-		branches, e := s.provider.Branches(ctx, source.Connection, source.Plan.Repository)
+		host, e := s.gitHost(source.Connection)
+		if e != nil {
+			return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
+		}
+		branches, e := host.Branches(ctx, source.Connection, source.Plan.Repository)
 		if e != nil {
 			return s.finish(ctx, op, token, "FAILED", e.Error(), nil)
 		}

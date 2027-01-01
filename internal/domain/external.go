@@ -2,6 +2,7 @@ package domain
 
 import (
 	"releasecontrol/internal/delivery"
+	"slices"
 	"time"
 )
 
@@ -325,6 +326,35 @@ type ExternalOperation struct {
 	LeaseOwner     string                   `json:"lease_owner,omitempty"`
 	LeaseUntil     time.Time                `json:"lease_until"`
 	FinishedAt     *time.Time               `json:"finished_at,omitempty"`
+}
+
+// Connections lists the connections an operation was planned with. Refreshes
+// record none; they use the current one of their repositories.
+func (op ExternalOperation) Connections() []delivery.Connection {
+	var out []delivery.Connection
+	for _, snap := range op.PreparedDeployments {
+		out = append(out, snap.SourceConnection, snap.GitOpsConnection)
+	}
+	if op.Snapshot != nil {
+		out = append(out, op.Snapshot.SourceConnection, op.Snapshot.GitOpsConnection)
+	}
+	for _, source := range op.Sources {
+		out = append(out, source.Connection)
+	}
+	if op.CheckPublication != nil {
+		out = append(out, op.CheckPublication.Connection)
+	}
+	if op.DevActivation != nil {
+		for _, group := range op.DevActivation.Groups {
+			out = append(out, group.Connection)
+		}
+	}
+	if op.DevRestoration != nil {
+		for _, effect := range op.DevRestoration.Effects {
+			out = append(out, effect.Connection)
+		}
+	}
+	return slices.DeleteFunc(out, func(c delivery.Connection) bool { return c == delivery.Connection{} })
 }
 
 // CheckPublication is a server-frozen destination and bounded provider intent.

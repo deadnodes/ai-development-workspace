@@ -264,7 +264,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 					kinds[kind.Kind] = true
 				}
 				for _, connection := range st.GitHubConnections {
-					if kinds[connection.Config.ProviderKind] {
+					if kinds[connection.Config.Kind()] {
 						row.ExistingConnections = append(row.ExistingConnections, connectionInfo{connection.ID, connection.Name, connection.Config.APIURL, connection.Connected, copyTime(connection.LastTestedAt), connection.LastError})
 					}
 				}

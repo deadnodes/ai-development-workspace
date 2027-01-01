@@ -2,10 +2,15 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
 // CommitStatusObserver reads bounded pipeline and commit status summaries for an exact SHA.
+// ErrStatusUnavailable says that the connection may not read checks. Callers
+// keep the rest of their observation and record no status.
+var ErrStatusUnavailable = errors.New("commit status is not readable through this connection")
+
 type CommitStatusObserver interface {
 	CommitStatus(context.Context, Connection, string, string) (CommitStatusSummary, error)
 }
@@ -16,6 +21,33 @@ type CommitStatusSummary struct {
 	Pipelines []PipelineSummary  `json:"pipelines"`
 	Statuses  []CommitStatusItem `json:"statuses"`
 }
+
+// AggregateStatus reduces normalized statuses of one commit to its state.
+func AggregateStatus(states []string) string {
+	contains := func(want string) bool {
+		for _, state := range states {
+			if state == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, state := range []string{"failed", "running", "pending", "unknown", "canceled", "passed"} {
+		if contains(state) {
+			return state
+		}
+	}
+	if len(states) > 0 && contains("skipped") {
+		for _, state := range states {
+			if state != "skipped" {
+				return "unknown"
+			}
+		}
+		return "skipped"
+	}
+	return "unknown"
+}
+
 type PipelineSummary struct {
 	ID        int64     `json:"id"`
 	URL       string    `json:"url"`

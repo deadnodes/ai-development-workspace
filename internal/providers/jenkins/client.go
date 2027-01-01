@@ -26,8 +26,6 @@ import (
 	"releasecontrol/internal/secretfile"
 )
 
-var ErrUnsupported = errors.New("unsupported Jenkins operation")
-
 const maxResponse = 2 << 20
 
 var imagePattern = regexp.MustCompile(`[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[a-f0-9]{64})?`)
@@ -38,8 +36,6 @@ type Provider struct {
 	caPEM  map[string]string
 	caHTTP map[string]*http.Client
 }
-
-var _ delivery.Provider = (*Provider)(nil)
 
 func New() *Provider { return NewWithClient(nil) }
 func NewWithClient(c *http.Client) *Provider {
@@ -408,31 +404,6 @@ func (p *Provider) ReadJob(ctx context.Context, c delivery.Connection, path, par
 func (p *Provider) TestConnection(ctx context.Context, c delivery.Connection) error {
 	var out map[string]any
 	return p.get(ctx, c, nil, "mode,nodeDescription", &out)
-}
-
-func (p *Provider) DiscoverRepositories(context.Context, delivery.Connection) ([]delivery.RepositoryInfo, error) {
-	return nil, ErrUnsupported
-}
-func (p *Provider) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
-	return nil, ErrUnsupported
-}
-func (p *Provider) Compare(context.Context, delivery.Connection, string, string, string) (delivery.CompareResult, error) {
-	return delivery.CompareResult{}, ErrUnsupported
-}
-func (p *Provider) Dispatch(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.DispatchResult, error) {
-	return delivery.DispatchResult{}, ErrUnsupported
-}
-func (p *Provider) FindRun(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.RunResult, error) {
-	return delivery.RunResult{}, ErrUnsupported
-}
-func (p *Provider) InspectArtifact(context.Context, delivery.Connection, delivery.ArtifactRequest) (delivery.ArtifactResult, error) {
-	return delivery.ArtifactResult{}, ErrUnsupported
-}
-func (p *Provider) ReadGitOps(context.Context, delivery.Connection, delivery.GitOpsRequest) (delivery.GitOpsSnapshot, error) {
-	return delivery.GitOpsSnapshot{}, ErrUnsupported
-}
-func (p *Provider) ApplyGitOps(context.Context, delivery.Connection, delivery.GitOpsApply) (delivery.GitOpsResult, error) {
-	return delivery.GitOpsResult{}, ErrUnsupported
 }
 
 var _ = strconv.Itoa

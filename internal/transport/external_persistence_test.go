@@ -43,6 +43,15 @@ func (f *persistedDeliveryFixture) DiscoverRepositories(context.Context, deliver
 func (f *persistedDeliveryFixture) Branches(context.Context, delivery.Connection, string) ([]delivery.BranchInfo, error) {
 	return []delivery.BranchInfo{{Name: "main", SHA: deliveryBase}, {Name: "feature/work", SHA: deliveryHead}}, nil
 }
+func (f *persistedDeliveryFixture) ObserveBranch(_ context.Context, _ delivery.Connection, _, branch string) (delivery.BranchInfo, error) {
+	return delivery.BranchInfo{Name: branch, SHA: map[string]string{"main": deliveryBase, "feature/work": deliveryHead}[branch]}, nil
+}
+func (f *persistedDeliveryFixture) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
+	return nil, nil
+}
+func (f *persistedDeliveryFixture) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{}, delivery.ErrNotFound
+}
 func (f *persistedDeliveryFixture) Compare(context.Context, delivery.Connection, string, string, string) (delivery.CompareResult, error) {
 	return delivery.CompareResult{BaseSHA: deliveryBase, HeadSHA: deliveryHead, Ahead: 1, Status: "ahead", Commits: []delivery.CommitInfo{{SHA: deliveryHead, Message: "Independent change"}}}, nil
 }

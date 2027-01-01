@@ -1534,68 +1534,6 @@ Create an environment record within a Product.
 
 **Authority:** Creates environment metadata only; does not create a cluster or deploy workloads.
 
-### `create_github_connection` — execute_action
-
-Register a GitHub App installation reference for provider operations.
-
-**When:** Use after creating the GitHub App and installation; pass a secret reference, never the private key value.
-
-**Inputs:**
-
-- `action` (string, required): Exact action name
-- `actor` (string, optional): Attribution
-- `product_id` (string, optional): Optional Product; creates its initial grant when supplied
-- `data` (object, required): Action fields
-- `name` (string, required): Connection label
-- `app_id` (integer, required): Positive GitHub App ID
-- `installation_id` (integer, required): Positive installation ID
-- `owner` (string, required): GitHub owner
-- `private_key_ref` (string, required): env: or file: secret reference
-- `api_url` (string, optional): HTTPS API origin/base; defaults to api.github.com
-- `registry_credential_ref` (string, optional): Rejected; permanent registry credentials are unsupported
-
-**Output:** Instance GitHubConnection record; optional Product grant is recorded separately.
-
-**Errors:**
-
-- `VALIDATION`: Messages include 'name, app_id, installation_id, owner and env:/file: private_key_ref required', 'api_url must be an HTTPS API origin/base', and 'permanent registry credentials are not supported; use the correlated Actions report'; fix configuration and never pass secret material.
-- `NOT_FOUND`: Optional Product ID is unknown; verify scope.
-
-**Example:** `{"action":"create_github_connection","data":{"name":"GitHub","app_id":123,"installation_id":456,"owner":"team","private_key_ref":"file:/run/secrets/github.pem"}}`
-
-**Related:** `grant_connection`, `import_repository`, `configure_component`
-
-**Authority:** Registers a secret reference only; does not validate credentials, grant another Product access, or run provider operations.
-
-### `create_gitlab_connection` — execute_action
-
-Register a read-only GitLab API v4 connection.
-
-**When:** Use with a mounted token file and optional custom CA PEM; pass references only.
-
-**Inputs:**
-
-- `action` (string, required): Exact action name
-- `actor` (string, optional): Attribution
-- `product_id` (string, optional): Optional Product; creates its initial grant
-- `data` (object, required): Action fields
-- `name` (string, optional): Connection label
-- `base_url` (string, optional): GitLab HTTPS base URL
-- `token_ref` (string, optional): file: reference under RCP_SECRET_DIR
-- `ca_ref` (string, optional): Optional file: CA PEM reference
-
-**Output:** Instance GitLab connection; grants and imports are separate commands.
-
-**Errors:**
-
-- `VALIDATION`: Requires a name, safe HTTPS base URL and file references; never pass secret contents.
-
-**Example:** `{"action":"create_gitlab_connection","data":{"name":"GitLab","base_url":"https://gitlab.example","token_ref":"file:/run/secrets/gitlab-token"}}`
-
-**Related:** `grant_connection`, `import_repository`
-
-**Authority:** Stores secret references only; supports read-only repository observations and does not enable MR snapshots or write operations.
-
 ### `deploy_existing_artifact` — execute_action
 
 **Same operation:** `mcp_tool:deploy_existing_artifact`
@@ -2371,6 +2309,68 @@ Record the claimed conflict owner's externally produced resolution commit and ra
 
 **Authority:** Records provenance only; does not edit source, merge, deploy, or imply verification.
 
+### `create_github_connection` — execute_action
+
+Register a GitHub App installation reference for provider operations.
+
+**When:** Use after creating the GitHub App and installation; pass a secret reference, never the private key value.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution
+- `product_id` (string, optional): Optional Product; creates its initial grant when supplied
+- `data` (object, required): Action fields
+- `name` (string, required): Connection label
+- `app_id` (integer, required): Positive GitHub App ID
+- `installation_id` (integer, required): Positive installation ID
+- `owner` (string, required): GitHub owner
+- `private_key_ref` (string, required): env: or file: secret reference
+- `api_url` (string, optional): HTTPS API origin/base; defaults to api.github.com
+- `registry_credential_ref` (string, optional): Rejected; permanent registry credentials are unsupported
+
+**Output:** Instance GitHubConnection record; optional Product grant is recorded separately.
+
+**Errors:**
+
+- `VALIDATION`: Messages include 'name, app_id, installation_id, owner and env:/file: private_key_ref required', 'api_url must be an HTTPS API origin/base', and 'permanent registry credentials are not supported; use the correlated Actions report'; fix configuration and never pass secret material.
+- `NOT_FOUND`: Optional Product ID is unknown; verify scope.
+
+**Example:** `{"action":"create_github_connection","data":{"name":"GitHub","app_id":123,"installation_id":456,"owner":"team","private_key_ref":"file:/run/secrets/github.pem"}}`
+
+**Related:** `grant_connection`, `import_repository`, `configure_component`
+
+**Authority:** Registers a secret reference only; does not validate credentials, grant another Product access, or run provider operations.
+
+### `create_gitlab_connection` — execute_action
+
+Register a read-only GitLab API v4 connection.
+
+**When:** Use with a mounted token file and optional custom CA PEM; pass references only.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution
+- `product_id` (string, optional): Optional Product; creates its initial grant
+- `data` (object, required): Action fields
+- `name` (string, required): Connection label
+- `base_url` (string, required): GitLab HTTPS base URL
+- `token_ref` (string, required): file: reference under RCP_SECRET_DIR
+- `ca_ref` (string, optional): Optional file: CA PEM reference
+
+**Output:** Instance GitLab connection; grants and imports are separate commands.
+
+**Errors:**
+
+- `VALIDATION`: Requires a name, safe HTTPS base URL and file references; never pass secret contents.
+
+**Example:** `{"action":"create_gitlab_connection","data":{"name":"GitLab","base_url":"https://gitlab.example","token_ref":"file:/run/secrets/gitlab-token"}}`
+
+**Related:** `grant_connection`, `import_repository`
+
+**Authority:** Stores secret references only; supports read-only repository observations and does not enable MR snapshots or write operations.
+
 ### `create_jenkins_connection` — execute_action
 
 Register a read-only Jenkins connection.
@@ -2403,9 +2403,9 @@ Poll a product-scoped Jenkins job history.
 
 **Inputs:**
 
-- `product_id` (string, optional): Product scope
-- `connection_id` (string, optional): Granted Jenkins connection
-- `job_path` (string, optional): Jenkins full name, e.g. folder/app
+- `product_id` (string, required): Product scope
+- `connection_id` (string, required): Granted Jenkins connection
+- `job_path` (string, required): Jenkins full name, e.g. folder/app
 - `repository_id` (string, optional): Product repository
 - `image_parameter` (string, optional): Build parameter containing image ref
 
@@ -2429,8 +2429,8 @@ Stop observing a watched Jenkins job and remove its stored build observations.
 
 **Inputs:**
 
-- `product_id` (string, optional): Product scope
-- `job_id` (string, optional): Watched Jenkins job ID
+- `product_id` (string, required): Product scope
+- `job_id` (string, required): Watched Jenkins job ID
 
 **Output:** Job and its build history removed from the active store.
 

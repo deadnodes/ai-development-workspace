@@ -61,7 +61,7 @@ func TestRefreshGitLabLinkedMRDoesNotBlockBranchObservations(t *testing.T) {
 	in := integration(&m.state, "i")
 	in.PullRequests = []domain.PullRequest{{ID: "17", RepositoryID: "source", URL: "https://gitlab.example/team/service/-/merge_requests/17", Status: "open"}}
 	p := &fakeGitLabMRProvider{fakeDelivery: f}
-	s.ConfigureGitLabProvider(p)
+	useGitLab(s, p)
 	exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: "i"})
 	tickNow(t, s, m)
 	if len(m.state.Operations) != 1 || m.state.Operations[0].Status != "SUCCEEDED" {
@@ -79,6 +79,7 @@ func TestGitSnapshotsKeepAttachedRegistryIdentityAfterProjectRename(t *testing.T
 	s, m, f := externalFixture(t)
 	connection(&m.state, "conn").Config.ProviderKind = "gitlab"
 	integration(&m.state, "i").PullRequests = []domain.PullRequest{{ID: "17", RepositoryID: "source", URL: "https://gitlab.example/owner/source/-/merge_requests/17", Status: "open"}}
+	useGitLab(s, &fakeGitLabMRProvider{fakeDelivery: f})
 	registeredID := m.state.Repositories[0].RegisteredRepositoryID
 	f.repositoryName = "owner/renamed-source"
 	if _, err := s.Query(context.Background(), "discover_repositories", "conn"); err != nil {
@@ -87,8 +88,6 @@ func TestGitSnapshotsKeepAttachedRegistryIdentityAfterProjectRename(t *testing.T
 	if registered := registeredRepository(&m.state, "conn", "owner/renamed-source"); registered == nil || registered.ID != registeredID {
 		t.Fatalf("discovery did not rename the registered project in place: %+v", registered)
 	}
-	p := &fakeGitLabMRProvider{fakeDelivery: f}
-	s.ConfigureGitLabProvider(p)
 	exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: "i"})
 	tickNow(t, s, m)
 	if len(m.state.MergeRequestObservations) != 1 || len(m.state.CommitStatusObservations) != 1 {
@@ -180,7 +179,7 @@ func TestGitLabSnapshotsAppendWhenContentReturnsToEarlierValue(t *testing.T) {
 	connection(&m.state, "conn").Config.ProviderKind = "gitlab"
 	integration(&m.state, "i").PullRequests = []domain.PullRequest{{ID: "17", RepositoryID: "source", URL: "https://gitlab.example/team/service/-/merge_requests/17", Status: "open"}}
 	p := &fakeGitLabMRProvider{fakeDelivery: f}
-	s.ConfigureGitLabProvider(p)
+	useGitLab(s, p)
 	refresh := func() {
 		exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: "i"})
 		tickNow(t, s, m)
@@ -228,7 +227,7 @@ func TestGitLabMRAndCommitStatusSnapshotsDeduplicateByContent(t *testing.T) {
 	connection(&m.state, "conn").Config.ProviderKind = "gitlab"
 	integration(&m.state, "i").PullRequests = []domain.PullRequest{{ID: "17", RepositoryID: "source", URL: "https://gitlab.example/team/service/-/merge_requests/17", Status: "open"}}
 	p := &fakeGitLabMRProvider{fakeDelivery: f}
-	s.ConfigureGitLabProvider(p)
+	useGitLab(s, p)
 	refresh := func() {
 		exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: "i"})
 		tickNow(t, s, m)
@@ -282,7 +281,7 @@ func TestGitObservationDedupIsIntegrationScoped(t *testing.T) {
 	second.Position++
 	m.state.Integrations = append(m.state.Integrations, second)
 	p := &fakeGitLabMRProvider{fakeDelivery: f}
-	s.ConfigureGitLabProvider(p)
+	useGitLab(s, p)
 	for _, iid := range []string{"i", "i2"} {
 		exec(t, s, domain.Command{Action: "refresh_integration_git", IntegrationID: iid})
 		tickNow(t, s, m)

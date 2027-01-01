@@ -204,7 +204,7 @@ func (s *Service) executeMainCandidate(ctx context.Context, c domain.Command) (a
 }
 func (s *Service) prepareMainCandidate(st *domain.State, c domain.Command, in domain.MainCandidateRequest, hash string) (domain.ExternalOperation, error) {
 	var empty domain.ExternalOperation
-	if s.externalWorkers == nil || s.provider == nil || nativeQuarantined(st, c.ProductID) {
+	if s.externalWorkers == nil || !s.hasGitHost() || nativeQuarantined(st, c.ProductID) {
 		return empty, invalid("main candidate authority unavailable")
 	}
 	authority, err := mainCandidateAuthority(st, c.ProductID, in)
@@ -298,14 +298,21 @@ func (s *Service) prepareMainCandidate(st *domain.State, c domain.Command, in do
 }
 
 func (s *Service) observeMainCandidate(ctx context.Context, op *domain.ExternalOperation, initial bool) error {
-	observer, ok := s.provider.(delivery.PullRequestObserver)
-	if !ok || op.MainCandidate == nil {
+	if op.MainCandidate == nil {
 		return invalid("merged pull request observer required")
+	}
+	// Commands observe their candidate before an operation is queued.
+	if err := s.view(ctx, func(st *domain.State) error { return s.operationHostOff(st, *op) }); err != nil {
+		return err
 	}
 	for i := range op.MainCandidate.Sources {
 		src := &op.MainCandidate.Sources[i]
 		snap := op.PreparedDeployments[i]
-		branches, err := s.provider.Branches(ctx, snap.SourceConnection, strconv.FormatInt(src.ProviderRepositoryID, 10))
+		host, err := s.gitHost(snap.SourceConnection)
+		if err != nil {
+			return err
+		}
+		branches, err := host.Branches(ctx, snap.SourceConnection, strconv.FormatInt(src.ProviderRepositoryID, 10))
 		if err != nil {
 			return invalid("candidate main observation failed")
 		}
@@ -322,7 +329,7 @@ func (s *Service) observeMainCandidate(ctx context.Context, op *domain.ExternalO
 			if base == head {
 				return nil
 			}
-			v, e := s.provider.Compare(ctx, snap.SourceConnection, snap.BuildRequest.Repository, base, head)
+			v, e := host.Compare(ctx, snap.SourceConnection, snap.BuildRequest.Repository, base, head)
 			if e != nil || v.BaseSHA != base || v.HeadSHA != head || v.Behind != 0 {
 				return invalid("candidate source is not current main ancestry")
 			}
@@ -334,7 +341,7 @@ func (s *Service) observeMainCandidate(ctx context.Context, op *domain.ExternalO
 		selected := false
 		for j := range src.Revisions {
 			r := &src.Revisions[j]
-			pr, e := observer.ObservePullRequest(ctx, snap.SourceConnection, snap.BuildRequest.Repository, r.PullRequestNumber)
+			pr, e := host.ObservePullRequest(ctx, snap.SourceConnection, snap.BuildRequest.Repository, r.PullRequestNumber)
 			if e != nil || pr.Number != r.PullRequestNumber || pr.BaseRepositoryID != src.ProviderRepositoryID || pr.Base != src.MainRef || pr.HeadSHA != r.HeadSHA || pr.Head != r.HeadRef || !strings.EqualFold(pr.State, "merged") || pr.MergedAt.IsZero() || len(pr.MergeSHA) != 40 || !fullSHA.MatchString(pr.MergeSHA) {
 				return invalid("merged main pull request identity mismatch")
 			}

@@ -39,8 +39,7 @@ func (s *Service) SyncReview(ctx context.Context, actor, integrationID, reposito
 	if strings.TrimSpace(actor) == "" || number <= 0 {
 		return nil, invalid("actor and positive pull_request required")
 	}
-	provider, ok := s.provider.(delivery.ReviewProvider)
-	if !ok {
+	if !s.hasGitHost() {
 		return nil, invalid("review provider not configured")
 	}
 	st, err := s.store.Read(ctx)
@@ -66,6 +65,13 @@ func (s *Service) SyncReview(ctx context.Context, actor, integrationID, reposito
 		return nil, invalid("repository outside feature/integration scope")
 	}
 	conn, err := scopedConnection(&st, binding.ConnectionID, in.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.hostOff(&st, conn.Config, in.ProductID); err != nil {
+		return nil, err
+	}
+	provider, err := hostPart[delivery.ReviewProvider](s, conn.Config, "read reviews")
 	if err != nil {
 		return nil, err
 	}

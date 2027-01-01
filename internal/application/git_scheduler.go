@@ -23,7 +23,7 @@ func repositoryGitInventoryRole(role string) bool {
 
 // Active scope is explicit work ownership + bound branches, or an open linked PR.
 // A whole repository registration alone never enables polling.
-func autoGitEligible(st *domain.State, in domain.Integration) bool {
+func (s *Service) autoGitEligible(st *domain.State, in domain.Integration) bool {
 	f := feature(st, in.FeatureID)
 	if f == nil || f.ProductID != in.ProductID || f.Status == "archived" || f.Status == "completed" || in.Status == "released" {
 		return false
@@ -33,8 +33,8 @@ func autoGitEligible(st *domain.State, in domain.Integration) bool {
 		if b == nil || b.ProductID != in.ProductID {
 			return false
 		}
-		_, err := scopedConnection(st, b.ConnectionID, in.ProductID)
-		return err == nil
+		conn, err := scopedConnection(st, b.ConnectionID, in.ProductID)
+		return err == nil && s.hostOff(st, conn.Config, in.ProductID) == nil
 	}
 	for _, p := range in.PullRequests {
 		if (strings.EqualFold(p.Status, "open") || strings.EqualFold(p.Status, "draft")) && validRepo(p.RepositoryID) {
@@ -64,7 +64,7 @@ type gitRefreshPlan struct {
 
 // Planning only borrows state. Replan under the writer lock before appending.
 func (s *Service) scheduleGitPlan(ctx context.Context, now time.Time, interval time.Duration, planner func(*domain.State, time.Time, time.Duration) gitRefreshPlan) error {
-	if interval <= 0 || s.provider == nil {
+	if interval <= 0 || !s.hasGitHost() {
 		return nil
 	}
 	var runnable bool
@@ -97,10 +97,10 @@ func (s *Service) scheduleGitPlan(ctx context.Context, now time.Time, interval t
 }
 
 func (s *Service) ScheduleGitRefresh(ctx context.Context, now time.Time, interval time.Duration) error {
-	return s.scheduleGitPlan(ctx, now, interval, planGitRefresh)
+	return s.scheduleGitPlan(ctx, now, interval, s.planGitRefresh)
 }
 
-func planGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
+func (s *Service) planGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
 	var plan gitRefreshPlan
 	queued := 0
 	active := 0
@@ -125,7 +125,7 @@ func planGitRefresh(st *domain.State, now time.Time, interval time.Duration) git
 		return plan
 	}
 	for _, in := range st.Integrations {
-		if !autoGitEligible(st, in) {
+		if !s.autoGitEligible(st, in) {
 			continue
 		}
 		history := index[in.ID]
@@ -168,10 +168,10 @@ func planGitRefresh(st *domain.State, now time.Time, interval time.Duration) git
 // repository scan is a durable operation and the worker performs the provider
 // calls outside the state transaction.
 func (s *Service) ScheduleRepositoryGitRefresh(ctx context.Context, now time.Time, interval time.Duration) error {
-	return s.scheduleGitPlan(ctx, now, interval, planRepositoryGitRefresh)
+	return s.scheduleGitPlan(ctx, now, interval, s.planRepositoryGitRefresh)
 }
 
-func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
+func (s *Service) planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
 	var plan gitRefreshPlan
 	queued := 0
 	active := 0
@@ -210,7 +210,7 @@ func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Dur
 		if !repositoryGitInventoryRole(binding.Role) || binding.ProductID == "" || seen[binding.ProductID+"/"+binding.RepositoryID] {
 			continue
 		}
-		if _, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err != nil {
+		if conn, err := scopedConnection(st, binding.ConnectionID, binding.ProductID); err != nil || s.hostOff(st, conn.Config, binding.ProductID) != nil {
 			continue
 		}
 		seen[binding.ProductID+"/"+binding.RepositoryID] = true
@@ -253,7 +253,7 @@ func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Dur
 // when background Git observation captures a newer revision. It
 // refreshes every eligible environment in a pass and never touches PROD.
 func (s *Service) ScheduleCompositionRefresh(ctx context.Context, now time.Time, interval time.Duration) error {
-	if interval <= 0 || s.provider == nil {
+	if interval <= 0 || !s.hasGitHost() {
 		return nil
 	}
 	type refreshCommand struct {

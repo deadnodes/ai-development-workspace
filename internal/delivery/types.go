@@ -22,6 +22,19 @@ type Connection struct {
 	APIURL                string `json:"api_url"`
 	RegistryCredentialRef string `json:"registry_credential_ref,omitempty"`
 }
+
+// DefaultHostKind is the host of connections stored without a provider kind.
+const DefaultHostKind = "github"
+
+// Kind names the host. Compare kinds with it and never write the result into
+// Config: running operations compare stored configs exactly.
+func (c Connection) Kind() string {
+	if c.ProviderKind == "" {
+		return DefaultHostKind
+	}
+	return c.ProviderKind
+}
+
 type RepositoryInfo struct {
 	ID            int64  `json:"id"`
 	FullName      string `json:"full_name"`
@@ -122,14 +135,35 @@ type GitOpsResult struct {
 	URL            string `json:"url"`
 	AlreadyApplied bool   `json:"already_applied"`
 }
-type Provider interface {
+
+// GitHost is what core needs from every git host connection. Everything else a
+// host can do is a separate interface that its client may implement.
+type GitHost interface {
+	ScopedGitObserver
+	PullRequestObserver
 	TestConnection(context.Context, Connection) error
 	DiscoverRepositories(context.Context, Connection) ([]RepositoryInfo, error)
 	Branches(context.Context, Connection, string) ([]BranchInfo, error)
 	Compare(context.Context, Connection, string, string, string) (CompareResult, error)
+}
+
+// BuildHost runs workflows and reads their image evidence.
+type BuildHost interface {
 	Dispatch(context.Context, Connection, BuildRequest) (DispatchResult, error)
 	FindRun(context.Context, Connection, BuildRequest) (RunResult, error)
 	InspectArtifact(context.Context, Connection, ArtifactRequest) (ArtifactResult, error)
+}
+
+// GitOpsHost reads and writes image fields in a GitOps repository.
+type GitOpsHost interface {
 	ReadGitOps(context.Context, Connection, GitOpsRequest) (GitOpsSnapshot, error)
 	ApplyGitOps(context.Context, Connection, GitOpsApply) (GitOpsResult, error)
+}
+
+// Provider is the client of the default host. Candidate Dev code still calls it
+// directly; other code asks for the client of its connection.
+type Provider interface {
+	GitHost
+	BuildHost
+	GitOpsHost
 }

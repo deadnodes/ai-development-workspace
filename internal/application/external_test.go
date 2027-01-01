@@ -10,6 +10,7 @@ import (
 
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugins"
 )
 
 type fakeDelivery struct {
@@ -41,6 +42,31 @@ func (f *fakeDelivery) Branches(context.Context, delivery.Connection, string) ([
 		sha = shaHead
 	}
 	return append([]delivery.BranchInfo{{Name: "feature/work", SHA: sha}, {Name: "main", SHA: shaBase}}, f.extraBranches...), nil
+}
+
+// The pull request methods are empty: fakes that need them define their own.
+func (f *fakeDelivery) ObserveBranch(ctx context.Context, c delivery.Connection, repository, branch string) (delivery.BranchInfo, error) {
+	branches, err := f.Branches(ctx, c, repository)
+	for _, b := range branches {
+		if b.Name == branch {
+			return b, nil
+		}
+	}
+	if err == nil {
+		err = delivery.ErrNotFound
+	}
+	return delivery.BranchInfo{}, err
+}
+func (f *fakeDelivery) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
+	return nil, nil
+}
+func (f *fakeDelivery) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{}, delivery.ErrNotFound
+}
+
+// useGitLab gives a test the client of GitLab connections.
+func useGitLab(s *Service, client delivery.GitHost) {
+	s.plugins = plugins.Default(plugins.Config{GitLab: client})
 }
 func (f *fakeDelivery) Compare(_ context.Context, _ delivery.Connection, _ string, base string, _ string) (delivery.CompareResult, error) {
 	f.compareBase = base
@@ -377,7 +403,7 @@ func TestOtherProductArtifactDoesNotGrantSourceProvenance(t *testing.T) {
 func TestGitLabConnectionAndRepositoryLocation(t *testing.T) {
 	s, m := fixture(t)
 	f := &fakeDelivery{repositoryURL: "https://gitlab.example/owner/source.git"}
-	s.ConfigureGitLabProvider(f)
+	useGitLab(s, f)
 	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
 	if _, err := s.Query(context.Background(), "discover_repositories", "gl"); err != nil {
 		t.Fatal(err)
@@ -410,7 +436,7 @@ func TestGitLabConnectionAndRepositoryLocation(t *testing.T) {
 func TestGitLabDiscoveryRetainsPriorCloneURL(t *testing.T) {
 	s, m := fixture(t)
 	f := &fakeDelivery{repositoryURL: "https://gitlab.example/team/service.git"}
-	s.ConfigureGitLabProvider(f)
+	useGitLab(s, f)
 	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl-url", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
 	if _, err := s.Query(context.Background(), "discover_repositories", "gl-url"); err != nil {
 		t.Fatal(err)

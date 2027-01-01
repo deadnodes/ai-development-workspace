@@ -50,7 +50,7 @@ func TestPluginUpgradeDefaultsAndExplicitChoicesSQLite(t *testing.T) {
 		t.Fatalf("choice not durable: %+v %v", st.PluginChoices, err)
 	}
 	ids, err := New(store).ActivePlugins(ctx)
-	if err != nil || len(ids) != 1 || ids[0].ID != "jenkins" {
+	if err != nil || len(ids) != 3 || ids[2].ID != "jenkins" {
 		t.Fatalf("reopened plugin set = %v, %v", ids, err)
 	}
 }
@@ -67,7 +67,8 @@ func testPluginUpgradeChoices(t *testing.T, store Store) {
 	check := func(want bool) {
 		t.Helper()
 		ids, err := s.ActivePlugins(ctx)
-		if err != nil || (len(ids) > 0) != want {
+		// Git hosts are on in every installation.
+		if err != nil || len(ids) < 2 || (len(ids) > 2) != want {
 			t.Fatalf("plugin set = %v, want on %v: %v", ids, want, err)
 		}
 	}

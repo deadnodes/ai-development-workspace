@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugin"
 	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/providers/jira"
 )
@@ -80,7 +81,7 @@ func TestJiraPluginCommandGrantAndRead(t *testing.T) {
 				t.Fatalf("test connection: %v", e)
 			}
 			exec(t, s, domain.Command{Action: "create_feature", ID: "f", ProductID: "p", Data: map[string]any{"title": "Feature", "goal": "Goal", "jira_keys": []string{"PROJ-1", "PROJ-2"}, "jira_issues": []any{map[string]any{"key": "PROJ-2", "title": "Agent title"}}}})
-			p := s.PluginCatalog()[1]
+			p := jiraOf(s)
 			if e := p.Jobs[0].Run(context.Background(), s); e != nil {
 				t.Fatal(e)
 			}
@@ -145,7 +146,7 @@ func TestJiraProviderErrorsStaySafeInJobStatus(t *testing.T) {
 			exec(t, s, domain.Command{Action: "set_plugin", Data: map[string]any{"plugin_id": "jira", "enabled": true}})
 			exec(t, s, domain.Command{Action: "create_jira_connection", ID: "c", ProductID: "p", Data: map[string]any{"name": "Issues", "base_url": server.URL, "kind": "cloud", "email_ref": "file:" + filepath.Join(root, "email"), "token_ref": "file:" + filepath.Join(root, "token"), "ca_ref": "file:" + filepath.Join(root, "ca")}})
 			exec(t, s, domain.Command{Action: "create_feature", ID: "f", ProductID: "p", Data: map[string]any{"title": "Feature", "goal": "Goal", "jira_keys": []string{"PROJ-1"}}})
-			p := s.PluginCatalog()[1]
+			p := jiraOf(s)
 			s.runPluginJob(context.Background(), p, p.Jobs[0])
 			listing, e := s.Plugins(pluginAdminContext(), "")
 			if e != nil {
@@ -208,7 +209,7 @@ func TestJiraAnswerIsDroppedWhenAccessEndsDuringRequest(t *testing.T) {
 			exec(t, s, domain.Command{Action: "create_jira_connection", ID: "c", ProductID: "p", Data: map[string]any{"name": "Issues", "base_url": "https://jira.example.com", "kind": "server", "token_ref": "file:/run/secrets/jira"}})
 			exec(t, s, domain.Command{Action: "create_feature", ID: "f", ProductID: "p", Data: map[string]any{"title": "Feature", "goal": "Goal", "jira_keys": []string{"PROJ-1"}}})
 			events := len(m.state.Events)
-			if e := s.PluginCatalog()[1].Jobs[0].Run(context.Background(), s); e != nil {
+			if e := jiraOf(s).Jobs[0].Run(context.Background(), s); e != nil {
 				t.Fatal(e)
 			}
 			saved := len(feature(&m.state, "f").JiraIssues) > 0 && len(m.state.Events) > events
@@ -218,4 +219,9 @@ func TestJiraAnswerIsDroppedWhenAccessEndsDuringRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func jiraOf(s *Service) plugin.Plugin {
+	p, _ := s.pluginByID("jira")
+	return p
 }

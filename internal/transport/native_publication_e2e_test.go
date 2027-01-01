@@ -455,6 +455,9 @@ func (f *nativePRFixture) ObserveBranch(ctx context.Context, _ delivery.Connecti
 func (f *nativePRFixture) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
 	return nil, nil
 }
+func (f *nativePRFixture) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{}, delivery.ErrNotFound
+}
 func (f *nativePRFixture) VerifyComposedSource(ctx context.Context, _ delivery.Connection, p delivery.SourcePlan, r delivery.SourceResult) error {
 	if err := ctx.Err(); err != nil {
 		return err

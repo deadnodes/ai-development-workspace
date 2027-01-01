@@ -55,7 +55,6 @@ type Service struct {
 	codeMemory              *memoryCodeIndexes
 	executionDefaults       *buildconfig.Config
 	provider                delivery.Provider
-	gitlabProvider          delivery.Provider
 	plugins                 []plugin.Plugin
 	pluginRuntime           *pluginRuntime
 	workerID                string
@@ -63,19 +62,6 @@ type Service struct {
 
 func (s *Service) ConfigureServiceAgentAttention(provider ServiceAgentAttentionProvider) {
 	s.serviceAgentAttention = provider
-}
-
-// ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
-func (s *Service) ConfigureGitLabProvider(provider delivery.Provider) { s.gitlabProvider = provider }
-func (s *Service) providerFor(c delivery.Connection) delivery.Provider {
-	if c.ProviderKind == "gitlab" && s.gitlabProvider != nil {
-		return s.gitlabProvider
-	}
-	if _, kind, ok := s.pluginForConnectionKind(c.ProviderKind); ok {
-		provider, _ := kind.Client.(delivery.Provider)
-		return provider
-	}
-	return s.provider
 }
 
 func (s *Service) nativeNow() time.Time {
@@ -345,7 +331,7 @@ func (s *Service) executeCommand(ctx context.Context, c domain.Command, origin *
 			}
 		}
 		var err error
-		result, err = applyAuthorizedOrigin(ctx, st, c, s.externalWorkers, origin, applyPlugin)
+		result, err = s.applyAuthorizedOrigin(ctx, st, c, origin, applyPlugin)
 		if err == nil && (c.Action == "complete_integration" || c.Action == "transition_integration") {
 			if child := integration(st, c.IntegrationID); child != nil && (domain.ValidStatus("integration", child.Status) && slices.Contains([]string{"ready", "released"}, child.Status) || slices.Contains([]string{"completed", "closed", "cancelled"}, child.Status)) {
 				raiseUnstaffedFeature(st, child.FeatureID, time.Now().UTC(), child.ID)
@@ -533,10 +519,7 @@ func derive(st *domain.State) {
 		if conn == nil {
 			continue
 		}
-		kind := conn.Config.ProviderKind
-		if kind == "" {
-			kind = "github"
-		}
+		kind := conn.Config.Kind()
 		verified := r.ObservedAt
 		base := r.ProviderAPIURL
 		if base == "" {
@@ -700,9 +683,9 @@ func integrationRepositoryReferences(in domain.Integration) []string {
 }
 func apply(st *domain.State, c domain.Command) (any, error) { return applyAuthorized(st, c, nil) }
 func applyAuthorized(st *domain.State, c domain.Command, authority *workerconfig.Authority) (any, error) {
-	return applyAuthorizedOrigin(context.Background(), st, c, authority, nil, nil)
+	return (&Service{externalWorkers: authority}).applyAuthorizedOrigin(context.Background(), st, c, nil, nil)
 }
-func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Command, authority *workerconfig.Authority, origin *composeRefreshOrigin, applyPlugin func(*domain.State, domain.Command, domain.Meta) (any, error)) (any, error) {
+func (s *Service) applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Command, origin *composeRefreshOrigin, applyPlugin func(*domain.State, domain.Command, domain.Meta) (any, error)) (any, error) {
 	if strings.TrimSpace(c.Actor) == "" {
 		return nil, invalid("actor required")
 	}
@@ -910,7 +893,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		}
 	case "update_environment_feature", "assemble_environment", "reconcile_composition", "prepare_release_candidate", "promote_release_candidate", "create_hotfix", "record_runtime_observation":
 		var err error
-		out, m, err = applyFlow(st, c, m, authority, origin)
+		out, m, err = applyFlow(st, c, m, s.externalWorkers, origin)
 		if err != nil {
 			return nil, err
 		}
@@ -926,9 +909,9 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
-		out, m, err = applyExternal(st, c, m, authority)
+		out, m, err = s.applyExternal(st, c, m)
 		if err != nil {
 			return nil, err
 		}
@@ -1208,7 +1191,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		out = v
 	case "move_feature":
 		var err error
-		out, m, err = applyMoveFeature(st, c, m)
+		out, m, err = s.applyMoveFeature(st, c, m)
 		if err != nil {
 			return nil, err
 		}

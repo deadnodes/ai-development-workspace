@@ -84,6 +84,8 @@ type Field struct {
 	Label    string `json:"label"`
 	Required bool   `json:"required"`
 	Hint     string `json:"hint,omitempty"`
+	// Type is "integer" for a number; a text field leaves it empty.
+	Type string `json:"type,omitempty"`
 }
 
 type ConnectionClient interface {
@@ -97,6 +99,7 @@ type ConnectionKind struct {
 	Fields []Field                                                   `json:"fields"`
 	Config func(map[string]any) (string, delivery.Connection, error) `json:"-"`
 	Client ConnectionClient                                          `json:"-"`
+	Git    *GitRules                                                 `json:"-"` // set for git hosts only
 }
 
 type Action struct {

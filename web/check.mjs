@@ -135,7 +135,7 @@ assert.equal(capturedCommand.action,'deploy_integration');
 assert.equal(capturedCommand.integration_id,'i');
 assert.equal(capturedCommand.data.revision_id,'rev-a');
 assert.equal(Object.hasOwn(capturedCommand.data,'integration_id'),false);
-assert.ok(!evaluate('forms.create_github_connection.fields').some(f=>f.name==='registry_credential_ref'));
+assert.equal(evaluate('forms.create_github_connection'),undefined,'connections are added in Settings');
 console.log('Provider UI commands, operation evidence, and unknown-runtime rendering checks passed.');
 
 // External systems are shared context; only relationships and affected scopes are product-owned.

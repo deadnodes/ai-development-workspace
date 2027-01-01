@@ -135,13 +135,10 @@ func TestImageDetectedFromDescriptionWithoutActions(t *testing.T) {
 	}
 }
 
-func TestAllMutationProviderMethodsAreUnsupported(t *testing.T) {
-	p := New()
-	if _, err := p.Dispatch(context.Background(), delivery.Connection{}, delivery.BuildRequest{}); err != ErrUnsupported {
-		t.Fatalf("Dispatch: %v", err)
-	}
-	if _, err := p.ApplyGitOps(context.Background(), delivery.Connection{}, delivery.GitOpsApply{}); err != ErrUnsupported {
-		t.Fatalf("ApplyGitOps: %v", err)
+func TestJenkinsIsNotAGitHost(t *testing.T) {
+	var client any = New()
+	if _, ok := client.(delivery.GitHost); ok {
+		t.Fatal("Jenkins client claims to be a git host")
 	}
 }
 

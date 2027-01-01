@@ -81,13 +81,13 @@ func selectWorkerCandidate(st *domain.State, now time.Time, providerAvailable, r
 // Tick claims one durable operation step. Network I/O happens outside the store
 // transaction. A persisted dispatch intent is never blindly dispatched again.
 func (s *Service) Tick(ctx context.Context) (bool, error) {
-	if s.provider == nil && len(s.runtimeObservers) == 0 && s.intelligence == nil {
+	if !s.hasGitHost() && len(s.runtimeObservers) == 0 && s.intelligence == nil {
 		return false, nil
 	}
 	now := time.Now().UTC()
 	var runnable bool
 	if err := s.view(ctx, func(st *domain.State) error {
-		_, runnable = selectWorkerCandidate(st, now, s.provider != nil, len(s.runtimeObservers) > 0, s.intelligence != nil)
+		_, runnable = selectWorkerCandidate(st, now, s.hasGitHost(), len(s.runtimeObservers) > 0, s.intelligence != nil)
 		return nil
 	}); err != nil || !runnable {
 		return false, err
@@ -103,7 +103,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 	var op *domain.ExternalOperation
 	token := id()
 	err := update(ctx, func(st *domain.State) error {
-		index, ok := selectWorkerCandidate(st, now, s.provider != nil, len(s.runtimeObservers) > 0, s.intelligence != nil)
+		index, ok := selectWorkerCandidate(st, now, s.hasGitHost(), len(s.runtimeObservers) > 0, s.intelligence != nil)
 		if ok {
 			v := &st.Operations[index]
 			v.LeaseOwner = token
@@ -140,6 +140,20 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 	defer cancel()
 	if op.Kind == domain.IntelligenceOperationKind {
 		return true, s.tickIntelligence(callCtx, *op, token)
+	}
+	// An operation must not reach a switched-off host.
+	var off error
+	if err := s.view(ctx, func(st *domain.State) error { off = s.operationHostOff(st, *op); return nil }); err != nil {
+		return true, err
+	}
+	if off != nil {
+		switch op.Kind {
+		case "CHECK_PUBLICATION":
+			return true, s.failCheck(ctx, *op, token, "CHECK_PROVIDER_OFF", off.Error())
+		case "REFRESH_REPOSITORY_GIT":
+			return true, s.finish(ctx, *op, token, "CANCELLED", off.Error(), nil)
+		}
+		return true, s.finish(ctx, *op, token, "BLOCKED", off.Error(), nil)
 	}
 	if op.Kind == "CHECK_PUBLICATION" {
 		return true, s.tickCheck(callCtx, *op, token)
@@ -225,6 +239,20 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 	if op.BuildOnly && op.Phase == "APPLY" {
 		return true, s.finish(ctx, *op, token, "ARTIFACT_READY", "main artifact ready; candidate verification required before any production deployment", nil)
 	}
+	source, e := s.gitHost(snapshot.SourceConnection)
+	if e != nil {
+		return true, s.finish(ctx, *op, token, "BLOCKED", e.Error(), nil)
+	}
+	gitops, e := hostPart[delivery.GitOpsHost](s, snapshot.GitOpsConnection, "write GitOps")
+	if e != nil {
+		return true, s.finish(ctx, *op, token, "BLOCKED", e.Error(), nil)
+	}
+	var builds delivery.BuildHost
+	if snapshot.Build.Mode != "NATIVE" {
+		if builds, e = hostPart[delivery.BuildHost](s, snapshot.SourceConnection, "run builds"); e != nil {
+			return true, s.finish(ctx, *op, token, "BLOCKED", e.Error(), nil)
+		}
+	}
 	switch op.Phase {
 	case "WAIT_GITOPS_PR":
 		return true, s.waitGitOpsPR(callCtx, ctx, *op, token)
@@ -232,7 +260,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		if e := s.verifyPromotionSource(callCtx, *op); e != nil {
 			return true, s.finish(ctx, *op, token, "BLOCKED", e.Error(), nil)
 		}
-		base, e := s.provider.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
+		base, e := gitops.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
 		if e != nil {
 			return true, s.retry(ctx, *op, token, e.Error())
 		}
@@ -252,7 +280,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		}
 		return true, s.advance(ctx, *op, token, "INSPECT", "WAITING_FOR_ARTIFACT", "recheck exact verified main artifact before promotion", nil)
 	case "PREFLIGHT":
-		branches, e := s.provider.Branches(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository)
+		branches, e := source.Branches(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository)
 		if e != nil {
 			return true, s.finish(ctx, *op, token, "FAILED", "source branch observation failed: "+e.Error(), nil)
 		}
@@ -278,7 +306,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		if op.ParentID != "" && !op.BuildOnly {
 			comparisonBase = snapshot.Revision.BaseCommit
 		}
-		comparison, e := s.provider.Compare(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository, comparisonBase, head)
+		comparison, e := source.Compare(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository, comparisonBase, head)
 		if e != nil {
 			return true, s.finish(ctx, *op, token, "FAILED", "source comparison failed: "+e.Error(), nil)
 		}
@@ -313,7 +341,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		snapshot.BuildRequest.ImageTag = "rcp-" + head
 		snapshot.BuildRequest.Inputs["source_sha"] = head
 		snapshot.BuildRequest.Inputs["image_tag"] = snapshot.BuildRequest.ImageTag
-		base, e := s.provider.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
+		base, e := gitops.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
 		if e != nil {
 			return true, s.finish(ctx, *op, token, "FAILED", "GitOps preflight failed: "+e.Error(), nil)
 		}
@@ -343,7 +371,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 				}
 			}
 		}
-		artifact, e := s.provider.InspectArtifact(callCtx, snapshot.SourceConnection, delivery.ArtifactRequest{Repository: snapshot.Build.ImageRepository, Tag: snapshot.BuildRequest.ImageTag, ExpectedDigest: op.ExpectedDigest})
+		artifact, e := builds.InspectArtifact(callCtx, snapshot.SourceConnection, delivery.ArtifactRequest{Repository: snapshot.Build.ImageRepository, Tag: snapshot.BuildRequest.ImageTag, ExpectedDigest: op.ExpectedDigest})
 		knownProvenance := false
 		if e == nil && artifact.Available {
 			state, readErr := s.State(ctx)
@@ -380,7 +408,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		if e := s.save(ctx, *op, token, "BUILD_LOOKUP", "BUILDING", "dispatch intent committed", nil, false); e != nil {
 			return true, e
 		}
-		dispatch, e := s.provider.Dispatch(callCtx, snapshot.SourceConnection, snapshot.BuildRequest)
+		dispatch, e := builds.Dispatch(callCtx, snapshot.SourceConnection, snapshot.BuildRequest)
 		if dispatch.ProviderRunID > 0 {
 			op.Run = &delivery.RunResult{Found: true, ID: dispatch.ProviderRunID, Status: "queued"}
 		}
@@ -390,7 +418,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		}
 		return true, s.advance(ctx, *op, token, "BUILD_LOOKUP", "BUILDING", detail, nil)
 	case "BUILD_LOOKUP":
-		run, e := s.provider.FindRun(callCtx, snapshot.SourceConnection, snapshot.BuildRequest)
+		run, e := builds.FindRun(callCtx, snapshot.SourceConnection, snapshot.BuildRequest)
 		if e != nil {
 			return true, s.retry(ctx, *op, token, "build lookup failed: "+e.Error())
 		}
@@ -439,7 +467,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		if snapshot.Build.Mode == "NATIVE" {
 			artifact, e = s.inspectNativeArtifact(callCtx, *op)
 		} else {
-			artifact, e = s.provider.InspectArtifact(callCtx, snapshot.SourceConnection, request)
+			artifact, e = builds.InspectArtifact(callCtx, snapshot.SourceConnection, request)
 		}
 		if e != nil {
 			if op.ExistingArtifact != nil {
@@ -469,7 +497,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 			if component == nil {
 				return true, s.finish(ctx, *op, token, "BLOCKED", "group member missing", nil)
 			}
-			base, e := s.provider.ReadGitOps(callCtx, snapshot.GitOpsConnection, component.Selector)
+			base, e := gitops.ReadGitOps(callCtx, snapshot.GitOpsConnection, component.Selector)
 			if e != nil {
 				return true, s.retry(ctx, *op, token, "candidate Dev GitOps read failed")
 			}
@@ -511,7 +539,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		}
 		// Re-read permits safe recovery after a commit response was lost. Different
 		// intervening content is blocked; stale branch heads are never overwritten.
-		current, e := s.provider.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
+		current, e := gitops.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
 		if e != nil {
 			return true, s.retry(ctx, *op, token, "GitOps read failed: "+e.Error())
 		}
@@ -532,7 +560,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		if snapshot.Target.GitOpsMode == "PR" {
 			return true, s.proposeGitOpsPR(callCtx, ctx, *op, token)
 		}
-		applied, e := s.provider.ApplyGitOps(callCtx, snapshot.GitOpsConnection, delivery.GitOpsApply{Request: snapshot.GitOpsRequest, ExpectedHeadSHA: op.GitOpsBase.HeadSHA, ExpectedBlobSHA: op.GitOpsBase.BlobSHA, Digest: op.Artifact.Digest, OperationID: op.ID, Message: "release-control: " + op.ID})
+		applied, e := gitops.ApplyGitOps(callCtx, snapshot.GitOpsConnection, delivery.GitOpsApply{Request: snapshot.GitOpsRequest, ExpectedHeadSHA: op.GitOpsBase.HeadSHA, ExpectedBlobSHA: op.GitOpsBase.BlobSHA, Digest: op.Artifact.Digest, OperationID: op.ID, Message: "release-control: " + op.ID})
 		if e != nil {
 			return true, s.advance(ctx, *op, token, "APPLY_UNCERTAIN", "GITOPS_PENDING", "GitOps outcome uncertain; reread before retry: "+e.Error(), nil)
 		}

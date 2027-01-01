@@ -32,10 +32,10 @@ func TestGitSchedulersIdleScopeAndConcurrentEnqueue(t *testing.T) {
 			store := &workerScopedCountingStore{workerCountingStore: base}
 			svc := NewWithProvider(store, &fakeDelivery{})
 			schedule := svc.ScheduleGitRefresh
-			planner := planGitRefresh
+			planner := (&Service{}).planGitRefresh
 			if repository {
 				schedule = svc.ScheduleRepositoryGitRefresh
-				planner = planRepositoryGitRefresh
+				planner = (&Service{}).planRepositoryGitRefresh
 			}
 			if race {
 				base.beforeClaim = func(st *domain.State) {
@@ -86,10 +86,10 @@ func TestGitRefreshPlannerWaitsAndOrdering(t *testing.T) {
 			for _, age := range []time.Duration{0, time.Minute, 5 * time.Minute} {
 				st := gitSchedulerFixture(t)
 				kind := "REFRESH_GIT"
-				planner := planGitRefresh
+				planner := (&Service{}).planGitRefresh
 				if repository {
 					kind = "REFRESH_REPOSITORY_GIT"
-					planner = planRepositoryGitRefresh
+					planner = (&Service{}).planRepositoryGitRefresh
 				}
 				at := now.Add(-age)
 				st.Operations = []domain.ExternalOperation{{Meta: domain.Meta{ProductID: "p", CreatedAt: at}, Kind: kind, IntegrationID: "i", RepositoryID: st.RepositoryBindings[0].RepositoryID, Status: status}}
@@ -110,10 +110,10 @@ func TestGitRefreshPlannerWaitsAndOrdering(t *testing.T) {
 				break
 			}
 		}
-		planner := planGitRefresh
+		planner := (&Service{}).planGitRefresh
 		cap := 5
 		if repository {
-			planner = planRepositoryGitRefresh
+			planner = (&Service{}).planRepositoryGitRefresh
 			cap = 3
 		}
 		for n := 1; n < 9; n++ {
@@ -186,10 +186,10 @@ func TestGitRefreshPlannerLatestAndTimestamps(t *testing.T) {
 	now := time.Now().UTC()
 	for _, repository := range []bool{false, true} {
 		st := gitSchedulerFixture(t)
-		planner := planGitRefresh
+		planner := (&Service{}).planGitRefresh
 		kind := "REFRESH_GIT"
 		if repository {
-			planner = planRepositoryGitRefresh
+			planner = (&Service{}).planRepositoryGitRefresh
 			kind = "REFRESH_REPOSITORY_GIT"
 		}
 		old := domain.ExternalOperation{Meta: domain.Meta{ProductID: "p", CreatedAt: now.Add(-time.Hour)}, Kind: kind, IntegrationID: "i", RepositoryID: "source", Status: "FAILED"}

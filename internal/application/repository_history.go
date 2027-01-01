@@ -107,9 +107,9 @@ type commitHistoryProvider interface {
 }
 
 // historyTarget returns a nil provider when the repository cannot be read.
-func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind string) (historyTarget, delivery.Provider, error) {
+func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind string) (historyTarget, delivery.GitHost, error) {
 	var out historyTarget
-	var provider delivery.Provider
+	var provider delivery.GitHost
 	err := s.view(ctx, func(st *domain.State) error {
 		bindings := []domain.RepositoryBinding{}
 		repositoryIDs := historyRepositoryIDs(st)
@@ -134,7 +134,7 @@ func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind 
 		var binding *domain.RepositoryBinding
 		var conn *domain.GitHubConnection
 		for i := range bindings {
-			if candidate, e := scopedConnection(st, bindings[i].ConnectionID, bindings[i].ProductID); e == nil {
+			if candidate, e := scopedConnection(st, bindings[i].ConnectionID, bindings[i].ProductID); e == nil && s.hostOff(st, candidate.Config, bindings[i].ProductID) == nil {
 				binding, conn = &bindings[i], candidate
 				break
 			}
@@ -142,7 +142,8 @@ func (s *Service) historyTarget(ctx context.Context, registeredID, branch, kind 
 		if binding == nil {
 			return nil
 		}
-		provider = s.providerFor(conn.Config)
+		// A connection without a readable host has no history to show.
+		provider, _ = s.gitHost(conn.Config)
 		out = historyTarget{binding: *binding, conn: *conn, kind: kind, locator: repositoryLocator(st, *binding), registeredID: registeredID, known: map[int]domain.MergeRequestObservation{}}
 		if i := historySyncIndex(st, out.registeredID, kind, branch); i >= 0 {
 			out.sync = st.RepositoryHistorySyncs[i]
