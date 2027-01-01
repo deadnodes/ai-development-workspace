@@ -221,7 +221,8 @@ these names only to label authors and owners, leaving IDs in stored records.
 For protected API and authenticated `/auth/` routes, `Wrap` returns a 401 for
 missing, unknown, or dead credentials with `login_command` and a plain message showing
 `release-control login --url <RCP_PUBLIC_URL>`. OIDC callback failures keep
-their specific `invalid_code` or `invalid_identity` error codes; builtin token
+their specific `invalid_code`, `invalid_identity`, `invalid_scope`,
+`access_denied`, or `provider_error` error codes; builtin token
 login failures return the HTML sign-in form with `Invalid token.`. If a presented key
 matches a stored verifier, its response may include `reason`: `agent_revoked`,
 `owner_disabled`, `owner_no_access`, or `owner_sign_in_required`. For an OIDC
@@ -273,6 +274,8 @@ requests, and dead sessions, share the general answer without a reason.
    role claim in signed ID tokens. Give the administrator role to **exactly**
    the people intended to administer this installation; check the role's
    membership before switching. Configure allowed membership roles as well.
+   Before switching, run the scope check in
+   [Update to record version 2](#update-to-record-version-2-and-return-to-the-old-version).
 
 4. **Switch configuration and start.** Replace `RCP_AUTH_MODE=builtin` with
    `RCP_AUTH_MODE=oidc`, remove `RCP_AUTH_BOOTSTRAP_TOKEN`, and set
@@ -389,7 +392,47 @@ requests, and dead sessions, share the general answer without a reason.
     date until which they work and offers to disable the person at once. Revoke or transfer keys as appropriate. Unlink cannot
     undo any access that occurred while the wrong link existed.
 
+## Auth record versions
+
+There is one current format. The number only makes an older program refuse a
+record whose data it would silently drop. It never goes down.
+
+| Version | Raised by | Opened by | Copy needed |
+| --- | --- | --- | --- |
+| 2 | The first start of a program that keeps people and their current rights | Every program since then; older ones refuse it | Before that first start |
+| 3 | The first link of a person to an OIDC account | Programs that know links; a program that knows only version 2 refuses it | Before the first link |
+
+A copy is needed only to return to a program that refuses the newer version.
+Before version 3 appears, the version 2 program can be started again without
+one.
+
 ## Update to record version 2 and return to the old version
+
+The new version requests `openid profile email` by default, where the old
+version requested only `openid`. Before rollout, test the client's actual
+authorization endpoint and registered callback. Set `AUTHORIZATION_ENDPOINT`,
+`RCP_OIDC_CLIENT_ID`, and `RCP_PUBLIC_URL` for this client, then run:
+
+```sh
+PKCE_VERIFIER=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+PKCE_CHALLENGE=$(printf '%s' "$PKCE_VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' -G \
+  --data-urlencode "client_id=$RCP_OIDC_CLIENT_ID" \
+  --data-urlencode "redirect_uri=$RCP_PUBLIC_URL/auth/callback" \
+  --data-urlencode 'response_type=code' \
+  --data-urlencode 'scope=openid profile email' \
+  --data-urlencode "state=$(openssl rand -hex 16)" \
+  --data-urlencode "code_challenge=$PKCE_CHALLENGE" \
+  --data-urlencode 'code_challenge_method=S256' \
+  "$AUTHORIZATION_ENDPOINT"
+```
+
+This does not follow redirects. A redirect to the callback with
+`error=invalid_scope` means those scopes are not allowed. A login page or a
+redirect to one means the provider accepted them at this stage. Some providers
+check scopes only after sign-in, so the final proof is one real sign-in. Allow
+`profile` and `email` for this client, or set `RCP_OIDC_SCOPES=openid`. With
+`openid` only, names and emails may be missing; access is unaffected.
 
 Stop the old server and take a private-auth copy immediately before starting
 the new version. Keep the same `RCP_AUTH_ENCRYPTION_KEY`. Startup upgrades the

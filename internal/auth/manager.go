@@ -119,6 +119,12 @@ func (m *Manager) callbackFail(w http.ResponseWriter, r *http.Request, status in
 		title, message = "Sign-in was refused", "Your account is disabled. Ask your administrator."
 	case "invalid_state":
 		message = "Your sign-in expired or could not be verified. Start again."
+	case "invalid_scope":
+		message = "The sign-in provider refused the requested scopes. Ask your administrator to allow profile and email for this client or set RCP_OIDC_SCOPES=openid."
+	case "access_denied":
+		title, message = "Sign-in was refused", "The sign-in provider refused the sign-in or it was cancelled."
+	case "provider_error":
+		message = "The sign-in provider returned an error. Your administrator can see the error code in the server log."
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -487,6 +493,39 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if flow.Nonce == "" || !time.Now().Before(flow.Expires) {
 		m.callbackFail(w, r, 400, "invalid_state")
+		return
+	}
+	// 400, not 502: proxies often replace a 502 body, which would hide the reason.
+	providerError := ""
+	for _, candidate := range r.URL.Query()["error"] {
+		if candidate != "" {
+			providerError = candidate
+			break
+		}
+	}
+	if providerError != "" {
+		logCode := providerError
+		if len(logCode) > 64 {
+			logCode = "unrecognized"
+		} else {
+			for _, c := range logCode {
+				if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+					logCode = "unrecognized"
+					break
+				}
+			}
+		}
+		switch providerError {
+		case "invalid_scope":
+			slog.Warn("sign-in provider refused requested scopes; allow profile and email for this client or set RCP_OIDC_SCOPES=openid", "error", logCode, "scopes", strings.Join(m.oauth.Scopes, " "))
+			m.callbackFail(w, r, 400, "invalid_scope")
+		case "access_denied":
+			slog.Warn("sign-in provider refused sign-in", "error", logCode)
+			m.callbackFail(w, r, 403, "access_denied")
+		default:
+			slog.Warn("sign-in provider returned an error", "error", logCode)
+			m.callbackFail(w, r, 400, "provider_error")
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
