@@ -33,8 +33,23 @@ func maySetProductVisibility(ctx context.Context, product *domain.Product) bool 
 	if auth.IsLocalAdmin(ctx) {
 		return true
 	}
-	user, _ := auth.PrivateProductViewer(ctx)
-	return user != "" && user == product.Owner
+	if _, authenticated := auth.FromContext(ctx); !authenticated {
+		return false
+	}
+	return workUserMatches(ctx, product.Owner)
+}
+
+// workUserMatches compares stored human ownership with the current effective
+// person and any account ID attached to that person. New writes still use the
+// effective ID returned by principalUser/workUser.
+func workUserMatches(ctx context.Context, storedID string) bool {
+	if storedID == "" {
+		return false
+	}
+	if _, authenticated := auth.FromContext(ctx); authenticated {
+		return auth.PersonIDMatches(ctx, storedID)
+	}
+	return storedID == "local"
 }
 
 // principalUser identifies the human whose work an authenticated agent may take.
@@ -184,7 +199,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 			case domain.UserOrchestrator:
 				return false
 			case domain.ExecutionEvent:
-				if hiddenIdleEvents[item.ID] || item.Type == "work_available" && item.Owner != workUser(ctx) {
+				if hiddenIdleEvents[item.ID] || item.Type == "work_available" && !workUserMatches(ctx, item.Owner) {
 					return false
 				}
 			case domain.Event:
@@ -211,7 +226,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 				if item.Action == "propose_dependency" || item.Action == "decide_dependency" {
 					return visibleEdges[item.EntityID]
 				}
-				if owner := workEventOwners[item.EntityID]; owner != "" && owner != workUser(ctx) {
+				if owner := workEventOwners[item.EntityID]; owner != "" && !workUserMatches(ctx, owner) {
 					return false
 				}
 			}
@@ -361,7 +376,7 @@ func authorizeCommand(ctx context.Context, st domain.State, c domain.Command, fu
 				if p.Kind == "agent" {
 					caller = p.Owner
 				}
-				if caller != source.Owner {
+				if caller != source.Owner && !workUserMatches(ctx, source.Owner) {
 					return missing("feature", c.FeatureID)
 				}
 			}

@@ -3,8 +3,80 @@ package auth
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// builtinPersonID is the sole shape rule for pre-provider identities.
+func builtinPersonID(id string) bool {
+	return id == "human/admin" || strings.HasPrefix(id, "human/") && utf8.RuneCountInString(strings.TrimPrefix(id, "human/")) == 8
+}
+
+func (m *Manager) linkedAccount(st *authState, person string) string {
+	if m.config.Mode != "oidc" {
+		return ""
+	}
+	for account, link := range st.Links {
+		if link.Person == person {
+			return account
+		}
+	}
+	return ""
+}
+
+// resolvePerson is the only source of effective person identity and facts.
+// The pointer leaves both persisted user records untouched.
+func (m *Manager) resolvePerson(st *authState, id string) (userRecord, string) {
+	if m.config.Mode == "builtin" && id == "human/admin" {
+		return userRecord{ID: id, Role: "admin", Products: []string{"*"}, ProductsAssigned: true, Permissions: []string{"read", "write", "deploy", "admin"}}, ""
+	}
+	if m.config.Mode == "oidc" {
+		accountID := ""
+		personID := id
+		if !builtinPersonID(id) {
+			if link, ok := st.Links[id]; ok {
+				accountID, personID = id, link.Person
+			}
+		} else {
+			accountID = m.linkedAccount(st, id)
+		}
+		if accountID != "" {
+			account, aok := st.Users[accountID]
+			person, pok := st.Users[personID]
+			if !aok || !pok {
+				return userRecord{}, "owner_no_access"
+			}
+			effective := account
+			effective.ID = personID
+			effective.FormerIDs = []string{accountID}
+			if person.DisabledAt != nil {
+				effective.DisabledAt = person.DisabledAt
+			}
+			if person.IdleSince != nil && (effective.IdleSince == nil || person.IdleSince.After(*effective.IdleSince)) {
+				effective.IdleSince = person.IdleSince
+			}
+			if person.ProductsAssigned {
+				effective.Products, effective.ProductsAssigned = person.Products, true
+			}
+			effective.Products = m.effectiveProducts(effective)
+			return effective, ""
+		}
+	}
+	u, ok := st.Users[id]
+	if !ok {
+		return userRecord{}, "owner_no_access"
+	}
+	if m.config.Mode == "oidc" && builtinPersonID(id) || m.config.Mode == "builtin" && !builtinPersonID(id) {
+		u.Role = "member"
+		u.Permissions = removeString(u.Permissions, "admin")
+	}
+	if m.config.Mode == "builtin" && !builtinPersonID(id) && !u.ProductsAssigned && len(u.Products) == 0 {
+		u.Products = m.config.Products
+	}
+	u.Products = m.effectiveProducts(u)
+	return u, ""
+}
 
 func (m *Manager) currentSessionPrincipal(st *authState, r *http.Request) Principal {
 	cookie, err := r.Cookie(sessionCookie)
@@ -21,12 +93,9 @@ func (m *Manager) currentSessionPrincipal(st *authState, r *http.Request) Princi
 // personRights is the one current-rights rule for both protected modes.
 // A builtin bootstrap administrator is virtual and intentionally has no row.
 func (m *Manager) personRights(st *authState, id string) (userRecord, string) {
-	if m.config.Mode == "builtin" && id == "human/admin" {
-		return userRecord{ID: id, Role: "admin", Products: []string{"*"}, Permissions: []string{"read", "write", "deploy", "admin"}}, ""
-	}
-	u, ok := st.Users[id]
-	if !ok {
-		return userRecord{}, "owner_no_access"
+	u, reason := m.resolvePerson(st, id)
+	if reason != "" {
+		return userRecord{}, reason
 	}
 	if u.DisabledAt != nil {
 		return userRecord{}, "owner_disabled"
@@ -34,8 +103,19 @@ func (m *Manager) personRights(st *authState, id string) (userRecord, string) {
 	if u.NoAccessAt != nil {
 		return userRecord{}, "owner_no_access"
 	}
-	u.Products = m.effectiveProducts(u)
 	return u, ""
+}
+
+func (m *Manager) livingOwner(st *authState, id string) bool {
+	if m.config.Mode != "oidc" {
+		_, reason := m.personRights(st, id)
+		return reason == ""
+	}
+	u, reason := m.personRights(st, id)
+	if deadline := m.ownerDeadline(u); deadline != nil && !m.now().Before(*deadline) {
+		return false
+	}
+	return reason == "" && u.LastSignIn != nil && (!builtinPersonID(id) || m.linkedAccount(st, id) != "")
 }
 
 // effectiveProducts never opens anything because a list is empty: the configured
@@ -74,7 +154,7 @@ func (m *Manager) agentPrincipal(st *authState, a agentRecord, now time.Time) (P
 	if deadline != nil && !now.Before(*deadline) {
 		return Principal{}, "owner_sign_in_required"
 	}
-	p := Principal{ID: a.Info.ID, Owner: a.Owner, Kind: "agent", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions)}
+	p := Principal{ID: a.Info.ID, Owner: u.ID, Kind: "agent", Role: "member", Products: intersection(a.Info.Products, u.Products), Permissions: intersection(a.Info.Permissions, u.Permissions), FormerIDs: u.FormerIDs}
 	if u.Role != "admin" {
 		p.Permissions = removeString(p.Permissions, "admin")
 	}
@@ -85,7 +165,7 @@ func (m *Manager) agentPrincipal(st *authState, a agentRecord, now time.Time) (P
 		}
 		if !now.Before(deadline.Add(-window)) {
 			link := m.config.PublicURL + "/auth/login"
-			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: a.Owner, SignInURL: link, Message: fmt.Sprintf("This agent and all other agents of the same person stop at %s. Ask the person who connected this agent to open %s and sign in before that.", deadline.Format(time.RFC3339), link)}
+			p.AgentAccessWarning = &AgentAccessWarning{StopsAt: *deadline, Owner: u.ID, SignInURL: link, Message: fmt.Sprintf("This agent and all other agents of the same person stop at %s. Ask the person who connected this agent to open %s and sign in before that.", deadline.Format(time.RFC3339), link)}
 		}
 	}
 	return p, ""
@@ -102,14 +182,18 @@ func removeString(items []string, target string) []string {
 }
 
 func (m *Manager) sessionPrincipal(st *authState, s session) Principal {
+	if m.config.Mode == "oidc" && builtinPersonID(s.PersonID) || m.config.Mode == "builtin" && !builtinPersonID(s.PersonID) {
+		return Principal{}
+	}
 	u, reason := m.personRights(st, s.PersonID)
 	if reason != "" {
 		return Principal{}
 	}
-	p := Principal{ID: u.ID, Owner: u.ID, Kind: "human", Role: u.Role, Products: u.Products, Permissions: u.Permissions}
+	p := Principal{ID: u.ID, Owner: u.ID, Kind: "human", Role: u.Role, Products: u.Products, Permissions: u.Permissions, FormerIDs: u.FormerIDs}
 	if s.KeyID != "" {
 		a, ok := st.Agents[s.KeyID]
-		if !ok || a.Info.RevokedAt != nil || !a.Info.SignIn || a.Owner != u.ID {
+		owner, _ := m.resolvePerson(st, a.Owner)
+		if !ok || a.Info.RevokedAt != nil || !a.Info.SignIn || owner.ID != u.ID {
 			return Principal{}
 		}
 		p.Products = intersection(a.Info.Products, u.Products)

@@ -29,19 +29,53 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			return
 		}
 		users := []map[string]any{}
+		code := ""
 		err := m.store.update(r.Context(), func(st *authState) error {
-			for _, u := range st.Users {
-				products := m.effectiveProducts(u)
-				row := map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "role": u.Role, "products": products, "products_assigned": m.config.Mode == "builtin" || u.ProductsAssigned, "permissions": u.Permissions, "created_at": u.CreatedAt, "disabled_at": u.DisabledAt, "last_sign_in": u.LastSignIn, "no_access_at": u.NoAccessAt, "confirmed": u.LastSignIn != nil}
+			if _, code = m.currentPeopleAdmin(st, r, p); code != "" {
+				return nil
+			}
+			for id := range st.Users {
+				if m.config.Mode == "builtin" && id == "human/admin" {
+					continue
+				}
+				if m.config.Mode == "oidc" && !builtinPersonID(id) && st.Links[id].Person != "" {
+					continue
+				}
+				u, _ := m.resolvePerson(st, id)
+				kind := "account"
+				if builtinPersonID(id) {
+					kind = "builtin"
+				}
+				row := map[string]any{"id": u.ID, "kind": kind, "name": u.Name, "email": u.Email, "role": u.Role, "products": u.Products, "products_assigned": m.config.Mode == "builtin" || u.ProductsAssigned, "permissions": u.Permissions, "created_at": u.CreatedAt, "disabled_at": u.DisabledAt, "last_sign_in": u.LastSignIn, "no_access_at": u.NoAccessAt, "confirmed": u.LastSignIn != nil, "living": m.livingOwner(st, id)}
+				if m.config.Mode == "oidc" && kind == "builtin" {
+					if accountID := m.linkedAccount(st, id); accountID != "" {
+						account := st.Users[accountID]
+						link := st.Links[accountID]
+						row["linked_account"] = map[string]string{"id": accountID, "name": account.Name, "email": account.Email}
+						row["linked_at"], row["linked_by"] = link.At, link.By
+						if d := m.ownerDeadline(st.Users[id]); d != nil {
+							row["stops_at_after_unlink"] = d
+						}
+					}
+				}
 				if d := m.ownerDeadline(u); d != nil {
 					row["stops_at"] = d
 				}
 				users = append(users, row)
 			}
+			if m.config.Mode == "oidc" {
+				if _, ok := st.Users["human/admin"]; !ok {
+					users = append(users, map[string]any{"id": "human/admin", "kind": "builtin", "name": "", "email": "", "role": "member", "products": []string{}, "products_assigned": false, "permissions": []string{}, "disabled_at": nil, "last_sign_in": nil, "no_access_at": nil, "confirmed": false, "living": false})
+				}
+			}
 			return nil
 		})
 		if err != nil {
 			m.fail(w, 503, "authentication_unavailable")
+			return
+		}
+		if code != "" {
+			m.fail(w, 403, code)
 			return
 		}
 		sort.Slice(users, func(i, j int) bool { return users[i]["id"].(string) < users[j]["id"].(string) })
@@ -88,16 +122,20 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 			code = "admin_required"
 			return nil
 		}
-		if q.ID == current.ID {
+		target, reason := m.resolvePerson(st, q.ID)
+		if reason != "" {
+			return nil
+		}
+		if target.ID == current.ID {
 			code = "cannot_change_self"
 			return nil
 		}
-		u, ok := st.Users[q.ID]
+		u, ok := st.Users[target.ID]
 		if !ok {
 			return nil
 		}
 		found = true
-		if !covers(current.Products, m.effectiveProducts(u)) {
+		if !covers(current.Products, target.Products) {
 			code = "outside_your_products"
 			return nil
 		}
@@ -106,13 +144,20 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 				now := m.now()
 				u.DisabledAt = &now
 			}
-			for key, s := range st.Sessions {
-				if s.PersonID == q.ID {
-					delete(st.Sessions, key)
+			for _, accountID := range target.FormerIDs {
+				account := st.Users[accountID]
+				if account.DisabledAt == nil {
+					account.DisabledAt = u.DisabledAt
 				}
+				st.Users[accountID] = account
 			}
 		} else if r.URL.Path == "/auth/users/enable" {
 			u.DisabledAt = nil
+			for _, accountID := range target.FormerIDs {
+				account := st.Users[accountID]
+				account.DisabledAt = nil
+				st.Users[accountID] = account
+			}
 		} else if r.URL.Path == "/auth/users/products" {
 			want := products
 			if q.UseDefault != nil && *q.UseDefault {
@@ -129,11 +174,24 @@ func (m *Manager) peopleManage(w http.ResponseWriter, r *http.Request, p Princip
 				u.Products = unique(products)
 				u.ProductsAssigned = true
 			}
+			// Both records get an explicit decision, so unlinking cannot undo it.
+			for _, accountID := range target.FormerIDs {
+				account := st.Users[accountID]
+				account.Products, account.ProductsAssigned = append([]string{}, u.Products...), u.ProductsAssigned
+				st.Users[accountID] = account
+			}
 		} else {
 			code = "invalid_request"
 			return nil
 		}
-		st.Users[q.ID] = u
+		if r.URL.Path == "/auth/users/disable" || r.URL.Path == "/auth/users/enable" {
+			for key, s := range st.Sessions {
+				if s.PersonID == target.ID || intersects(target.FormerIDs, []string{s.PersonID}) {
+					delete(st.Sessions, key)
+				}
+			}
+		}
+		st.Users[target.ID] = u
 		return nil
 	})
 	if err != nil {
@@ -190,8 +248,8 @@ func (m *Manager) names(w http.ResponseWriter, r *http.Request, p Principal) {
 	if err := m.store.update(r.Context(), func(st *authState) error {
 		for _, id := range q.IDs {
 			if strings.HasPrefix(id, "human/") {
-				u, ok := st.Users[id]
-				if ok && u.Name != "" {
+				u, reason := m.resolvePerson(st, id)
+				if reason == "" && u.Name != "" {
 					names[id] = map[string]string{"name": u.Name}
 				}
 				continue
@@ -202,7 +260,8 @@ func (m *Manager) names(w http.ResponseWriter, r *http.Request, p Principal) {
 			a, ok := st.Agents[id]
 			if ok && a.Info.Name != "" {
 				// The builtin bootstrap administrator has no record, so no owner name.
-				names[id] = map[string]string{"name": a.Info.Name, "owner": a.Owner, "owner_name": st.Users[a.Owner].Name}
+				owner, _ := m.resolvePerson(st, a.Owner)
+				names[id] = map[string]string{"name": a.Info.Name, "owner": owner.ID, "owner_name": owner.Name}
 			}
 		}
 		return nil

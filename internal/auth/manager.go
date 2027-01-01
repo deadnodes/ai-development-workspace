@@ -30,16 +30,21 @@ const sessionCookie = "__Host-rcp_session"
 const flowCookie = "__Host-rcp_login"
 
 type Manager struct {
-	config          Config
-	now             func() time.Time
-	store           *privateStore
-	oauth           oauth2.Config
-	verifier        *oidc.IDTokenVerifier
-	provider        *oidc.Provider
-	userInfoTimeout time.Duration
-	limitsMu        sync.Mutex
-	limits          map[string]*rate.Limiter
-	global          *rate.Limiter
+	config                Config
+	now                   func() time.Time
+	store                 *privateStore
+	oauth                 oauth2.Config
+	verifier              *oidc.IDTokenVerifier
+	provider              *oidc.Provider
+	userInfoTimeout       time.Duration
+	limitsMu              sync.Mutex
+	limits                map[string]*rate.Limiter
+	global                *rate.Limiter
+	privateProductCounter func(context.Context, string) (int, error)
+}
+
+func (m *Manager) SetPrivateProductCounter(counter func(context.Context, string) (int, error)) {
+	m.privateProductCounter = counter
 }
 
 func New(ctx context.Context, c Config) (*Manager, error) {
@@ -308,7 +313,7 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			body := map[string]any{"auth_mode": m.Mode(), "principal": p, "user_id": userID}
 			if p.Kind == "human" {
 				if e := m.store.update(r.Context(), func(st *authState) error {
-					if u, ok := st.Users[p.ID]; ok {
+					if u, reason := m.personRights(st, p.ID); reason == "" {
 						body["name"], body["email"] = u.Name, u.Email
 					}
 					return nil
@@ -331,6 +336,14 @@ func (m *Manager) Wrap(next http.Handler) http.Handler {
 			m.listAgents(w, r, p)
 		case "/auth/agents/revoke":
 			m.revokeAgent(w, r, p)
+		case "/auth/agents/transfer":
+			m.transferAgent(w, r, p)
+		case "/auth/people/link":
+			m.linkPerson(w, r, p)
+		case "/auth/people/unlink":
+			m.unlinkPerson(w, r, p)
+		case "/auth/changes":
+			m.changes(w, r, p)
 		case "/auth/names":
 			m.names(w, r, p)
 		case "/auth/users", "/auth/users/disable", "/auth/users/enable", "/auth/users/products":
@@ -532,7 +545,6 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		u, known := st.Users[personID]
 		if known && u.DisabledAt != nil {
 			blocked = true
-			return nil
 		}
 		if !allowed {
 			if known {
@@ -554,13 +566,23 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		if !known {
 			u = userRecord{ID: personID, ProductsAssigned: false, CreatedAt: now}
 		}
-		u.Role, u.Permissions, u.LastSignIn, u.NoAccessAt = role, permissions, &now, nil
+		u.Role, u.Permissions = role, permissions
 		if name != "" {
 			u.Name = name
 		}
 		if email != "" {
 			u.Email = email
 		}
+		st.Users[personID] = u
+		if link, ok := st.Links[personID]; ok {
+			if person, ok := st.Users[link.Person]; ok && person.DisabledAt != nil {
+				blocked = true
+			}
+		}
+		if blocked {
+			return nil
+		}
+		u.LastSignIn, u.NoAccessAt = &now, nil
 		st.Users[personID] = u
 		st.Sessions[hash(sessionToken)] = session{PersonID: personID, Expires: now.Add(m.config.SessionTTL)}
 		return nil

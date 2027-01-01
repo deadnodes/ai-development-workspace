@@ -26,6 +26,7 @@ type Principal struct {
 	Role               string              `json:"role"`
 	Products           []string            `json:"products"`
 	Permissions        []string            `json:"permissions"`
+	FormerIDs          []string            `json:"-"`
 	AgentAccessWarning *AgentAccessWarning `json:"-"`
 }
 type AgentAccessWarning struct {

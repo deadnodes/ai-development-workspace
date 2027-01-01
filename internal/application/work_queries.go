@@ -104,7 +104,8 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 			if !domain.ValidStatus("question", options.Status) {
 				return invalid("invalid question status")
 			}
-			if options.AddressedTo == "" || options.AddressedTo == "me" {
+			me := options.AddressedTo == "" || options.AddressedTo == "me"
+			if me {
 				options.AddressedTo = user
 			}
 			cursorTime, cursorID, valid := parseExecutionEventCursor(options.Cursor)
@@ -113,7 +114,7 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 			}
 			rows := []domain.Memory{}
 			for _, memory := range st.Memories {
-				if memory.Kind == "question" && memory.Question != nil && memory.Status == options.Status && memory.Question.AddressedTo == options.AddressedTo && (options.Kind == "" || memory.Question.Kind == options.Kind) && (options.ProductID == "" || memory.ProductID == options.ProductID) && (options.FeatureID == "" || memory.FeatureID == options.FeatureID) && (memory.CreatedAt.After(cursorTime) || memory.CreatedAt.Equal(cursorTime) && memory.ID > cursorID) {
+				if memory.Kind == "question" && memory.Question != nil && memory.Status == options.Status && (memory.Question.AddressedTo == options.AddressedTo || me && workUserMatches(ctx, memory.Question.AddressedTo)) && (options.Kind == "" || memory.Question.Kind == options.Kind) && (options.ProductID == "" || memory.ProductID == options.ProductID) && (options.FeatureID == "" || memory.FeatureID == options.FeatureID) && (memory.CreatedAt.After(cursorTime) || memory.CreatedAt.Equal(cursorTime) && memory.ID > cursorID) {
 					if memory.Status == "open" && memory.Question.DecisionFor == "idea_promotion" && !decisionMatches(&memory, feature(&st, memory.FeatureID), nil) {
 						continue
 					}
@@ -145,11 +146,11 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 		case "next_work":
 			items, skipped := []workItem{}, []workItem{}
 			if user != "" {
-				items, skipped = nextWork(raw, user, options.ProductID, visible, options.Limit)
+				items, skipped = nextWorkForContext(ctx, raw, user, options.ProductID, visible, options.Limit)
 			}
 			output = map[string]any{"product_id": options.ProductID, "items": items, "skipped": skipped}
 		case "status_overview":
-			output = statusOverview(&st, user, options.ProductID, now)
+			output = statusOverview(ctx, &st, user, options.ProductID, now)
 		default:
 			return fmt.Errorf("unknown work query: %s", name)
 		}
@@ -161,7 +162,7 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 		}); ok {
 			reader := workUser(ctx)
 			err = scoped.UpdateScoped(ctx, domain.StateMutationScope{MutableCollections: []string{"execution_events"}, AppendCollections: []string{"events"}}, func(st *domain.State) error {
-				resolveQuestionContinuationRead(st, input, reader, nowUTC())
+				resolveQuestionContinuationRead(ctx, st, input, reader, nowUTC())
 				return nil
 			})
 		}
@@ -190,7 +191,7 @@ func dependencyGraph(st *domain.State, options workQueryInput, visible func(stri
 	return map[string]any{"nodes": nodes, "edges": edges}
 }
 
-func statusOverview(st *domain.State, user, productID string, now time.Time) any {
+func statusOverview(ctx context.Context, st *domain.State, user, productID string, now time.Time) any {
 	products := []map[string]any{}
 	for _, product := range st.Products {
 		if productID != "" && product.ID != productID {
@@ -205,7 +206,7 @@ func statusOverview(st *domain.State, user, productID string, now time.Time) any
 			}
 		}
 		for _, memory := range st.Memories {
-			if memory.ProductID == product.ID && memory.Kind == "question" && memory.Status == "open" && memory.Question != nil && memory.Question.AddressedTo == user {
+			if memory.ProductID == product.ID && memory.Kind == "question" && memory.Status == "open" && memory.Question != nil && (memory.Question.AddressedTo == user || workUserMatches(ctx, memory.Question.AddressedTo)) {
 				add("open_questions", &questions, map[string]any{"id": memory.ID, "title": contextExcerpt(memory.Title, 120), "blocking": memory.Question.Blocking})
 				if memory.Question.Kind == "owner_action" {
 					counts["open_owner_actions"]++
@@ -238,7 +239,7 @@ func statusOverview(st *domain.State, user, productID string, now time.Time) any
 				continue
 			}
 			child := integration(st, execution.IntegrationID)
-			if child == nil || child.Assignee != user {
+			if child == nil || child.Assignee != user && !workUserMatches(ctx, child.Assignee) {
 				continue
 			}
 			switch execution.State {

@@ -88,7 +88,79 @@ await document.querySelector('#save').onclick();assert.deepEqual(productBody,{id
 run("authPrincipal={id:'human/oidc-admin',kind:'human',role:'admin',products:['p'],permissions:['admin']};");await run('showAccount()');document.querySelector('[data-products-user="human/active"]').click();assert.equal(document.querySelector('[name="products-mode"][value="all"]'),null);run('closeDialog()');
 run('closeDialog()');
 run("authPrincipal={id:'human/member',kind:'human',role:'member',products:['p'],permissions:['read']};");oidcPaths=[];
-await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));run('closeDialog()');
+await run('showAccount()');assert.ok(!oidcPaths.includes('/auth/users'));assert.ok(!oidcPaths.includes('/auth/changes'));run('closeDialog()');
+// Link and transfer require a preview of the selected pair and render all server text as text.
+run("authPrincipal={id:'human/current-account',kind:'human',role:'admin',products:['*'],permissions:['admin']};authMode='oidc';authExpired=false;");
+const linkPerson='human/abcdefgh',sameAccount='human/'+'x'.repeat(43),otherAccount='human/'+'y'.repeat(43);
+const linkedAccount='human/'+'z'.repeat(43);
+const linkUsers=[
+ {id:linkPerson,kind:'builtin',name:'<img src=x onerror=alert(1)>',email:'shared@example.test',role:'member',products:['p'],products_assigned:true,permissions:['read'],living:false},
+ {id:'human/admin',kind:'builtin',role:'member',products:[],permissions:['read'],living:false},
+ {id:otherAccount,kind:'account',name:'Other',email:'other@example.test',last_sign_in:'2027-01-01T00:00:00Z',living:true},
+ {id:sameAccount,kind:'account',name:'Other',email:'shared@example.test',last_sign_in:'2027-01-02T00:00:00Z',living:true},
+ {id:'human/linked-old',kind:'builtin',name:'Already linked',stops_at_after_unlink:'2999-01-01T00:00:00Z',linked_account:{id:linkedAccount,name:'Linked',email:'linked@example.test'},living:true}
+];
+const linkAgent={id:'agent/orphan',name:'<script>alert(1)</script>',owner:linkPerson,owner_living:false,status:'owner_sign_in_required',products:['p'],permissions:['read']};
+let linkCalls=[],linkRefusal=false,transferRefusal=false,disableRefusal=false;
+window.fetch=async(path,options={})=>{
+ const body=options.body?JSON.parse(options.body):null;
+ linkCalls.push({path,body});
+ if(path==='/auth/people/link'&&body?.preview){if(linkRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};return {ok:true,status:200,json:async()=>({person:{id:linkPerson,name:'<b>Old</b>'},account:{id:body.account,name:'<img src=x onerror=alert(1)>',email:'shared@example.test'},role:'admin',products:['p'],permissions:['read','admin'],disabled:true,agents:[{id:'agent/orphan',name:'<svg onload=alert(1)>',from:'person',status:'owner_disabled'}],private_products:{person:null,account:2}})};}
+ if(path==='/auth/agents/transfer'&&body?.preview)return transferRefusal?{ok:false,status:409,json:async()=>({error:'owner_is_living'})}:{ok:true,status:200,json:async()=>({products:['p'],permissions:['read']})};
+ if(path==='/auth/users/disable'&&disableRefusal)return {ok:false,status:403,json:async()=>({error:'outside_your_products'})};
+ if(path==='/auth/agents')return {ok:true,status:200,json:async()=>({agents:[linkAgent]})};
+ if(path==='/auth/users')return {ok:true,status:200,json:async()=>({users:linkUsers})};
+ if(path==='/auth/changes')return {ok:true,status:200,json:async()=>({changes:[{id:2,at:'2027-01-02T00:00:00Z',by_id:sameAccount,action:'link',details:{account:sameAccount,person:linkPerson}},{id:1,at:'2027-01-01T00:00:00Z',by_id:otherAccount,action:'revoke',details:{id:'agent/<bad>'}}]})};
+ if(path==='/auth/names')return {ok:true,status:200,json:async()=>({names:{}})};
+ return {ok:true,status:200,json:async()=>({ok:true})};
+};
+await run('showAccount()');
+assert.match(document.querySelector('#account-users').textContent,/Builtin administrator/);
+assert.match(document.querySelector('#account-users').textContent,/No account/);
+assert.ok(document.querySelector(`[data-unlink-account="${linkedAccount}"]`));
+assert.equal(document.querySelector('#account-users img'),null);
+assert.ok(document.querySelector('[data-transfer-agent="agent/orphan"]'));
+assert.equal(document.querySelector('#account-agents script'),null);
+assert.equal(document.querySelector('#account-changes img'),null);
+assert.match(document.querySelector('#account-changes').textContent,/link.*revoke/s);
+document.querySelector(`[data-link-person="${linkPerson}"]`).click();
+let radios=[...document.querySelectorAll('[name="link-account"]')];
+assert.equal(radios.length,2);assert.equal(radios.some(r=>r.checked),false);
+assert.ok(radios.every(r=>r.closest('.check-label')));
+assert.equal(radios[0].value,sameAccount);assert.match(radios[0].parentElement.textContent,/same email/);
+await document.querySelector('#save').onclick();assert.equal(document.querySelector('#form-error').textContent,'Choose an account.');
+assert.equal(linkCalls.filter(x=>x.path==='/auth/people/link').length,0);
+radios[0].click();linkRefusal=true;await document.querySelector('#save').onclick();
+assert.equal(document.querySelector('#form-error').textContent,'outside_your_products');
+assert.equal(linkCalls.filter(x=>x.path==='/auth/people/link'&&!x.body.preview).length,0);
+linkRefusal=false;await document.querySelector('#save').onclick();
+assert.equal(document.querySelector('#fields img'),null);assert.equal(document.querySelector('#fields svg'),null);
+assert.match(document.querySelector('#fields').textContent,/keeps the old ID/);
+assert.match(document.querySelector('#fields').textContent,/person unknown; account 2/);
+assert.match(document.querySelector('#fields').textContent,/stays disabled/);assert.match(document.querySelector('#fields').textContent,/Link first, then work/);
+await document.querySelector('#save').onclick();
+assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/people/link').at(-1).body,{account:sameAccount,person:linkPerson,preview:false});
+document.querySelector(`[data-unlink-account="${linkedAccount}"]`).click();
+assert.match(document.querySelector('#fields').textContent,/keep working until/);assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,0);
+assert.equal(document.querySelector('#unlink-disable').checked,false);document.querySelector('#unlink-disable').click();
+disableRefusal=true;await document.querySelector('#save').onclick();assert.equal(document.querySelector('#form-error').textContent,'outside_your_products');
+disableRefusal=false;await document.querySelector('#save').onclick();
+assert.equal(linkCalls.filter(x=>x.path==='/auth/people/unlink').length,1);
+assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/users/disable').at(-1).body,{id:'human/linked-old'});
+document.querySelector('[data-transfer-agent="agent/orphan"]').click();
+assert.equal(document.querySelector('[name="transfer-to"]:checked'),null);
+assert.ok([...document.querySelectorAll('[name="transfer-to"]')].every(r=>r.closest('.check-label')));
+await document.querySelector('#save').onclick();assert.equal(document.querySelector('#form-error').textContent,'Choose a living owner.');
+document.querySelector(`[name="transfer-to"][value="${sameAccount}"]`).click();
+transferRefusal=true;await document.querySelector('#save').onclick();
+assert.equal(document.querySelector('#form-error').textContent,'owner_is_living');
+assert.equal(linkCalls.filter(x=>x.path==='/auth/agents/transfer'&&!x.body.preview).length,0);
+transferRefusal=false;
+await document.querySelector('#save').onclick();
+assert.match(document.querySelector('#fields').textContent,/Whoever has this key keeps using it, now on behalf of Other, including their private Products/);
+await document.querySelector('#save').onclick();
+assert.deepEqual(linkCalls.filter(x=>x.path==='/auth/agents/transfer').at(-1).body,{id:'agent/orphan',to:sameAccount,preview:false});
+run('closeDialog()');
 // Builtin shares cookie-only sign-in behavior and exposes the admin user tools.
 window.sessionStorage.setItem('rc-token','must-not-be-used');
 let accountUsers=[{id:'human/u1',name:'<b>Member</b>',role:'member',products:['p'],permissions:['read']},{id:'human/u2',name:'Admin',role:'admin',products:['p'],permissions:['read','admin']},{id:'human/u3',name:'Former member',role:'member',products:['p'],permissions:['read'],disabled_at:'2027-01-01T00:00:00Z'}];

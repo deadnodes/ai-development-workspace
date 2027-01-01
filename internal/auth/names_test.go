@@ -577,14 +577,15 @@ func TestOIDCDeviceProductOutsideDefaultNeedsCurrentApproval(t *testing.T) {
 
 func TestBuiltinProductsChange(t *testing.T) {
 	m, _ := peopleManager(t, "builtin", 0)
+	const memberID = "human/12345678"
 	root := &http.Cookie{Name: sessionCookie, Value: "root-session"}
 	member := &http.Cookie{Name: sessionCookie, Value: "member-session"}
 	updatePerson(t, m, func(st *authState) {
-		st.Users["human/member"] = userRecord{ID: "human/member", Name: "Member", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+		st.Users[memberID] = userRecord{ID: memberID, Name: "Member", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
 		st.Sessions[hash(root.Value)] = session{PersonID: "human/admin", Expires: time.Now().Add(time.Hour)}
-		st.Sessions[hash(member.Value)] = session{PersonID: "human/member", Expires: time.Now().Add(time.Hour)}
+		st.Sessions[hash(member.Value)] = session{PersonID: memberID, Expires: time.Now().Add(time.Hour)}
 	})
-	w := call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/member","products":["q"]}`, root, "")
+	w := call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/12345678","products":["q"]}`, root, "")
 	if w.Code != 200 {
 		t.Fatalf("builtin assignment: %d %s", w.Code, w.Body.String())
 	}
@@ -596,12 +597,12 @@ func TestBuiltinProductsChange(t *testing.T) {
 	for i := range maximum {
 		maximum[i] = strings.Repeat("😀", 200)
 	}
-	boundary, _ := json.Marshal(map[string]any{"id": "human/member", "products": maximum})
+	boundary, _ := json.Marshal(map[string]any{"id": memberID, "products": maximum})
 	w = call(t, m, nil, "POST", "/auth/users/products", string(boundary), root, "")
 	if w.Code != 200 {
 		t.Fatalf("valid 200 by 200 product list refused: %d %s", w.Code, w.Body.String())
 	}
-	w = call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/member","products":[]}`, root, "")
+	w = call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/12345678","products":[]}`, root, "")
 	if w.Code != 200 {
 		t.Fatalf("builtin default: %d %s", w.Code, w.Body.String())
 	}
@@ -609,7 +610,7 @@ func TestBuiltinProductsChange(t *testing.T) {
 	if got := me["products"].([]any); len(got) != 0 {
 		t.Fatalf("builtin empty scope: %#v", me)
 	}
-	w = call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/member","use_default":true}`, root, "")
+	w = call(t, m, nil, "POST", "/auth/users/products", `{"id":"human/12345678","use_default":true}`, root, "")
 	if w.Code != 400 || parseBody(t, w)["error"] != "invalid_request" {
 		t.Fatalf("builtin accepted default: %d %s", w.Code, w.Body.String())
 	}

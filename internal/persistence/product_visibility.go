@@ -9,15 +9,16 @@ import (
 )
 
 const privateProductDeniedSQL = `%[1]sdocument->>'visibility'='private' AND
-	(%[2]s='' OR (coalesce(%[1]sdocument->>'owner','')<>%[2]s AND NOT coalesce((%[1]sdocument->'members') ? %[2]s,false)))`
+	(coalesce(cardinality(%[2]s::text[]),0)=0 OR (coalesce(%[1]sdocument->>'owner','')<>ALL(%[2]s::text[]) AND NOT EXISTS
+	(SELECT 1 FROM jsonb_array_elements_text(coalesce(%[1]sdocument->'members','[]'::jsonb)) AS member(id) WHERE member.id=ANY(%[2]s::text[]))))`
 
 func hiddenProducts(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	ids := []string{}
-	user, restricted := auth.PrivateProductViewer(ctx)
+	users, restricted := auth.PrivateProductViewerIDs(ctx)
 	if !restricted {
 		return ids, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT id FROM records WHERE kind='products' AND `+fmt.Sprintf(privateProductDeniedSQL, "", "$1"), user)
+	rows, err := tx.Query(ctx, `SELECT id FROM records WHERE kind='products' AND `+fmt.Sprintf(privateProductDeniedSQL, "", "$1"), users)
 	if err != nil {
 		return nil, err
 	}
@@ -35,13 +36,21 @@ func visibleProductIn(ctx context.Context, tx pgx.Tx, id string, hidden []string
 func readProductAccess(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, id string) (bool, error) {
-	user, restricted := auth.PrivateProductViewer(ctx)
+	users, restricted := auth.PrivateProductViewerIDs(ctx)
 	var visible bool
 	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM records WHERE kind='products' AND id=$1
-		AND (NOT $2::boolean OR (`+fmt.Sprintf(privateProductDeniedSQL, "", "$3")+`) IS NOT TRUE))`, id, restricted, user).Scan(&visible)
+		AND (NOT $2::boolean OR (`+fmt.Sprintf(privateProductDeniedSQL, "", "$3")+`) IS NOT TRUE))`, id, restricted, users).Scan(&visible)
 	return visible, err
 }
 
 func (s *Store) ReadProductAccess(ctx context.Context, id string) (bool, error) {
 	return readProductAccess(ctx, s.pool, id)
+}
+
+// CountPrivateProducts counts exact persisted ownership, independently of the
+// administrator's own visibility. It is used only for a link preview.
+func (s *Store) CountPrivateProducts(ctx context.Context, owner string) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM records WHERE kind='products' AND document->>'visibility'='private' AND document->>'owner'=$1`, owner).Scan(&count)
+	return count, err
 }

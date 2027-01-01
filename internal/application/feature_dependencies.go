@@ -193,7 +193,7 @@ func canApproveWork(ctx context.Context, st *domain.State, product *domain.Produ
 			return ErrNotFound
 		}
 		details := question.Question
-		if product != nil && question.ProductID == product.ID && question.FeatureID == parent.ID && question.Status == "answered" && details.Kind == "decision" && details.Answer != nil && details.Answer.OptionID == "approve" && (details.Answer.AnsweredBy == product.Owner || details.Answer.AnsweredByUser == product.Owner) && details.DecisionAction == action && decisionMatches(question, parent, edge) {
+		if product != nil && question.ProductID == product.ID && question.FeatureID == parent.ID && question.Status == "answered" && details.Kind == "decision" && details.Answer != nil && details.Answer.OptionID == "approve" && (details.Answer.AnsweredBy == product.Owner || details.Answer.AnsweredByUser == product.Owner || workUserMatches(ctx, product.Owner) && workUserMatches(ctx, details.Answer.AnsweredByUser)) && details.DecisionAction == action && decisionMatches(question, parent, edge) {
 			return nil
 		}
 	}
@@ -205,7 +205,7 @@ func canApproveWork(ctx context.Context, st *domain.State, product *domain.Produ
 
 func isWorkDecisionOwner(ctx context.Context, product *domain.Product) bool {
 	_, authenticated := auth.FromContext(ctx)
-	return product != nil && humanWorkCaller(ctx) && (product.Owner == workUser(ctx) || !authenticated && product.Owner == "")
+	return product != nil && humanWorkCaller(ctx) && (workUserMatches(ctx, product.Owner) || !authenticated && product.Owner == "")
 }
 
 func decisionMatches(question *domain.Memory, parent *domain.Feature, edge *domain.FeatureDependency) bool {

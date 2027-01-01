@@ -204,7 +204,7 @@ func askQuestion(ctx context.Context, st *domain.State, c domain.Command, now ti
 			if err := requireIntegrationUser(ctx, child, false); err != nil {
 				return domain.Memory{}, err
 			}
-			if authenticated && (child.Assignee == "" || child.Assignee != workUser(ctx)) {
+			if authenticated && (child.Assignee == "" || !workUserMatches(ctx, child.Assignee)) {
 				return domain.Memory{}, notAssignee(child.Assignee)
 			}
 			execution = executionFor(st, child.ID)
@@ -277,7 +277,7 @@ func answerQuestions(ctx context.Context, st *domain.State, c domain.Command, no
 			return nil, err
 		}
 		details := *question.Question
-		if workUser(ctx) != details.AddressedTo {
+		if !workUserMatches(ctx, details.AddressedTo) {
 			return nil, auth.ErrForbidden
 		}
 		if details.Kind == "owner_action" {
@@ -369,7 +369,7 @@ func withdrawQuestion(ctx context.Context, st *domain.State, c domain.Command, n
 	}
 	user := workUser(ctx)
 	details := *question.Question
-	if c.Actor != details.AskedBy && (user == "" || user != details.AddressedTo && user != details.AskedByUser) {
+	if c.Actor != details.AskedBy && (user == "" || !workUserMatches(ctx, details.AddressedTo) && !workUserMatches(ctx, details.AskedByUser)) {
 		return domain.Memory{}, auth.ErrForbidden
 	}
 	if question.Status != "open" || strings.TrimSpace(input.Reason) == "" {
@@ -388,5 +388,5 @@ func withdrawQuestion(ctx context.Context, st *domain.State, c domain.Command, n
 // orchestrator cannot approve its own request.
 func isDecisionRelay(ctx context.Context, product *domain.Product, details *domain.QuestionDetails) bool {
 	principal, ok := auth.FromContext(ctx)
-	return ok && product != nil && principal.Kind == "agent" && principal.Owner != "" && principal.Owner == product.Owner && principal.ID != details.AskedBy
+	return ok && product != nil && principal.Kind == "agent" && principal.Owner != "" && workUserMatches(ctx, product.Owner) && principal.ID != details.AskedBy
 }

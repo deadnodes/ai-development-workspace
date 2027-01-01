@@ -65,9 +65,11 @@ missing and the provider publishes UserInfo, the callback asks UserInfo once wit
 the access token. Its subject must match the verified ID token; failure or a
 different subject is ignored. UserInfo has its own five-second limit. Names and
 email are trimmed, limited to 200 valid UTF-8 characters, and contain only
-printable characters and plain spaces. Roles, admission and person ID always come from the
-ID token. Provider access/refresh tokens are never persisted, logged or used as
-agent credentials.
+printable characters and plain spaces. Roles, admission and the provider account
+ID always come from the ID token. An administrator may link that account to an
+existing builtin person; the effective principal then uses the builtin
+person's old ID. Provider access/refresh tokens are never persisted, logged or
+used as agent credentials.
 
 Human sessions use random opaque `__Host-rcp_session` cookies with Secure,
 HttpOnly, Path=/ and SameSite=Lax. Session verifiers are SHA-256 hashes. Mutation
@@ -84,8 +86,10 @@ implementation does not subscribe to provider back-channel logout.
 
 `GET /auth/me` returns `{auth_mode, principal, csrf_token?}` and a signed-in
 human's `name` and `email` (not for an agent). A principal includes
-`id`, `kind`, `role`, `products` and `permissions`. Human IDs are deterministic,
-keyed pseudonyms of issuer + subject, rather than email, name or caller labels.
+`id`, `kind`, `role`, `products` and `permissions`. OIDC account IDs are
+deterministic, keyed pseudonyms of issuer + subject, rather than email, name or
+caller labels. A linked person keeps their builtin ID; linking never changes
+stored authorship, keys or Product data.
 Human permissions are read/write/deploy; configured administrators additionally
 receive admin permission. In OIDC mode, people without an explicit product
 assignment follow the current `RCP_AUTH_PRODUCTS`; an assigned empty list grants
@@ -100,7 +104,8 @@ Administrators may change a person's explicit Products with
 `POST /auth/users/products` and `{"id":"human/…","products":["product-id"]}`.
 The array is the exact assignment: `[]` grants no Products. In OIDC mode,
 `{"id":"human/…","use_default":true}` removes the assignment so the person
-follows the current `RCP_AUTH_PRODUCTS`. Builtin mode does not accept this option.
+follows the current `RCP_AUTH_PRODUCTS`. For a linked person the choice is
+written to both records, so unlinking does not undo it. Builtin mode does not accept this option.
 The administrator must currently cover the person's existing effective Products
 and the proposed Products, or the configured default when removing an assignment;
 an empty list is always covered. A person cannot change themself. Sessions and agents use the new
@@ -146,15 +151,22 @@ After code expiry, a lost credential requires fresh enrollment and revocation of
 the old entry; there is no secret-reveal API. Rotation uses fresh enrollment,
 client credential replacement and explicit revocation of the old credential.
 
-GET `/auth/agents` lists metadata for the current human's agents (all agents for
-an administrator). POST `/auth/agents/revoke` with `{"id":"agent/…"}` immediately
+GET `/auth/agents` lists metadata for the current human's agents (both stored
+owner IDs when linked; all agents for an administrator). POST
+`/auth/agents/revoke` with `{"id":"agent/…"}` immediately
 revokes an owned agent; administrators may revoke any agent. Tokens cannot list
 or revoke other tokens. Logout does not revoke agents. The list includes each
-agent's owner, whether that owner has signed in since the update, its deadline,
+agent's owner, whether that owner has a living signed-in account, its deadline,
 and a status: `active`, `revoked`, `owner_disabled`, `owner_no_access`, or
 `owner_sign_in_required`. OIDC responses also include
 `owner_max_idle_seconds`; zero means no limit. An administrator also sees
 `owner_name` in this private auth response.
+In OIDC mode an administrator may preview and transfer an unrevoked key without
+a living owner using `POST /auth/agents/transfer` with
+`{"id":"agent/…","to":"human/…","preview":true}`. The target must have a
+living account. Transfer narrows the key to the intersection of its stored
+rights and the target's current rights, removes sign-in capability and records
+the change. A key with a living owner cannot be transferred.
 
 The OIDC owner limit defaults to 720 hours (30 days). Set
 `RCP_AUTH_OWNER_MAX_IDLE=0` only as an explicit choice to have no sign-in limit:
@@ -171,7 +183,8 @@ No warning is added for humans, service principals, or a disabled limit.
 `GET /auth/users` lists people for an administrator. In OIDC mode, this requires
 a human with both the admin role and permission; agents and service principals
 cannot administer people. `POST /auth/users/disable` ends a person's sessions
-and stops their agents on their next request. An OIDC administrator cannot
+and stops their agents on their next request (both account and builtin records
+when linked). An OIDC administrator cannot
 disable themself. `POST /auth/users/enable` clears only disablement; it does not
 clear a no-access marker. Person creation (`POST /auth/users`) and key creation
 (`POST /auth/keys`) remain builtin-only and return 404 in OIDC mode. The list
@@ -180,7 +193,19 @@ email, last sign-in, no-access time, confirmation,
 and agent stop deadline when the limit applies. An OIDC person without a sign-in
 since the update is unconfirmed; an agent owner from the old record is retained as
 an unconfirmed member until they sign in. Name and email are stored only in the
-encrypted private auth record, alongside the person, and email is display-only.
+encrypted private auth record, on the OIDC account row, and email is display-only.
+For a linked person, current role, permissions, profile and sign-in times come
+from the account while an explicit Product assignment comes from the builtin person.
+In OIDC mode the list has one row per effective person, with `kind` (`account`
+or `builtin`), linked account metadata, link time/actor and `living`. The
+`human/admin` row is the builtin administrator and has no OIDC authority until
+linked. Administrators can preview or make an exact-ID link with
+`POST /auth/people/link` and
+`{"account":"human/…","person":"human/…","preview":true}`; set `preview` to
+`false` to save.
+`POST /auth/people/unlink` with `{"account":"human/…"}` removes the pointer.
+Preview writes nothing. The private-Product counts in the preview are only
+counts and may be unknown if the counting store is unavailable.
 The callback cleans both name and email as described above. A later sign-in
 without either value keeps the previous one.
 Neither value enters product data, backups, workspace exports, MCP context,
@@ -207,6 +232,163 @@ also includes `sign_in_url` and explains that the owner's sign-in revives the
 same key. Missing, malformed, unknown, and incorrect agent keys on protected
 requests, and dead sessions, share the general answer without a reason.
 
+## Move from builtin to OIDC
+
+1. **Update while still in builtin mode.** Install this program with
+   `RCP_AUTH_MODE=builtin` and the existing auth database and encryption key.
+   Start it, check `curl --fail "$RCP_PUBLIC_URL/healthz"`, sign in with the
+   builtin token, and check `/auth/me`, the People and Keys lists, and a key
+   used by an agent. Do not change the identity provider configuration yet.
+
+2. **Stop the service and copy private auth state.** Keep the same
+   `RCP_AUTH_ENCRYPTION_KEY` outside the copy. The updated program creates
+   `rcp_auth_changes` even in builtin mode. For PostgreSQL, after all server
+   replicas have stopped, copy *both* tables in a restricted database/schema:
+
+   ```sh
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   CREATE TABLE rcp_auth_private_before_oidc AS TABLE rcp_auth_private;
+   CREATE TABLE rcp_auth_changes_before_oidc AS TABLE rcp_auth_changes;
+   COMMIT;
+   SQL
+   ```
+
+   For SQLite, with the server stopped, make one consistent copy of the entire
+   separate auth file (including any pending WAL contents):
+
+   ```sh
+   umask 077
+   sqlite3 "$RCP_AUTH_FILE" ".backup '${RCP_AUTH_FILE}.before-oidc'"
+   ```
+
+   Protect these copies as credentials. A domain database backup alone does
+   not contain the private auth record or its change history when auth uses a
+   separate SQLite file.
+
+3. **Prepare the provider.** Create a dedicated confidential client using the
+   authorization-code flow, exact redirect URI
+   `${RCP_PUBLIC_URL}/auth/callback`, and `openid profile email` scopes (or
+   configured `RCP_OIDC_SCOPES` containing `openid`). Publish the configured
+   role claim in signed ID tokens. Give the administrator role to **exactly**
+   the people intended to administer this installation; check the role's
+   membership before switching. Configure allowed membership roles as well.
+
+4. **Switch configuration and start.** Replace `RCP_AUTH_MODE=builtin` with
+   `RCP_AUTH_MODE=oidc`, remove `RCP_AUTH_BOOTSTRAP_TOKEN`, and set
+   `RCP_OIDC_ISSUER_URL`, `RCP_OIDC_CLIENT_ID`, the provider's
+   `RCP_OIDC_CLIENT_SECRET` when required, `RCP_OIDC_ALLOWED_ROLES`, and
+   `RCP_OIDC_ADMIN_ROLES`. Set `RCP_OIDC_ROLES_CLAIM` if the provider uses a
+   nondefault claim. Keep `RCP_PUBLIC_URL`, the auth database path/URL and
+   `RCP_AUTH_ENCRYPTION_KEY` unchanged. Restart the service and check health.
+
+5. **Expect a change in live access immediately.** Existing builtin browser
+   sessions end; users sign in through OIDC. Unlinked builtin people gain no
+   OIDC browser access and their old administrator role grants nothing.
+   Their agent keys continue with their stored rights except `admin` until the
+   owner sign-in limit expires (its clock starts when the limit is enabled).
+   Account-owned agent keys also continue in builtin mode if you switch back,
+   without `admin`. The bootstrap administrator is virtual in builtin mode;
+   OIDC creates a stored `human/admin` member when its unrevoked keys need an
+   owner or when an administrator links an account to it.
+
+6. **Have an intended administrator sign in first.** Being first grants no
+   administrator rights. Only a role in `RCP_OIDC_ADMIN_ROLES` does, and every
+   holder can administer from the first sign-in. Any such administrator can
+   link any signed-in account, including their own, to any eligible builtin
+   person and then see that person's private Products. Check provider role
+   membership before the switch and review the account dialog's Changes list
+   (`GET /auth/changes`) afterwards. Link selection uses exact IDs, never a
+   matching name or email.
+
+7. **Link the first administrator's account.** In People, preview the exact
+   account/person pair, then link the administrator's account either to
+   `human/admin` (to take over the builtin bootstrap administrator's keys and
+   private Products) or to their own named builtin person (to retain that
+   person's ID, assignments, keys and private Products). One account can link
+   to only one person. The other builtin ID remains separate: transfer its
+   keys that have no living owner, or revoke them; its authored history stays
+   under its old ID and remains readable where the Product is visible.
+   Linking is a pointer. The person keeps the old ID; existing Product data,
+   authorship and agent ownership rows are not rewritten. Private Products
+   owned by either ID become visible to that linked person and their agents.
+
+8. **Link everyone else.** Each person signs in once so their provider account
+   exists and has current access. An administrator chooses that exact account
+   and builtin person, checks the preview (including both sets of keys and
+   private Product counts), and saves it. A disabled builtin person stays
+   disabled. Linked sessions use the account ID internally, so linking and
+   unlinking take effect on the next request without a new sign-in.
+
+   Link people right after their first sign-in, before they create Products or
+   start orchestrators under the new account. Keys, rights and private Products
+   of both IDs work together after a link, but background waking of an
+   orchestrator and membership in one execution group compare stored IDs
+   exactly. For work begun under the account before the link, assign the
+   Integrations to yourself again and create the group anew; for a private
+   Product created there, add the person's old ID as a member.
+
+9. **Resolve keys without a living owner.** A living owner has an account that
+   has signed in, has access, is not disabled and is within the sign-in limit. In the account dialog, transfer an
+   unrevoked key to a living account/person only after checking its preview,
+   the resulting narrowed Products and Permissions, and control of the
+   computer holding it. Transfer makes it agent-only and does not widen later
+   if the new owner's rights widen. Revoke keys that should not continue.
+   Transfers and all revocations appear in Changes with IDs, not names,
+   emails or key material.
+
+10. **Return if needed.** Before the first link, the encrypted record remains
+    version 2. Stop the OIDC service, set `RCP_AUTH_MODE=builtin`, remove the
+    `RCP_OIDC_*` settings and `RCP_AUTH_OWNER_MAX_IDLE` (builtin mode does not
+    start with it), restore `RCP_AUTH_BOOTSTRAP_TOKEN`, and start this
+    same program with the same key and auth database. No auth records are lost;
+    OIDC browser sessions stop working in builtin mode and builtin users sign
+    in again. Transfers and revocations already made remain in effect. The
+    first link raises the record to version 3, and it never falls back to 2,
+    even after unlink. A version 2 program explicitly refuses records whose
+    `Version != 2`; this prevents it from dropping links it does not know.
+    This program reads versions 2 and 3 and refuses version 4.
+
+    To run an older program, stop every replica and restore the pre-switch
+    copy of *both* PostgreSQL tables:
+
+    ```sh
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+    BEGIN;
+    DELETE FROM rcp_auth_changes;
+    INSERT INTO rcp_auth_changes SELECT * FROM rcp_auth_changes_before_oidc;
+    DELETE FROM rcp_auth_private;
+    INSERT INTO rcp_auth_private SELECT * FROM rcp_auth_private_before_oidc;
+    COMMIT;
+    SQL
+    ```
+
+    For SQLite, with the service stopped, restore the whole auth-file copy:
+
+    ```sh
+    rm -f "${RCP_AUTH_FILE}-wal" "${RCP_AUTH_FILE}-shm"
+    cp -p "${RCP_AUTH_FILE}.before-oidc" "$RCP_AUTH_FILE"
+    ```
+
+    Start the older program with its builtin settings and the same encryption
+    key. Restore a pre-version-2 copy too if that older program only reads
+    version 1. Restoring a copy loses every auth change after it: new keys and
+    accounts, links, transfers, revocations, disablements and change-log rows.
+    Revoked keys and disabled people from after the copy may become active
+    again. Product data is not rolled back by this auth copy; review any
+    private Products created during the interval separately.
+
+11. **Correct a wrong link.** Unlink the exact account in People immediately
+    and inspect Changes and the keys shown for both IDs. Unlink removes the
+    pointer, so each side again sees only its own private Products. The account
+    returns to its own Products, except that Products an administrator changed
+    while the link existed stay as changed. If the person is disabled, the
+    account becomes disabled too; enable it in People when the link was wrong.
+    Keys and private Products created after the link stay with the person. The
+    person has no account again, so their keys follow step 5. The page shows the
+    date until which they work and offers to disable the person at once. Revoke or transfer keys as appropriate. Unlink cannot
+    undo any access that occurred while the wrong link existed.
+
 ## Update to record version 2 and return to the old version
 
 Stop the old server and take a private-auth copy immediately before starting
@@ -216,8 +398,8 @@ update. Agents, devices, and people are retained. Builtin browser sessions are
 converted to person IDs; OIDC browser sessions are removed once, so people
 must sign in again. A version 1 program refuses the upgraded record with
 `invalid auth state schema`. During a rolling update, old replicas answer 503
-until they are stopped or replaced. Do not switch a builtin installation to
-OIDC yet; linking its old users to provider people comes in a later update.
+until they are stopped or replaced. For the separate builtin-to-OIDC procedure,
+use [Move from builtin to OIDC](#move-from-builtin-to-oidc) after this update.
 
 For PostgreSQL, with the old server stopped, copy the private table right
 before the update:
@@ -260,10 +442,15 @@ hashes, pseudonymous ownership, encrypted metadata, encrypted short-lived PKCE
 flows, device grants and sessions. Each write uses a fresh random GCM nonce and
 authenticated associated data. Authenticated read failures fail
 closed; a wrong encryption key prevents startup.
+The same auth database also holds append-only `rcp_auth_changes` rows for link,
+unlink, transfer and revoke. Each change and its audit row commit in one
+transaction. Rows contain IDs and resulting rights where applicable, never
+names, email or key material. `GET /auth/changes?before=<id>` returns the
+newest 100 rows to administrators, with older rows available by ID cursor.
 
-Back up the private authentication table/file separately together with the
-external encryption secret. Moving only a domain backup does not migrate users,
-sessions or agent credentials. Full database migration preserves the private
+Back up both authentication tables (or the whole separate SQLite auth file)
+together with the external encryption secret. Moving only a domain backup does
+not migrate users, sessions or agent credentials. Full database migration preserves the private
 table, but the destination must receive the same encryption key. Losing the key
 makes the data unrecoverable. Automatic encryption-key rotation is not implemented;
 changing it without an explicit decrypt/re-encrypt migration invalidates private

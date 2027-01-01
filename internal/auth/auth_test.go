@@ -955,7 +955,7 @@ func TestBuiltinDeviceCodeDefersProductScopeToApprover(t *testing.T) {
 	approval := httptest.NewRequest("POST", c.PublicURL+"/auth/device/approve", strings.NewReader(`{"user_code":"`+deviceCodeResult["user_code"].(string)+`"}`))
 	approval.Header.Set("Content-Type", "application/json")
 	approval.RemoteAddr = "127.0.0.1:1000"
-	approver := Principal{ID: "human/limited", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
+	approver := Principal{ID: "human/limited1", Kind: "human", Role: "member", Products: []string{"p"}, Permissions: []string{"read"}}
 	if err := m.store.update(context.Background(), func(st *authState) error {
 		st.Users[approver.ID] = userRecord{ID: approver.ID, Role: approver.Role, Products: approver.Products, Permissions: approver.Permissions}
 		st.Sessions[hash("limited-session")] = session{PersonID: approver.ID, Expires: time.Now().Add(time.Hour)}

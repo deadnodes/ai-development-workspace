@@ -34,6 +34,11 @@ func featurePriority(parent domain.Feature) int {
 }
 
 func nextWork(st *domain.State, user, productID string, visible func(string) bool, limit int) ([]workItem, []workItem) {
+	return nextWorkForContext(context.Background(), st, user, productID, visible, limit)
+}
+
+func nextWorkForContext(ctx context.Context, st *domain.State, user, productID string, visible func(string) bool, limit int) ([]workItem, []workItem) {
+	userIs := func(id string) bool { return id == user || workUserMatches(ctx, id) }
 	items, skipped := []workItem{}, []workItem{}
 	parents := []domain.Feature{}
 	for _, parent := range st.Features {
@@ -74,7 +79,7 @@ func nextWork(st *domain.State, user, productID string, visible func(string) boo
 				items = append(items, item)
 			}
 		}
-		if len(children[parent.ID]) == 0 && parent.Status == "ready_for_execution" && (!humanWorkID(parent.Owner) || parent.Owner == user) {
+		if len(children[parent.ID]) == 0 && parent.Status == "ready_for_execution" && (!humanWorkID(parent.Owner) || userIs(parent.Owner)) {
 			item := base
 			blocker := featureStartBlocker(st, parent.ID, "", visible)
 			item.Kind, item.Reason, item.QuestionID, item.DependencyID, item.WaitingOn = "plan_feature", blocker.Reason, blocker.QuestionID, blocker.DependencyID, blocker.WaitingOn
@@ -88,11 +93,11 @@ func nextWork(st *domain.State, user, productID string, visible func(string) boo
 			return first.ID < second.ID
 		})
 		for _, child := range children[parent.ID] {
-			if child.Assignee != "" && child.Assignee != user {
+			if child.Assignee != "" && !userIs(child.Assignee) {
 				continue
 			}
 			execution := executions[child.ID]
-			resume := user != "" && child.Assignee == user && blockedExecutionPending(st, &child, &execution)
+			resume := user != "" && userIs(child.Assignee) && blockedExecutionPending(st, &child, &execution)
 			fresh := (parent.Status == "ready_for_execution" || parent.Status == "active") && child.Status != "ready" && child.Status != "released"
 			if !resume && !fresh {
 				continue
@@ -134,7 +139,9 @@ func changeUserOrchestrator(ctx context.Context, st *domain.State, c domain.Comm
 	if user == "" {
 		return nil, auth.ErrForbidden
 	}
-	index := slices.IndexFunc(st.UserOrchestrators, func(row domain.UserOrchestrator) bool { return row.UserID == user && row.ProductID == c.ProductID })
+	index := slices.IndexFunc(st.UserOrchestrators, func(row domain.UserOrchestrator) bool {
+		return row.ProductID == c.ProductID && (row.UserID == user || workUserMatches(ctx, row.UserID))
+	})
 	if c.Action == "unregister_user_orchestrator" {
 		if len(c.Data) != 0 {
 			return nil, invalid("unregister_user_orchestrator accepts no data fields")
@@ -315,17 +322,17 @@ func allContinuationQuestionsResolved(st *domain.State, event domain.ExecutionEv
 	return true
 }
 
-func resolveQuestionContinuationRead(st *domain.State, questionID, reader string, now time.Time) bool {
+func resolveQuestionContinuationRead(ctx context.Context, st *domain.State, questionID, reader string, now time.Time) bool {
 	changed := false
 	for index := range st.ExecutionEvents {
 		event := &st.ExecutionEvents[index]
 		if event.Cause != domain.ExecutionCauseQuestionContinuation || event.Resolution.ResolvedAt != nil || !slices.Contains(event.QuestionIDs, questionID) {
 			continue
 		}
-		holder := reader != "" && event.Owner == reader
+		holder := reader != "" && (event.Owner == reader || workUserMatches(ctx, event.Owner))
 		if !holder && reader != "" && event.RegistrationID != "" {
 			for _, registration := range st.UserOrchestrators {
-				if registration.ID == event.RegistrationID && registration.UserID == reader && registration.UnregisteredAt == nil && registrationVisible(st, registration, event.ProductID) {
+				if registration.ID == event.RegistrationID && (registration.UserID == reader || workUserMatches(ctx, registration.UserID)) && registration.UnregisteredAt == nil && registrationVisible(st, registration, event.ProductID) {
 					holder = true
 					break
 				}
