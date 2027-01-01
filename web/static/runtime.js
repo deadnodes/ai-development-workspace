@@ -2,6 +2,7 @@
 // Server-side read-only inventory; this UI never receives kubeconfig or credentials.
 const runtimeViews=new Map();
 function runtimeLoad(environmentID,force=false){
+ if(!pluginOn('delivery'))return;
  if(state.projection?.kind==='bounded_browser')return;
  const prev=runtimeViews.get(environmentID);if(prev?.loading||(!force&&prev?.state===state))return;
  const entry={...prev,state,loading:true};runtimeViews.set(environmentID,entry);
@@ -11,7 +12,7 @@ function runtimeLatest(rows){
  const latest=new Map();for(const row of list(rows)){const r=row.runtime||{},key=[row.application_id,r.context,r.namespace,r.deployment,r.container,r.argocd?.namespace,r.argocd?.application].join('/'),old=latest.get(key);if(!old||String(row.created_at)>String(old.created_at))latest.set(key,row);}
  return [...latest.values()].sort((a,b)=>`${a.application_id}/${a.runtime?.deployment}/${a.runtime?.container}`.localeCompare(`${b.application_id}/${b.runtime?.deployment}/${b.runtime?.container}`));
 }
-function runtimePanels(repoIDs){return productItems('environments').map(e=>runtimePanel(e,repoIDs)).join('');}
+function runtimePanels(repoIDs){return pluginOn('delivery')?productItems('environments').map(e=>runtimePanel(e,repoIDs)).join(''):'';}
 function runtimePanel(env,repoIDs){
  const entry=runtimeViews.get(env.id);if(!state.projection&&(!entry||entry.state!==state))queueMicrotask(()=>runtimeLoad(env.id));
  const apps=productItems('applications').filter(a=>!repoIDs||repoIDs.includes(a.repository_id));
@@ -32,7 +33,7 @@ function runtimeBuildEvidence(row){return `<h4>Verified artifact provenance</h4>
 function runtimeFeaturePanels(g,c){const repos=c.repository?[c.repository]:list(g.repositories).map(r=>r.repository.id);return runtimePanels(repos);}
 document.addEventListener('click',async e=>{
  const control=e.target.closest('[data-runtime-sync]');if(!control)return;
- const env=productItems('environments').find(x=>x.id===control.dataset.runtimeSync);if(!env)return;
+ const env=productItems('environments').find(x=>x.id===control.dataset.runtimeSync);if(!env||!commandOn('refresh_environment_runtime'))return;
  control.disabled=true;
  try{const op=await request('/api/commands',{action:'refresh_environment_runtime',actor:'human/local',product_id:env.product_id,data:{environment_id:env.id}});notice(`Read-only runtime sync queued: ${op.id}`);await refresh();runtimeLoad(env.id,true);}
  catch(error){notice(error.message,true);}finally{if(control.isConnected)control.disabled=false;}

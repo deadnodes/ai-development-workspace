@@ -2,7 +2,7 @@
 
 RCP keeps the knowledge about each Feature and the decisions of people and agents, so that anyone can learn why something was done this way and not only what the code does.
 
-Status: accepted design. Jenkins, Builds and Delivery can be switched off on the server; the page still shows the buttons of Builds and Delivery until the next change. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
+Status: accepted design. Jenkins, Builds and Delivery can be switched off on the server and page. Every part below is judged by the first sentence. What answers "why" is core. What only adds evidence is a plugin that can be switched off. Decisions are recorded when they are made, with rejected options and blockers. An agent can ask RCP why a Feature exists and why it is built this way.
 
 ## Core, always on
 
@@ -89,6 +89,7 @@ Only explicit choices are stored. Without one, a plugin is on if `InUse` finds i
 Plain ES modules need no build step. The security policy allows scripts from the server.
 
 The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Jira exports `jiraIssues` for the source, read time and error column. Settings shows one list with switches, jobs and connection forms built from fields.
+The first paint waits up to 0.7 seconds for the plugin catalogue and applies a later answer when it comes; later switch changes update the page without a reload. Builds and Delivery sections and requests appear only while their plugin works for the selected Product; Git branches and merge requests remain available.
 
 Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
 
@@ -109,7 +110,7 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 
 1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
-3. **`builds`, `delivery`** (server part done, page part next). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. An installation that only reads Git has no build or delivery tools.
+3. **`builds`, `delivery`** (done). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. The page follows the same switches, so an installation that only reads Git has no build or delivery controls.
 4. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 

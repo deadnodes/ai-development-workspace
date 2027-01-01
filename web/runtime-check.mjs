@@ -8,7 +8,7 @@ const w=dom.window,run=s=>vm.runInContext(s,dom.getInternalVMContext()),tick=()=
 const source=fs.readFileSync(new URL('./static/runtime.js',import.meta.url),'utf8');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const requests=[];
-w.esc=esc;w.list=x=>Array.isArray(x)?x:[];w.date=x=>x||'Unknown';w.badge=x=>`<span>${esc(x)}</span>`;w.notice=()=>{};w.render=()=>{};w.refresh=async()=>{};
+w.esc=esc;w.list=x=>Array.isArray(x)?x:[];w.date=x=>x||'Unknown';w.badge=x=>`<span>${esc(x)}</span>`;w.notice=()=>{};w.render=()=>{};w.refresh=async()=>{};w.pluginOn=w.commandOn=()=>true;
 w.graphLink=(url,title)=>/^https?:\/\//.test(url)?`<a href="${esc(url)}" rel="noopener noreferrer">${esc(title)}</a>`:esc(title);
 w.request=async(path,body)=>{requests.push({path,body});return body?{id:'queued'}:{runtime_snapshots:[],runtime_targets:[]};};
 w.state={products:[{id:'p'}],applications:[{id:'a',product_id:'p',repository_id:'repo-a',name:'App A'},{id:'b',product_id:'p',repository_id:'repo-b',name:'App B'},{id:'foreign',product_id:'q',repository_id:'repo-a',name:'Wrong product'}],environments:[{id:'dev',product_id:'p',name:'DEV'},{id:'stage',product_id:'p',name:'STAGE'},{id:'other',product_id:'q',name:'OTHER'}],operations:[],runtime_snapshots:[]};

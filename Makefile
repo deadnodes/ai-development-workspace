@@ -44,6 +44,7 @@ check:
 	node web/worker-history-check.mjs
 	node web/pipelines-check.mjs
 	node web/settings-check.mjs
+	node web/plugins-off-check.mjs
 	node web/intelligence-check.mjs
 	python3 -m unittest discover -s examples/github-actions -p 'test_*.py'
 	python3 -m unittest discover -s scripts -p 'test_*.py'

@@ -11,6 +11,7 @@ import (
 
 	"releasecontrol/internal/auth"
 	"releasecontrol/internal/domain"
+	"releasecontrol/internal/plugins/delivery"
 	"releasecontrol/internal/workspace"
 )
 
@@ -745,7 +746,11 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		if !productExists(&st, id) {
 			return nil, missing("product", id)
 		}
-		items := retentionAttentionReport(s.evaluateRetention(st, id, time.Now().UTC(), freshness))
+		builds, deliveryOn := s.Enabled(&st, "builds", id), s.Enabled(&st, "delivery", id)
+		items := []map[string]any{}
+		if builds {
+			items = retentionAttentionReport(s.evaluateRetention(st, id, time.Now().UTC(), freshness))
+		}
 		for _, question := range st.Memories {
 			if question.ProductID == id && question.Kind == "question" && question.Status == "open" && question.Question != nil && workUserMatches(ctx, question.Question.AddressedTo) {
 				items = append(items, map[string]any{"id": "question:" + question.ID, "question_id": question.ID, "feature_id": question.FeatureID, "code": "OPEN_QUESTION", "text": question.Title})
@@ -771,7 +776,9 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		}
 		items = append(items, secretWarnings...)
 		items = append(items, unlinkedGitCommitAttention(unlinkedGitCommits(st, id, usualProducts(&authoritative)))...)
-		items = append(items, buildReconciliationAttention(st, id, time.Now().UTC())...)
+		if builds {
+			items = append(items, buildReconciliationAttention(st, id, time.Now().UTC())...)
+		}
 		for _, ex := range st.IntegrationExecutions {
 			if ex.ProductID == id && ex.Reconciliation.Enabled && ex.Reconciliation.ActionRequired && executionVisibleTo(ctx, integration(&st, ex.IntegrationID)) {
 				items = append(items, map[string]any{"id": "execution:" + ex.IntegrationID, "integration_id": ex.IntegrationID, "reason": ex.Reconciliation.Reason, "state": ex.State, "generation": ex.Reconciliation.Generation})
@@ -783,12 +790,13 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 				items = append(items, map[string]any{"id": "execution-event:" + ev.ID, "execution_event_id": ev.ID, "integration_id": ev.IntegrationID, "reason": "EXECUTION_EVENT_ESCALATION_REQUIRED", "type": ev.Type, "attempts": ev.Delivery.Attempts})
 			}
 		}
-		if s.builds != nil {
+		if deliveryOn && s.builds != nil {
 			items = append(items, deploymentReconciliationAttention(st, id, time.Now().UTC(), time.Duration(s.builds.config.StaleTimeoutSeconds())*time.Second)...)
 		}
-		ciBuilds := buildCIAttention(st, id)
-		items = append(items, ciBuilds...)
-		items = append(items, mainCIAttention(st, id)...)
+		if builds {
+			items = append(items, buildCIAttention(st, id)...)
+			items = append(items, mainCIAttention(st, id)...)
+		}
 		for _, finding := range st.Findings {
 			if finding.ProductID == id && finding.Status == "open" && finding.ReviewSource != nil {
 				integrationID := ""
@@ -851,6 +859,9 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			refreshLatest[key] = entry
 		}
 		for _, op := range st.Operations {
+			if (!deliveryOn && (delivery.OperationKind(op.Kind) || domain.IsRestorationOperation(op))) || (!builds && (op.Kind == domain.WorkerOperationKind || op.Kind == domain.RegistryObserveOperationKind || op.Kind == "CHECK_PUBLICATION")) {
+				continue
+			}
 			if op.Kind == "REFRESH_REPOSITORY_GIT" {
 				entry := refreshLatest[refreshKey(op)]
 				if entry.count == 0 || entry.latest.ID != op.ID || entry.latest.ProductID != id || refreshSuccess[refreshKey(op)].After(operationFinishedAt(op)) {

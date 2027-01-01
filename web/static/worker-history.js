@@ -3,7 +3,7 @@
 const workerHistoryPageSize=10;
 let workerHistory = null;
 function workerHistoryScope(){
- if(authExpired||!productID)return null;
+ if(authExpired||!productID||!pluginOn('builds'))return null;
  const feature=selectedFeature(),route=featureID();
  if(route&&!feature)return null;
  return {product:productID,feature:feature?.id||'',token:browserToken()};

@@ -346,12 +346,15 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 		if err := s.requirePlugin(st, "builds", in.ProductID); err != nil {
 			return err
 		}
+		deliveryOn := s.Enabled(st, "delivery", in.ProductID)
 		byBuild := map[string][]domain.Deployment{}
-		for _, d := range st.Deployments {
-			if d.ProductID == in.ProductID {
-				byBuild[d.BuildID] = append(byBuild[d.BuildID], copyDeployment(d))
-				if d.EnvironmentID != "" {
-					out.Environments = append(out.Environments, d.EnvironmentID)
+		if deliveryOn {
+			for _, d := range st.Deployments {
+				if d.ProductID == in.ProductID {
+					byBuild[d.BuildID] = append(byBuild[d.BuildID], copyDeployment(d))
+					if d.EnvironmentID != "" {
+						out.Environments = append(out.Environments, d.EnvironmentID)
+					}
 				}
 			}
 		}
@@ -423,14 +426,14 @@ func (s *Service) ListPipelines(ctx context.Context, in domain.ListPipelinesRequ
 				}
 				stages = append(stages, ss)
 			}
-			if len(ds) == 0 {
+			if deliveryOn && len(ds) == 0 {
 				ss := domain.PipelineStage{Kind: "deploy", EnvironmentID: "dev", Status: "skipped", Label: "Not deployed"}
 				if b.Status != "SUCCEEDED" && b.Status != "FAILED" && b.Status != "CANCELLED" {
 					ss.Status = "pending"
 					ss.Label = "Waiting for build"
 				}
 				stages = append(stages, ss)
-			} else {
+			} else if deliveryOn {
 				latest := map[string]domain.Deployment{}
 				for _, d := range ds {
 					if prev, ok := latest[d.EnvironmentID]; !ok || d.CreatedAt.After(prev.CreatedAt) || d.CreatedAt.Equal(prev.CreatedAt) && d.ID > prev.ID {

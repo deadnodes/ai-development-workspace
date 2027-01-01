@@ -218,6 +218,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		Jobs                []pluginJobStatus       `json:"jobs,omitempty"`
 		Needs               []string                `json:"needs,omitempty"`
 		StoppedBy           string                  `json:"stopped_by,omitempty"`
+		Commands            []string                `json:"commands"`
 		ExistingConnections []connectionInfo        `json:"existing_connections,omitempty"`
 	}
 	var out []listedPlugin
@@ -238,7 +239,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		out = make([]listedPlugin, 0, len(s.plugins))
 		for _, p := range s.plugins {
 			all := plugin.List(s.plugins)
-			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: all.On(st, p, ""), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections}
+			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: all.On(st, p, ""), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections, Commands: p.Owns.Commands}
 			for _, need := range p.Needs {
 				if dependency, ok := all.ByID(need); ok {
 					row.Needs = append(row.Needs, dependency.Title)
