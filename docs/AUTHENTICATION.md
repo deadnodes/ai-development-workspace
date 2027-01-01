@@ -79,7 +79,8 @@ Human permissions are read/write/deploy; configured administrators additionally
 receive admin permission. In OIDC mode, people without an explicit product
 assignment follow the current `RCP_AUTH_PRODUCTS`; an assigned empty list grants
 no products. Builtin users always have an explicit assignment, including users
-upgraded from version 1. The application enforces product
+upgraded from version 1. Creating a builtin user without `products` uses
+`RCP_AUTH_PRODUCTS`; an explicit `[]` gives none. The application enforces product
 and action policies and derives audit actors from this identity. Production approval requires a
 human principal. A service bootstrap principal has the explicit identity
 `service/bootstrap`; it cannot approve device enrollment or act as a human.

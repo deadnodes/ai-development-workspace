@@ -64,6 +64,28 @@ func updatePerson(t *testing.T, m *Manager, fn func(*authState)) {
 	}
 }
 
+func TestEffectiveProductsNeverWidensAStoredList(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		assigned bool
+		stored   []string
+		want     string
+	}{
+		{"oidc", false, nil, "*"},
+		{"oidc", false, []string{"p"}, "p"}, // written by a program without the field
+		{"oidc", true, nil, ""},
+		{"oidc", true, []string{"p"}, "p"},
+		{"builtin", false, nil, ""},
+		{"builtin", true, []string{}, ""},
+	} {
+		m := &Manager{config: Config{Mode: tc.mode, Products: []string{"*"}}}
+		got := m.effectiveProducts(userRecord{Products: tc.stored, ProductsAssigned: tc.assigned})
+		if got == nil || strings.Join(got, ",") != tc.want {
+			t.Fatalf("%+v: got %#v", tc, got)
+		}
+	}
+}
+
 func TestCurrentPersonRefusalsAndNarrowing(t *testing.T) {
 	limit := 24 * time.Hour
 	for _, tc := range []struct {

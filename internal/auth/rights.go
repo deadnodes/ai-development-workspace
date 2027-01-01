@@ -38,8 +38,10 @@ func (m *Manager) personRights(st *authState, id string) (userRecord, string) {
 	return u, ""
 }
 
+// effectiveProducts never opens anything because a list is empty: the configured
+// default is only for an OIDC person whom nobody has given a list yet.
 func (m *Manager) effectiveProducts(u userRecord) []string {
-	if m.config.Mode == "oidc" && !u.ProductsAssigned {
+	if m.config.Mode == "oidc" && !u.ProductsAssigned && len(u.Products) == 0 {
 		return m.config.Products
 	}
 	if u.Products == nil {

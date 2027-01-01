@@ -172,13 +172,14 @@ func (m *Manager) builtinManage(w http.ResponseWriter, r *http.Request, p Princi
 			m.fail(w, 400, "invalid_user")
 			return
 		}
-		if len(q.Products) == 0 {
+		// Absent means the configured default, an explicit empty list means none.
+		if q.Products == nil {
 			q.Products = m.config.Products
 		}
 		if len(q.Permissions) == 0 {
 			q.Permissions = []string{"read"}
 		}
-		if !subset(q.Products, p.Products) || !subset(q.Permissions, p.Permissions) || !scopeAllowed(q.Permissions) || (q.Role != "admin" && intersects(q.Permissions, []string{"admin"})) {
+		if (len(q.Products) != 0 && !subset(q.Products, p.Products)) || !subset(q.Permissions, p.Permissions) || !scopeAllowed(q.Permissions) || (q.Role != "admin" && intersects(q.Permissions, []string{"admin"})) {
 			m.fail(w, 400, "invalid_scope")
 			return
 		}

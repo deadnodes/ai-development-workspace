@@ -137,6 +137,16 @@ func TestBuiltinBootstrapUsersKeysDisableAndRestart(t *testing.T) {
 	if got := user["products"].([]any); len(got) != 1 || got[0] != "p" {
 		t.Fatalf("new user default product scope: %#v", got)
 	}
+	// An explicit empty list is none, never the configured default, for both roles.
+	for _, role := range []string{"member", "admin"} {
+		w = call(t, m, nil, "POST", "/auth/users", `{"name":"none","role":"`+role+`","products":[],"permissions":["read"]}`, cookie, "")
+		if w.Code != 201 || len(parseBody(t, w)["products"].([]any)) != 0 {
+			t.Fatalf("explicit empty product scope for %s: %d %s", role, w.Code, w.Body.String())
+		}
+		if w = call(t, m, nil, "POST", "/auth/keys", `{"name":"none","user_id":"`+parseBody(t, w)["id"].(string)+`","products":["*"],"permissions":["read"]}`, cookie, ""); w.Code != 400 {
+			t.Fatalf("key wider than an empty person %s: %d %s", role, w.Code, w.Body.String())
+		}
+	}
 	id := user["id"].(string)
 	w = call(t, m, nil, "POST", "/auth/keys", `{"name":"key","user_id":"`+id+`","products":["p"],"permissions":["read"],"sign_in":true}`, cookie, "")
 	if w.Code != 201 {
