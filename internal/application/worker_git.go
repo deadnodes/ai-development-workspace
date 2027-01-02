@@ -134,7 +134,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		if statusSeen[key] {
 			return nil
 		}
-		rowKey := domain.CommitStatusObservation{IntegrationID: in.ID, RegisteredRepositoryID: historyRepositoryID(&st, binding.RepositoryID), ProviderBaseURL: conn.Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: sha}}
+		rowKey := domain.CommitStatusObservation{IntegrationID: in.ID, RegisteredRepositoryID: historyRepositoryID(&st, binding.RepositoryID), ConnectionRef: conn.ID, ProviderBaseURL: conn.Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: sha}}
 		found := latestCommitStatus(st.CommitStatusObservations, rowKey)
 		if automatic && found >= 0 {
 			old := st.CommitStatusObservations[found]
@@ -329,7 +329,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			found := -1
 			for n := range st.MergeRequestObservations {
 				old := st.MergeRequestObservations[n]
-				if old.IntegrationID == row.IntegrationID && old.RegisteredRepositoryID == row.RegisteredRepositoryID && old.ProviderBaseURL == row.ProviderBaseURL && old.IID == row.IID && (found < 0 || !old.ObservedAt.Before(st.MergeRequestObservations[found].ObservedAt)) {
+				if old.IntegrationID == row.IntegrationID && old.RegisteredRepositoryID == row.RegisteredRepositoryID && old.ConnectionRef == row.ConnectionRef && old.ProviderBaseURL == row.ProviderBaseURL && old.IID == row.IID && (found < 0 || !old.ObservedAt.Before(st.MergeRequestObservations[found].ObservedAt)) {
 					found = n
 				}
 			}
@@ -341,7 +341,10 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 		for _, row := range statusRows {
 			found := latestCommitStatus(st.CommitStatusObservations, row)
-			if noDataRows[row.ID] && found >= 0 {
+			// "unknown" must not hide what another connection read for this commit.
+			anyConnection := row
+			anyConnection.ConnectionRef = ""
+			if noDataRows[row.ID] && latestCommitStatus(st.CommitStatusObservations, anyConnection) >= 0 {
 				continue
 			}
 			if found < 0 || st.CommitStatusObservations[found].ContentHash != row.ContentHash {
@@ -421,13 +424,13 @@ func (s *Service) gitRefreshView(ctx context.Context, op domain.ExternalOperatio
 			}
 		}
 		out.PluginChoices = slices.Clone(st.PluginChoices)
-		type statusKey struct{ repository, base, sha string }
+		type statusKey struct{ repository, connection, base, sha string }
 		latest := map[statusKey]int{}
 		for _, row := range st.CommitStatusObservations {
 			if row.IntegrationID != in.ID {
 				continue
 			}
-			key := statusKey{row.RegisteredRepositoryID, row.ProviderBaseURL, row.SHA}
+			key := statusKey{row.RegisteredRepositoryID, row.ConnectionRef, row.ProviderBaseURL, row.SHA}
 			if n, ok := latest[key]; !ok {
 				latest[key] = len(out.CommitStatusObservations)
 				out.CommitStatusObservations = append(out.CommitStatusObservations, row)
@@ -444,10 +447,11 @@ func (s *Service) gitRefreshView(ctx context.Context, op domain.ExternalOperatio
 	return out, eligible, err
 }
 
+// latestCommitStatus looks at the rows of every connection when key has none.
 func latestCommitStatus(rows []domain.CommitStatusObservation, key domain.CommitStatusObservation) int {
 	found := -1
 	for n, row := range rows {
-		if row.IntegrationID == key.IntegrationID && row.RegisteredRepositoryID == key.RegisteredRepositoryID && row.ProviderBaseURL == key.ProviderBaseURL && row.SHA == key.SHA && (found < 0 || !row.ObservedAt.Before(rows[found].ObservedAt)) {
+		if row.IntegrationID == key.IntegrationID && row.RegisteredRepositoryID == key.RegisteredRepositoryID && (key.ConnectionRef == "" || row.ConnectionRef == key.ConnectionRef) && row.ProviderBaseURL == key.ProviderBaseURL && row.SHA == key.SHA && (found < 0 || !row.ObservedAt.Before(rows[found].ObservedAt)) {
 			found = n
 		}
 	}

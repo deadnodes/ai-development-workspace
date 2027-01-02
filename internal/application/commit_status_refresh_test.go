@@ -70,7 +70,7 @@ func refreshStatus(t *testing.T, s *Service, m *memoryStore, automatic bool) {
 }
 
 func seededStatus(m *memoryStore, state string, observed, seen time.Time) *domain.CommitStatusObservation {
-	row := domain.CommitStatusObservation{Meta: domain.Meta{ID: "seed-status", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", RepositoryID: "source", RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), ProviderBaseURL: connection(&m.state, "conn").Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: shaHead, State: state, Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}, ObservedAt: observed, LastSeenAt: seen}
+	row := domain.CommitStatusObservation{Meta: domain.Meta{ID: "seed-status", ProductID: "p", FeatureID: "f"}, IntegrationID: "i", RepositoryID: "source", RegisteredRepositoryID: historyRepositoryID(&m.state, "source"), ConnectionRef: "conn", ProviderBaseURL: connection(&m.state, "conn").Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: shaHead, State: state, Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}, ObservedAt: observed, LastSeenAt: seen}
 	m.state.CommitStatusObservations = []domain.CommitStatusObservation{row}
 	return &m.state.CommitStatusObservations[0]
 }

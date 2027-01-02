@@ -88,7 +88,7 @@ func gitViewSeed(t *testing.T, kind, mode string) domain.State {
 		in.PullRequests = nil
 	case "automatic-closed":
 		in.PullRequests[0].Status = "closed"
-		old := domain.CommitStatusObservation{Meta: domain.Meta{ID: "old", ProductID: "p"}, IntegrationID: "i", RegisteredRepositoryID: historyRepositoryID(&st, "source"), ProviderBaseURL: connection(&st, "conn").Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: shaHead, State: "passed", Pipelines: []delivery.PipelineSummary{{Status: "passed"}}}, ObservedAt: time.Now().Add(-time.Minute), LastSeenAt: time.Now()}
+		old := domain.CommitStatusObservation{Meta: domain.Meta{ID: "old", ProductID: "p"}, IntegrationID: "i", RegisteredRepositoryID: historyRepositoryID(&st, "source"), ConnectionRef: "conn", ProviderBaseURL: connection(&st, "conn").Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: shaHead, State: "passed", Pipelines: []delivery.PipelineSummary{{Status: "passed"}}}, ObservedAt: time.Now().Add(-time.Minute), LastSeenAt: time.Now()}
 		pending := old
 		pending.ID, pending.State, pending.LastSeenAt = "earlier", "pending", old.ObservedAt
 		st.CommitStatusObservations = append(st.CommitStatusObservations, pending)
