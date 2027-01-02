@@ -53,8 +53,70 @@ func autoGitEligible(st *domain.State, in domain.Integration) bool {
 }
 
 type gitRefreshHistory struct {
-	last    *domain.ExternalOperation
-	pending bool
+	last     *domain.ExternalOperation
+	success  *domain.ExternalOperation
+	pending  bool
+	failures int
+}
+
+// Stored order is not relied on: the first pass finds the last success, the second counts failures after it.
+func gitRefreshHistories(st *domain.State, kind string, key func(*domain.ExternalOperation) string) (map[string]gitRefreshHistory, int) {
+	index := map[string]gitRefreshHistory{}
+	active := 0
+	for i := range st.Operations {
+		op := &st.Operations[i]
+		if op.Kind != kind {
+			continue
+		}
+		k := key(op)
+		history := index[k]
+		if !terminalOperation(op.Status) {
+			active++
+			history.pending = true
+		}
+		if history.last == nil || op.CreatedAt.After(history.last.CreatedAt) {
+			history.last = op
+		}
+		if op.Status == "SUCCEEDED" && (history.success == nil || op.CreatedAt.After(history.success.CreatedAt)) {
+			history.success = op
+		}
+		index[k] = history
+	}
+	for i := range st.Operations {
+		op := &st.Operations[i]
+		if op.Kind != kind || op.Status != "FAILED" || blockedRefresh(op) {
+			continue
+		}
+		k := key(op)
+		history := index[k]
+		if history.success == nil || op.CreatedAt.After(history.success.CreatedAt) {
+			history.failures++
+			index[k] = history
+		}
+	}
+	return index, active
+}
+
+// wait doubles after every failure since the last success, up to 6 hours.
+// BLOCKED needs a change of settings, so it keeps the first step.
+func (h gitRefreshHistory) wait(interval time.Duration) time.Duration {
+	if h.last == nil || h.last.Status != "FAILED" && h.last.Status != "BLOCKED" {
+		return interval
+	}
+	wait := 5 * interval
+	if blockedRefresh(h.last) {
+		return wait
+	}
+	limit := max(wait, 6*time.Hour)
+	for n := 1; n < h.failures && wait < limit; n++ {
+		wait *= 2
+	}
+	return min(wait, limit)
+}
+
+// The worker stores a BLOCKED result with Status FAILED; only DeploymentState tells them apart.
+func blockedRefresh(op *domain.ExternalOperation) bool {
+	return op.Status == "BLOCKED" || op.DeploymentState == "BLOCKED"
 }
 
 type gitRefreshPlan struct {
@@ -103,24 +165,7 @@ func (s *Service) ScheduleGitRefresh(ctx context.Context, now time.Time, interva
 func planGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
 	var plan gitRefreshPlan
 	queued := 0
-	active := 0
-	index := map[string]gitRefreshHistory{}
-	for i := range st.Operations {
-		op := &st.Operations[i]
-		if op.Kind != "REFRESH_GIT" {
-			continue
-		}
-		key := op.IntegrationID
-		history := index[key]
-		if !terminalOperation(op.Status) {
-			active++
-			history.pending = true
-		}
-		if history.last == nil || op.CreatedAt.After(history.last.CreatedAt) {
-			history.last = op
-		}
-		index[key] = history
-	}
+	index, active := gitRefreshHistories(st, "REFRESH_GIT", func(op *domain.ExternalOperation) string { return op.IntegrationID })
 	if active >= 5 {
 		return plan
 	}
@@ -133,11 +178,8 @@ func planGitRefresh(st *domain.State, now time.Time, interval time.Duration) git
 		if pending {
 			continue
 		}
-		wait := interval
+		wait := history.wait(interval)
 		if last != nil {
-			if last.Status == "FAILED" || last.Status == "BLOCKED" {
-				wait = 5 * interval
-			}
 			since := last.UpdatedAt
 			if last.FinishedAt != nil {
 				since = *last.FinishedAt
@@ -174,24 +216,7 @@ func (s *Service) ScheduleRepositoryGitRefresh(ctx context.Context, now time.Tim
 func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Duration) gitRefreshPlan {
 	var plan gitRefreshPlan
 	queued := 0
-	active := 0
-	index := map[string]gitRefreshHistory{}
-	for i := range st.Operations {
-		op := &st.Operations[i]
-		if op.Kind != "REFRESH_REPOSITORY_GIT" {
-			continue
-		}
-		key := op.ProductID + "/" + op.RepositoryID
-		history := index[key]
-		if !terminalOperation(op.Status) {
-			active++
-			history.pending = true
-		}
-		if history.last == nil || op.CreatedAt.After(history.last.CreatedAt) {
-			history.last = op
-		}
-		index[key] = history
-	}
+	index, active := gitRefreshHistories(st, "REFRESH_REPOSITORY_GIT", func(op *domain.ExternalOperation) string { return op.ProductID + "/" + op.RepositoryID })
 	if active >= 3 {
 		return plan
 	}
@@ -219,11 +244,8 @@ func planRepositoryGitRefresh(st *domain.State, now time.Time, interval time.Dur
 		if pending {
 			continue
 		}
-		wait := interval
+		wait := history.wait(interval)
 		if last != nil {
-			if last.Status == "FAILED" || last.Status == "BLOCKED" {
-				wait = 5 * interval
-			}
 			since := last.UpdatedAt
 			if last.FinishedAt != nil {
 				since = *last.FinishedAt

@@ -99,6 +99,26 @@ func TestCommitStatusRetentionIsPerSHA(t *testing.T) {
 	}
 }
 
+func TestObservationRetentionIsPerConnection(t *testing.T) {
+	now := time.Now().UTC()
+	st := EmptyState()
+	add := func(id, connection string, age time.Duration) {
+		at := now.Add(-age)
+		st.MergeRequestObservations = append(st.MergeRequestObservations, MergeRequestObservation{Meta: Meta{ID: id, ProductID: "p"}, IntegrationID: "i", RepositoryID: "r", ConnectionRef: connection, IID: 1, ObservedAt: at, LastSeenAt: at})
+		st.CommitStatusObservations = append(st.CommitStatusObservations, CommitStatusObservation{Meta: Meta{ID: id, ProductID: "p"}, IntegrationID: "i", RepositoryID: "r", ConnectionRef: connection, CommitStatusSummary: delivery.CommitStatusSummary{SHA: "sha"}, ObservedAt: at, LastSeenAt: at})
+	}
+	add("a", "conn-a", 500*time.Hour)
+	for i := range 4 {
+		add(fmt.Sprint("b", i), "conn-b", time.Duration(100+i)*time.Hour)
+	}
+	got := PrunableObservations(&st, now.Add(-48*time.Hour), 5000)
+	for _, kind := range []string{"merge_request_observations", "commit_status_observations"} {
+		if len(got[kind]) != 1 || !got[kind]["b3"] {
+			t.Errorf("%s: expected only the fourth row of conn-b pruned: %v", kind, got[kind])
+		}
+	}
+}
+
 func TestJenkinsRetentionKeepsLatestThreeBuildNumbers(t *testing.T) {
 	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	st := EmptyState()

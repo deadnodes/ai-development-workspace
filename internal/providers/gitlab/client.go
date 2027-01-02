@@ -647,7 +647,7 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 		Ref       string    `json:"ref"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}
-	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/pipelines?sha="+url.QueryEscape(sha)+"&order_by=updated_at&sort=desc&per_page=10", &rawPipelines); err != nil {
+	if err := p.request(ctx, c, "GET", "/projects/"+projectPath(repo)+"/pipelines?sha="+url.QueryEscape(sha)+"&order_by=id&sort=desc&per_page=10", &rawPipelines); err != nil {
 		return delivery.CommitStatusSummary{}, err
 	}
 	out := delivery.CommitStatusSummary{SHA: sha, State: "unknown", Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}

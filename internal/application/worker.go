@@ -264,7 +264,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 	case "PREFLIGHT":
 		branches, e := sourceHost.Branches(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository)
 		if e != nil {
-			return true, s.finish(ctx, *op, token, "FAILED", "source branch observation failed: "+e.Error(), nil)
+			return true, s.retryAfterLimit(ctx, *op, token, e, "source branch observation failed: "+e.Error(), preflightLimitWait)
 		}
 		var head, baseSHA, workflowSHA string
 		for _, branch := range branches {
@@ -290,7 +290,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		}
 		comparison, e := sourceHost.Compare(callCtx, snapshot.SourceConnection, snapshot.BuildRequest.Repository, comparisonBase, head)
 		if e != nil {
-			return true, s.finish(ctx, *op, token, "FAILED", "source comparison failed: "+e.Error(), nil)
+			return true, s.retryAfterLimit(ctx, *op, token, e, "source comparison failed: "+e.Error(), preflightLimitWait)
 		}
 		if comparison.Behind > 0 {
 			return true, s.finish(ctx, *op, token, "BLOCKED", "source branch is behind configured base; update it explicitly before deployment", nil)
@@ -325,7 +325,7 @@ func (s *Service) Tick(ctx context.Context) (bool, error) {
 		snapshot.BuildRequest.Inputs["image_tag"] = snapshot.BuildRequest.ImageTag
 		base, e := gitops.ReadGitOps(callCtx, snapshot.GitOpsConnection, snapshot.GitOpsRequest)
 		if e != nil {
-			return true, s.finish(ctx, *op, token, "FAILED", "GitOps preflight failed: "+e.Error(), nil)
+			return true, s.retryAfterLimit(ctx, *op, token, e, "GitOps preflight failed: "+e.Error(), preflightLimitWait)
 		}
 		if base.HeadSHA == "" || base.BlobSHA == "" {
 			return true, s.finish(ctx, *op, token, "BLOCKED", "GitOps preflight did not provide pinned head/blob", nil)
@@ -579,7 +579,35 @@ func (s *Service) retry(ctx context.Context, op domain.ExternalOperation, token,
 	}
 	return s.save(ctx, op, token, op.Phase, op.DeploymentState, detail, nil, true)
 }
+
+// How old an operation may be when the next attempt starts. BUILD_LOOKUP gives
+// up 15 minutes after the deployment was requested, retry 45 minutes after creation.
+const (
+	preflightLimitWait = 10 * time.Minute
+	branchLimitWait    = 45 * time.Minute
+)
+
+// retryAfterLimit fails the operation with detail, unless the provider refused
+// the request because of its rate limit and the end of the limit is near enough.
+func (s *Service) retryAfterLimit(ctx context.Context, op domain.ExternalOperation, token string, err error, detail string, oldest time.Duration) error {
+	var limited *delivery.RateLimitError
+	if !errors.As(err, &limited) {
+		return s.finish(ctx, op, token, "FAILED", detail, nil)
+	}
+	now := time.Now().UTC()
+	wait := max(limited.RetryAfter, 2*time.Second)
+	ends := now.Add(wait).Format(time.RFC3339)
+	if now.Sub(op.CreatedAt)+wait >= oldest {
+		return s.finish(ctx, op, token, "FAILED", detail+"; rate limit ends at "+ends, nil)
+	}
+	return s.saveAfter(ctx, op, token, op.Phase, op.DeploymentState, detail+"; rate limit, next attempt at "+ends, nil, true, wait)
+}
 func (s *Service) save(ctx context.Context, op domain.ExternalOperation, token, phase, status, detail string, evidence map[string]string, release bool) error {
+	return s.saveAfter(ctx, op, token, phase, status, detail, evidence, release, 0)
+}
+
+// saveAfter sets the next attempt after wait; 0 keeps the usual pause of the phase.
+func (s *Service) saveAfter(ctx context.Context, op domain.ExternalOperation, token, phase, status, detail string, evidence map[string]string, release bool, wait time.Duration) error {
 	if len(detail) > 1000 {
 		detail = detail[:1000]
 	}
@@ -683,6 +711,9 @@ func (s *Service) save(ctx context.Context, op domain.ExternalOperation, token, 
 		op.NextAttemptAt = now.Add(2 * time.Second)
 		if phase == "BUILD_LOOKUP" || phase == "WAIT_CHILDREN" || phase == "WAIT_RUNTIME" || phase == "WAIT_GITOPS_PR" {
 			op.NextAttemptAt = now.Add(10 * time.Second)
+		}
+		if wait > 0 {
+			op.NextAttemptAt = now.Add(wait)
 		}
 		if release {
 			op.LeaseOwner = ""

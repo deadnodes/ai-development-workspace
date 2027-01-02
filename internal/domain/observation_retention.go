@@ -56,7 +56,7 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 		if at.IsZero() {
 			at = r.ObservedAt
 		}
-		mr = append(mr, observationRow{r.ID, strings.Join([]string{r.ProductID, r.IntegrationID, r.RepositoryID, r.RegisteredRepositoryID, r.ProviderBaseURL, itoa(r.IID)}, "\x00"), at, 0})
+		mr = append(mr, observationRow{r.ID, strings.Join([]string{r.ProductID, r.IntegrationID, r.RepositoryID, r.RegisteredRepositoryID, r.ConnectionRef, r.ProviderBaseURL, itoa(r.IID)}, "\x00"), at, 0})
 	}
 	prune("merge_request_observations", mr, nil)
 	cs := make([]observationRow, 0, len(st.CommitStatusObservations))
@@ -65,7 +65,7 @@ func PrunableObservations(st *State, cutoff time.Time, limit int) map[string]map
 		if at.IsZero() {
 			at = r.ObservedAt
 		}
-		cs = append(cs, observationRow{r.ID, strings.Join([]string{r.ProductID, r.IntegrationID, r.RepositoryID, r.RegisteredRepositoryID, r.ProviderBaseURL, r.SHA}, "\x00"), at, 0})
+		cs = append(cs, observationRow{r.ID, strings.Join([]string{r.ProductID, r.IntegrationID, r.RepositoryID, r.RegisteredRepositoryID, r.ConnectionRef, r.ProviderBaseURL, r.SHA}, "\x00"), at, 0})
 	}
 	prune("commit_status_observations", cs, nil)
 	jenkinsGroups := map[string][]JenkinsBuildObservation{}
