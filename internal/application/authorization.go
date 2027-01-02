@@ -194,21 +194,23 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 		// Product never holds an array sized for the whole instance journal.
 		isProducts := sv.Type().Field(i).Name == "Products"
 		isEvents := sv.Type().Field(i).Name == "Events"
+		productPath := productFieldPath(field.Type().Elem(), isProducts)
 		keep := func(row reflect.Value) bool {
-			product, found := stateRowProduct(row, isProducts)
-			switch item := row.Interface().(type) {
-			case domain.FeatureDependency:
+			product, found := productAt(row, productPath)
+			// The address: the row itself would be copied for every record.
+			switch item := row.Addr().Interface().(type) {
+			case *domain.FeatureDependency:
 				return visibleEdges[item.ID]
-			case domain.UserOrchestrator:
+			case *domain.UserOrchestrator:
 				return false
-			case domain.ExecutionEvent:
+			case *domain.ExecutionEvent:
 				if hiddenIdleEvents[item.ID] || item.Type == "work_available" && !workUserMatches(ctx, item.Owner) {
 					return false
 				}
-			case domain.Event:
+			case *domain.Event:
 				// A move opens nothing: old events need the Product they were written in
 				// as well as the current Product of the Feature.
-				for _, written := range []string{item.ProductID, eventText(item, "from_product_id")} {
+				for _, written := range []string{item.ProductID, eventText(*item, "from_product_id")} {
 					if written != "" && !visibleProducts[written] {
 						return false
 					}
@@ -237,7 +239,7 @@ func filterScopedStateForContext(ctx context.Context, st domain.State, p auth.Pr
 				return false
 			}
 			if product == "" && instanceAdmin(p) {
-				return !isEvents || !row.Interface().(domain.Event).HasUnscopedProductEvidence()
+				return !isEvents || !row.Addr().Interface().(*domain.Event).HasUnscopedProductEvidence()
 			}
 			return visibleProducts[product]
 		}
@@ -297,38 +299,53 @@ func stateRowProduct(row reflect.Value, products bool) (string, bool) {
 		}
 		row = row.Elem()
 	}
-	if row.Kind() != reflect.Struct {
-		return "", false
+	return productAt(row, productFieldPath(row.Type(), products))
+}
+
+// productFieldPath finds the field that holds the Product of a row, or nil: the
+// row then has no Product and stays hidden. The path depends on the type only, so
+// a nil embedded pointer on the way hides the row too.
+func productFieldPath(t reflect.Type, products bool) []int {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
 	}
-	var find func(reflect.Value) (string, bool)
-	find = func(v reflect.Value) (string, bool) {
-		for n := 0; n < v.NumField(); n++ {
-			f := v.Field(n)
-			meta := v.Type().Field(n)
-			tag := strings.Split(meta.Tag.Get("json"), ",")[0]
-			if (products && tag == "id") || (!products && tag == "product_id") {
-				if f.Kind() == reflect.String {
-					return f.String(), true
-				}
-				return "", false
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	for n := 0; n < t.NumField(); n++ {
+		meta := t.Field(n)
+		tag := strings.Split(meta.Tag.Get("json"), ",")[0]
+		if (products && tag == "id") || (!products && tag == "product_id") {
+			if meta.Type.Kind() == reflect.String {
+				return []int{n}
 			}
-			if meta.Anonymous {
-				for f.Kind() == reflect.Pointer {
-					if f.IsNil() {
-						break
-					}
-					f = f.Elem()
-				}
-				if f.Kind() == reflect.Struct {
-					if value, ok := find(f); ok {
-						return value, true
-					}
-				}
+			return nil
+		}
+		if meta.Anonymous {
+			if path := productFieldPath(meta.Type, products); path != nil {
+				return append([]int{n}, path...)
 			}
 		}
+	}
+	return nil
+}
+
+func productAt(row reflect.Value, path []int) (string, bool) {
+	if path == nil {
 		return "", false
 	}
-	return find(row)
+	for depth := 0; ; depth++ {
+		for row.Kind() == reflect.Pointer {
+			if row.IsNil() {
+				return "", false
+			}
+			row = row.Elem()
+		}
+		if depth == len(path) {
+			return row.String(), true
+		}
+		row = row.Field(path[depth])
+	}
 }
 
 // This allowlist deliberately fails closed for newly introduced commands.
