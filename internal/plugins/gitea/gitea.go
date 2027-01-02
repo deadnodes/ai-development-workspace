@@ -2,6 +2,7 @@ package gitea
 
 import (
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -11,6 +12,12 @@ import (
 )
 
 var repositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// fileRef also accepts an absolute path of the server's platform, such as file:C:\rcp\token.
+func fileRef(ref string) bool {
+	path, ok := strings.CutPrefix(ref, "file:")
+	return ok && len(path) > 1 && (strings.HasPrefix(path, "/") || filepath.IsAbs(path)) && !strings.ContainsAny(path, "\r\n")
+}
 
 func config(kind string, data map[string]any) (string, delivery.Connection, error) {
 	var in struct {
@@ -23,10 +30,10 @@ func config(kind string, data map[string]any) (string, delivery.Connection, erro
 		return "", delivery.Connection{}, err
 	}
 	u, err := url.Parse(in.BaseURL)
-	if strings.TrimSpace(in.Name) == "" || !strings.HasPrefix(in.TokenRef, "file:/") || !plugin.SecretRef(in.TokenRef) || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/api/v1") {
+	if strings.TrimSpace(in.Name) == "" || !fileRef(in.TokenRef) || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/api/v1") {
 		return "", delivery.Connection{}, plugin.Invalid("name, HTTPS base_url without /api/v1 and file:/run/secrets token_ref required")
 	}
-	if in.CARef != "" && !strings.HasPrefix(in.CARef, "file:/") {
+	if in.CARef != "" && !fileRef(in.CARef) {
 		return "", delivery.Connection{}, plugin.Invalid("ca_ref must reference a PEM file under RCP_SECRET_DIR")
 	}
 	return in.Name, delivery.Connection{ProviderKind: kind, APIURL: strings.TrimRight(in.BaseURL, "/"), TokenRef: in.TokenRef, CARef: in.CARef}, nil
