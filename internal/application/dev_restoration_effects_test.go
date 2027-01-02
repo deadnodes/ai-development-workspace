@@ -249,7 +249,7 @@ func restorationChangedFixture(t *testing.T, kind string, setup ...func(*nativeF
 		t.Fatalf("activation not merged: status=%s phase=%s detail=%s", current.Status, current.Phase, current.Detail)
 	}
 	peer := newRestorationEffectPeer(t, f, p, hold)
-	f.s.provider = peer
+	setGitHubProvider(f.s, peer)
 	request := restorationCommand(t, f, "request_candidate_dev_restoration", hold.ID, "restore-changed-group-v1")
 	v, e = f.s.Execute(ctx, request)
 	if e != nil {
@@ -325,7 +325,7 @@ func TestDevRestorationEveryPhysicalSendAndRedirectFenced(t *testing.T) {
 								}
 							}
 						}
-						service.provider = &p
+						setGitHubProvider(service, &p)
 						state, e := store.Read(ctx)
 						if e != nil {
 							t.Fatal(e)
@@ -617,7 +617,7 @@ func TestDevRestorationLateCandidateMergeAfterExpiryIgnoresCurrentSourceChecks(t
 			p.sourceReads.Store(0)
 			p.mainCandidateProvider.onObserve = func() { t.Fatal("recovery consulted deleted author/source PR state") }
 			peer := newRestorationEffectPeer(t, f, p, hold)
-			f.s.provider = peer
+			setGitHubProvider(f.s, peer)
 			request := restorationCommand(t, f, "request_candidate_dev_restoration", hold.ID, "restore-late-expired-merge-v1")
 			v, e = f.s.Execute(ctx, request)
 			if e != nil {
@@ -1103,7 +1103,7 @@ func restorationThreeSelectedABFixture(t *testing.T, kind string) (*nativeFixtur
 	}
 	hold := v.(domain.ExternalOperation)
 	p := &devActivationProvider{mainCandidateProvider: source}
-	f.s.provider = p
+	setGitHubProvider(f.s, p)
 	prepareActivationFixtureBaseline(t, f, p, hold)
 	activation := restorationCommand(t, f, "request_candidate_dev_restoration", hold.ID, "unused")
 	activation.Action = "deploy_candidate_dev"
@@ -1121,7 +1121,7 @@ func restorationThreeSelectedABFixture(t *testing.T, kind string) (*nativeFixtur
 		t.Fatal("combined selected activation incomplete")
 	}
 	peer := newRestorationEffectPeer(t, f, p, hold)
-	f.s.provider = peer
+	setGitHubProvider(f.s, peer)
 	return f, peer, hold, activated
 }
 func TestDevRestorationCombinedSelectedABUntouchedCSharedFile(t *testing.T) {
@@ -1330,7 +1330,7 @@ func TestDevRestorationStaleConfirmationObserverPreservesWinner(t *testing.T) {
 				t.Fatal("prepared plan unavailable", parent.Phase)
 			}
 			p := &restorationStaleConfirmationProvider{restorationEffectPeer: peer, target: parent.DevRestorationPlan.Groups[0].LeaderID, arrived: make(chan struct{}), resume: make(chan struct{})}
-			f.s.provider = p
+			setGitHubProvider(f.s, p)
 			stale := restorationCommand(t, f, "confirm_candidate_dev_restoration", parent.ID, "independent-stale-confirm-observer")
 			stale.Data["expected_plan_hash"] = parent.DevRestorationPlan.Hash
 			type result struct {

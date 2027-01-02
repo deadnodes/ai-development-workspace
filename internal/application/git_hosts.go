@@ -57,6 +57,40 @@ func (s *Service) gitHost(c delivery.Connection) (delivery.GitHost, error) {
 	return client, nil
 }
 
+func gitHostPart[T any](s *Service, c delivery.Connection, ability string) (T, error) {
+	var zero T
+	host, err := s.gitHost(c)
+	if err != nil {
+		return zero, err
+	}
+	part, ok := host.(T)
+	if !ok {
+		p, _, _ := gitConnectionKind(c)
+		return zero, invalid("%s connections cannot %s", p.Title, ability)
+	}
+	return part, nil
+}
+
+func (s *Service) deploymentHostParts(snap *domain.DeliverySnapshot) error {
+	if _, err := s.gitHost(snap.SourceConnection); err != nil {
+		return err
+	}
+	if snap.Build.Mode != "NATIVE" {
+		if _, err := gitHostPart[delivery.BuildRunner](s, snap.SourceConnection, "run builds"); err != nil {
+			return err
+		}
+	}
+	if _, err := gitHostPart[delivery.GitOpsWriter](s, snap.GitOpsConnection, "write GitOps"); err != nil {
+		return err
+	}
+	if snap.Target.GitOpsMode == "PR" {
+		if _, err := gitHostPart[delivery.GitOpsPRProvider](s, snap.GitOpsConnection, "create GitOps pull requests"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func refreshGitHostOff(st *domain.State, op domain.ExternalOperation) bool {
 	repositories := []string{}
 	if op.Kind == "REFRESH_REPOSITORY_GIT" {

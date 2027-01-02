@@ -371,7 +371,7 @@ func TestDevReservationDelayedGitOpsIntentOrdering(t *testing.T) {
 				original := f.s.provider.(*mainCandidateProvider)
 				original.branches = map[string]string{"feature/work": shaHead}
 				p := &reservationDelayedProvider{mainCandidateProvider: original}
-				f.s.provider = p
+				setGitHubProvider(f.s, p)
 				st, _ := f.store.Read(ctx)
 				var artifactID string
 				for _, a := range st.DeliveryArtifacts {

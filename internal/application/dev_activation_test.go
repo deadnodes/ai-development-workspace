@@ -180,7 +180,7 @@ func devActivationFixture(t *testing.T, kind string) (*nativeFixture, *devActiva
 	t.Helper()
 	f, _, reserve := devReservationFixture(t, kind)
 	p := &devActivationProvider{mainCandidateProvider: f.s.provider.(*mainCandidateProvider)}
-	f.s.provider = p
+	setGitHubProvider(f.s, p)
 	v, err := f.s.Execute(context.Background(), reserve)
 	if err != nil {
 		t.Fatal(err)
@@ -601,7 +601,7 @@ func devActivationMultiFixture(t *testing.T, kind string, setup ...func(*nativeF
 	}
 	hold := v.(domain.ExternalOperation)
 	p := &devActivationProvider{mainCandidateProvider: source}
-	f.s.provider = p
+	setGitHubProvider(f.s, p)
 	prepareActivationFixtureBaseline(t, f, p, hold)
 	return f, p, hold, domain.Command{Action: "deploy_candidate_dev", Actor: "operator", ProductID: "p", Data: map[string]any{"reservation_operation_id": hold.ID, "request_key": "fixture-activate-multi-A", "expected_selection": hold.DevReservation.ReservedSelection}}
 }
@@ -833,7 +833,7 @@ func TestDevActivationNeverFallsBackToUnguardedProposer(t *testing.T) {
 			ctx := context.Background()
 			f, p, hold, c := devActivationFixture(t, kind)
 			legacy := &devActivationUnguardedProvider{mainCandidateProvider: p.mainCandidateProvider, baselineReader: p}
-			f.s.provider = legacy
+			setGitHubProvider(f.s, legacy)
 			v, err := f.s.Execute(ctx, c)
 			if err != nil {
 				t.Fatal(err)

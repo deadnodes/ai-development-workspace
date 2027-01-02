@@ -184,7 +184,7 @@ func TestLibraryPullRequestReviewRemainsSourceContext(t *testing.T) {
 	s, m := repositoryPurposeFixture(t, "LIBRARY")
 	exec(t, s, domain.Command{Action: "create_application", ID: "library", ProductID: "p", Data: map[string]any{"name": "SDK", "repository_id": "repo", "kind": "LIBRARY"}})
 	exec(t, s, domain.Command{Action: "update_integration", IntegrationID: "i", Data: map[string]any{"branches": []domain.Branch{{RepositoryID: "repo", Name: "feature/work"}}}})
-	s.provider = &reviewFixture{Provider: &fakeDelivery{}, review: delivery.PullRequestReview{Number: 42, Head: "feature/work", Base: "main", HeadSHA: shaHead, Comments: []delivery.ReviewComment{{ID: 1, Kind: "inline", Author: "chatgpt-codex-connector[bot]", Body: "[P2] Preserve public SDK API", Commit: shaHead}}}}
+	setGitHubProvider(s, &reviewFixture{Provider: &fakeDelivery{}, review: delivery.PullRequestReview{Number: 42, Head: "feature/work", Base: "main", HeadSHA: shaHead, Comments: []delivery.ReviewComment{{ID: 1, Kind: "inline", Author: "chatgpt-codex-connector[bot]", Body: "[P2] Preserve public SDK API", Commit: shaHead}}}})
 	if _, err := s.SyncReview(context.Background(), "agent", "i", "repo", 42, nil, false); err != nil {
 		t.Fatal(err)
 	}

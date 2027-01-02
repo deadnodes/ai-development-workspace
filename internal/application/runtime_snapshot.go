@@ -194,7 +194,11 @@ func (s *Service) runtimeExpected(ctx context.Context, st *domain.State, t deliv
 	if rb == nil {
 		return domain.RuntimeExpected{Error: "GitOps repository binding missing"}
 	}
-	snap, err := s.provider.ReadGitOps(ctx, conn.Config, delivery.GitOpsRequest{Repository: repositoryLocator(st, *rb), Ref: b.Ref, Path: b.Path, ImageField: b.ImageField, DigestField: b.DigestField})
+	gitops, err := gitHostPart[delivery.GitOpsWriter](s, conn.Config, "write GitOps")
+	if err != nil {
+		return domain.RuntimeExpected{Error: err.Error()}
+	}
+	snap, err := gitops.ReadGitOps(ctx, conn.Config, delivery.GitOpsRequest{Repository: repositoryLocator(st, *rb), Ref: b.Ref, Path: b.Path, ImageField: b.ImageField, DigestField: b.DigestField})
 	if err != nil {
 		return domain.RuntimeExpected{Error: err.Error()}
 	}
@@ -202,10 +206,6 @@ func (s *Service) runtimeExpected(ctx context.Context, st *domain.State, t deliv
 }
 func (s *Service) runtimeActions(ctx context.Context, st *domain.State, t delivery.RuntimeTarget) ([]delivery.ActionsRun, string) {
 	empty := []delivery.ActionsRun{}
-	p, ok := s.provider.(delivery.ActionsInventoryProvider)
-	if !ok {
-		return empty, "Actions metadata reader unavailable"
-	}
 	a := applicationByID(st, t.ApplicationID)
 	if a == nil {
 		return empty, "component unavailable"
@@ -215,6 +215,10 @@ func (s *Service) runtimeActions(ctx context.Context, st *domain.State, t delive
 		return empty, "source repository connection unavailable"
 	}
 	c, err := scopedConnection(st, b.ConnectionID, t.ProductID)
+	if err != nil {
+		return empty, err.Error()
+	}
+	p, err := gitHostPart[delivery.ActionsInventoryProvider](s, c.Config, "read build inventory")
 	if err != nil {
 		return empty, err.Error()
 	}

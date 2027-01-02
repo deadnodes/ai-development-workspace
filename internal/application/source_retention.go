@@ -333,9 +333,9 @@ func (s *Service) admitSourceConflict(ctx context.Context, before domain.Externa
 }
 
 func (s *Service) retainedRef(ctx context.Context, source domain.FlowSource, revision domain.SourceRevisionRetention) error {
-	observer, ok := s.provider.(delivery.ScopedGitObserver)
-	if !ok {
-		return invalid("source provider lacks scoped retained-ref observation")
+	observer, err := s.gitHost(source.Connection)
+	if err != nil {
+		return err
 	}
 	observed, err := observer.ObserveBranch(ctx, source.Connection, source.Plan.Repository, revision.Branch)
 	if err != nil {
@@ -350,23 +350,18 @@ func (s *Service) retainedRef(ctx context.Context, source domain.FlowSource, rev
 // One absent pin/readback/admission per durable tick, under the existing 25s
 // context. Previously admitted refs are only read; missing refs never autoheal.
 func (s *Service) retainFlowSources(ctx context.Context, op domain.ExternalOperation, token string) (bool, error) {
-	if _, ok := s.provider.(delivery.SourceProvider); !ok {
-		return false, invalid("source provider lacks composition execution")
-	}
-	ref, ok := s.provider.(delivery.RefProvider)
-	if !ok {
-		return false, invalid("source provider lacks retained-ref creation")
-	}
-	if _, ok := s.provider.(delivery.ScopedGitObserver); !ok {
-		return false, invalid("source provider lacks scoped retained-ref observation")
-	}
-	if _, ok := s.provider.(delivery.ComposedSourceVerifier); !ok {
-		return false, invalid("source provider lacks read-only composition verification")
-	}
 	if err := validSourceRetention(op); err != nil {
 		return false, err
 	}
 	for i, source := range op.Sources {
+		ref, err := gitHostPart[delivery.RefProvider](s, source.Connection, "create retained refs")
+		if err != nil {
+			return false, err
+		}
+		observer, err := s.gitHost(source.Connection)
+		if err != nil {
+			return false, err
+		}
 		for j, revision := range source.Retention.Revisions {
 			if j < len(source.Retained) {
 				if err := s.retainedRef(ctx, source, revision); err != nil {
@@ -384,7 +379,7 @@ func (s *Service) retainFlowSources(ctx context.Context, op domain.ExternalOpera
 			var sha string
 			var err error
 			if recovering {
-				observed, readErr := s.provider.(delivery.ScopedGitObserver).ObserveBranch(ctx, source.Connection, source.Plan.Repository, revision.Branch)
+				observed, readErr := observer.ObserveBranch(ctx, source.Connection, source.Plan.Repository, revision.Branch)
 				if readErr != nil || observed.Name != revision.Branch || observed.SHA != revision.HeadCommit {
 					return false, invalid("retained source mutation outcome unresolved; no write repeated")
 				}
@@ -396,7 +391,6 @@ func (s *Service) retainFlowSources(ctx context.Context, op domain.ExternalOpera
 				sha, err = ref.EnsureRef(ctx, source.Connection, source.Plan.Repository, revision.Branch, revision.HeadCommit)
 			}
 			if err != nil {
-				observer := s.provider.(delivery.ScopedGitObserver)
 				observed, readErr := observer.ObserveBranch(ctx, source.Connection, source.Plan.Repository, revision.Branch)
 				if readErr != nil {
 					return true, s.retry(ctx, op, token, "retained source create response uncertain; next tick observes exact ref: "+err.Error())
@@ -431,12 +425,16 @@ func (s *Service) verifyRetainedSource(ctx context.Context, op domain.ExternalOp
 			return err
 		}
 	}
-	if err := validateFlowSource(ctx, s.provider, op, source); err != nil {
+	host, err := s.gitHost(source.Connection)
+	if err != nil {
 		return err
 	}
-	verifier, ok := s.provider.(delivery.ComposedSourceVerifier)
-	if !ok {
-		return invalid("source provider lacks read-only composition verifier")
+	if err := validateFlowSource(ctx, host, op, source); err != nil {
+		return err
+	}
+	verifier, err := gitHostPart[delivery.ComposedSourceVerifier](s, source.Connection, "verify composed sources")
+	if err != nil {
+		return err
 	}
 	if source.Result == nil {
 		return invalid("missing generated source result")

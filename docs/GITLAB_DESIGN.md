@@ -4,7 +4,7 @@
 
 The adapter observes source context only. It does not dispatch Jenkins jobs, write GitOps, or manage Terraform/Argo CD. Future integration points are build evidence keyed by repository+SHA (Jenkins), desired-state commit/reconciliation evidence (Argo CD), and external-system/dependency records (Terraform); no new authority is implied here.
 
-`delivery.GitHost` is the required read interface for GitLab connections. `delivery.BuildRunner` and `delivery.GitOpsWriter` are separate. The wider `delivery.Provider` still combines them for the current GitHub delivery path. GitLab does not implement build or GitOps methods or return `ErrUnsupported` stubs for them.
+`delivery.GitHost` is the required read interface for GitLab connections. `delivery.BuildRunner` and `delivery.GitOpsWriter` are separate. Delivery uses the connection's client and refuses GitLab operations requiring build or GitOps methods. GitLab does not implement those methods or return `ErrUnsupported` stubs for them.
 
 Other provider ports include `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The GitLab adapter does not implement `EnsureRef` or the source mutation ports `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
 
@@ -16,7 +16,7 @@ For MR list/branch discovery implement `ScopedGitObserver`; for exact MR reads i
 
 `ReviewProvider` returns a GitHub-shaped review with comments (`reviews.go:8-30`); `SyncReview` imports selected P1/P2 GitHub bot comments as findings (`internal/application/reviews.go:30-100`). GitLab should not masquerade as that bot. Either implement its review semantics explicitly in a provider-neutral review snapshot before enabling `sync_pull_request_review`, or return unsupported for that command. The existing persisted `ReviewSync` stores full `delivery.PullRequestReview` (`internal/domain/reviews.go:11-18`), so richer MR/approval data needs a dedicated immutable observation model or an intentional type extension.
 
-Commit/pipeline statuses are not currently read via `CheckRunProvider`: that port writes GitHub checks. Add optional `CommitStatusObserver` returning bounded pipeline/job and commit-status summaries keyed to exact SHA; connect it to the existing refresh path and UI/MCP status projection. UI/MCP presentation must distinguish pending/running/passed/failed/canceled and unknown/stale. Do not report Jenkins/Argo states as GitLab CI.
+`CheckRunProvider` writes GitHub checks. Both GitHub and GitLab read exact-SHA status through `CommitStatusObserver` on Integration refresh; GitLab also reports pipelines. UI/MCP presentation distinguishes pending/running/passed/failed/canceled and unknown/stale. Jenkins/Argo states are not GitLab CI.
 
 ## Repository identity and migration
 
@@ -68,7 +68,7 @@ Expected total: roughly 23–38 touched files, with overlap between steps; schem
 
 Provider ports and data shapes: `internal/delivery/types.go`, `branch.go:5-8`, `reviews.go:8-30`, `checks.go:8-16`, `pull_requests.go:11-25`, `source.go:23-34`.
 
-Current wiring: GitHub remains the application provider for build and delivery, and GitHub and GitLab are compiled-in git host plugins. Forgejo enters the build/deployment configuration path. `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
+Current wiring: delivery uses each connection's client; candidate-dev still uses the GitHub application provider. GitHub and GitLab are compiled-in git host plugins. Forgejo enters the build/deployment configuration path. `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
 Scope of this document: design only; no live GitLab host was used.
 
 ## History query and fill behavior

@@ -70,8 +70,12 @@ func (p *Provider) checkToken(ctx context.Context, c delivery.Connection, identi
 	}
 	raw, _ := json.Marshal([]any{base, c.ID, c.AppID, c.InstallationID, c.PrivateKeyRef, strings.ToLower(repo), identity.RepositoryID, "checks:write"})
 	key := "checks:" + string(raw)
+	rateKey := installationKey(base, c.InstallationID)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.paused(rateKey); err != nil {
+		return "", err
+	}
 	if token := p.tokens[key]; token.value != "" && token.expires.After(p.now().Add(time.Minute)) {
 		return token.value, nil
 	}
@@ -80,7 +84,7 @@ func (p *Provider) checkToken(ctx context.Context, c delivery.Connection, identi
 		return "", err
 	}
 	payload := map[string]any{"repositories": []string{strings.Split(repo, "/")[1]}, "permissions": map[string]string{"checks": "write"}}
-	b, _, status, err := p.do(ctx, "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", base, c.InstallationID), signed, payload)
+	b, _, status, err := p.do(installationContext(ctx, base, c.InstallationID), "POST", fmt.Sprintf("%s/app/installations/%d/access_tokens", base, c.InstallationID), signed, payload)
 	if err != nil {
 		return "", err
 	}
@@ -119,7 +123,7 @@ func (p *Provider) checkRequest(ctx context.Context, c delivery.Connection, v de
 	if err != nil {
 		return nil, err
 	}
-	b, _, status, err := p.do(ctx, method, base+"/repos/"+v.Repository+path, token, input)
+	b, _, status, err := p.do(installationContext(ctx, base, c.InstallationID), method, base+"/repos/"+v.Repository+path, token, input)
 	if err != nil {
 		return nil, err
 	}

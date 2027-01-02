@@ -2466,7 +2466,7 @@ Register a read-only GitLab API v4 connection.
 
 **Related:** `grant_connection`, `import_repository`
 
-**Authority:** Stores secret references only; supports read-only repository observations and does not enable MR snapshots or write operations.
+**Authority:** Stores secret references only; supports read-only repository and MR snapshots, but no write operations.
 
 ## discovery
 

@@ -49,7 +49,7 @@ func TestGitHostContract(t *testing.T) {
 					case r.URL.Path == "/repos/owner/source/pulls":
 						write([]any{map[string]any{"number": 7, "head": map[string]any{"ref": "feature/work", "repo": map[string]any{"full_name": repo}}}})
 					case r.URL.Path == "/repos/owner/source/pulls/7":
-						write(map[string]any{"number": 7, "state": "open", "head": map[string]any{"ref": "feature/work", "sha": head, "repo": map[string]any{"id": 42}}, "base": map[string]any{"ref": "main", "repo": map[string]any{"id": 42}}})
+						write(map[string]any{"number": 7, "state": "closed", "merged": true, "user": map[string]any{"login": "author"}, "merged_by": map[string]any{"login": "merger"}, "head": map[string]any{"ref": "feature/work", "sha": head, "repo": map[string]any{"id": 42}}, "base": map[string]any{"ref": "main", "repo": map[string]any{"id": 42}}})
 					default:
 						t.Errorf("unexpected GitHub request %s", r.URL)
 						http.NotFound(w, r)
@@ -74,7 +74,7 @@ func TestGitHostContract(t *testing.T) {
 				case r.URL.Path == "/api/v4/projects/42/merge_requests":
 					write([]any{map[string]any{"iid": 7, "source_project_id": 42, "source_branch": "feature/work", "target_branch": "main", "sha": head, "state": "opened"}})
 				case r.URL.Path == "/api/v4/projects/42/merge_requests/7":
-					write(map[string]any{"iid": 7, "source_project_id": 42, "source_branch": "feature/work", "target_branch": "main", "sha": head, "state": "opened"})
+					write(map[string]any{"iid": 7, "source_project_id": 42, "source_branch": "feature/work", "target_branch": "main", "sha": head, "state": "merged", "author": map[string]any{"username": "author"}, "merge_user": map[string]any{"username": "merger"}})
 				case r.URL.Path == "/api/v4/projects/42/merge_requests/7/approvals":
 					write(map[string]any{"approved": false})
 				default:
@@ -131,7 +131,7 @@ func TestGitHostContract(t *testing.T) {
 				t.Fatalf("pull requests: %+v %v", prs, err)
 			}
 			pr, err := host.ObservePullRequest(ctx, conn, repo, 7)
-			if err != nil || pr.Number != 7 || pr.HeadSHA != head {
+			if err != nil || pr.Number != 7 || pr.HeadSHA != head || pr.Author != "author" || pr.MergedBy != "merger" {
 				t.Fatalf("pull request: %+v %v", pr, err)
 			}
 		})

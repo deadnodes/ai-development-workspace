@@ -44,7 +44,6 @@ func New(client delivery.GitHost) plugin.Plugin {
 				}
 				return strings.TrimRight(c.APIURL, "/") + "/" + name
 			},
-			MergeRequestRows: true,
 		},
 		Fields: []plugin.Field{{Name: "name", Label: "Name", Required: true}, {Name: "base_url", Label: "Base URL", Required: true}, {Name: "token_ref", Label: "Token reference", Required: true}, {Name: "ca_ref", Label: "CA reference"}},
 	}
