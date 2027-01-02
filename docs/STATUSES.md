@@ -2,7 +2,7 @@
 
 Statuses are a finite domain contract, not arbitrary labels or a configurable workflow engine. The application validates values and transitions for both humans and agents; HTTP, MCP and the UI share that domain layer.
 
-Discover the complete current catalog and transition graph with `GET /api/statuses` or MCP `get_status_schema {}`. The response contains `catalog` and `transitions`. `/api/schema` and the MCP `execute` schema also constrain client-writable status values. The UI loads the domain catalog and only offers the current state and permitted next states.
+Discover the complete current catalog and transition graph with `GET /api/statuses` or MCP `get_status_schema {}`. The response contains `catalog` and `transitions`. `/api/schema` and the MCP `execute` schema also constrain client-writable status values. The UI loads the domain catalog and only offers the current state and permitted next states. The page shows a status in plain words (`active` and `working` read “In progress”, `ready_for_execution` reads “Ready to start”); the stored value is unchanged and appears in the tooltip.
 
 | Entity | Statuses |
 | --- | --- |

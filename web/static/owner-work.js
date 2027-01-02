@@ -1,7 +1,36 @@
 const ownerWorkCache = new Map();
 
+// The menu shows how many questions wait, on every page.
+const ownerQuestionCounts = new Map();
+const ownerQuestionInterval = 60000;
+
 function resetOwnerWork() {
   ownerWorkCache.clear();
+  ownerQuestionCounts.clear();
+}
+
+function openQuestionCount() {
+  const known = ownerQuestionCounts.get(productID);
+  return known?.count ? `${known.count}${known.more ? '+' : ''}` : '';
+}
+
+async function syncQuestionCount() {
+  const product = productID;
+  if (!product || authExpired || featureID() === 'questions') return;
+  const previous = ownerQuestionCounts.get(product);
+  if (previous && (previous.loading || Date.now() - previous.at < ownerQuestionInterval)) return;
+  const entry = {...previous, loading: true, at: Date.now()};
+  ownerQuestionCounts.set(product, entry);
+  let next;
+  try {
+    const page = await request(questionListURL(), undefined, {cache: 'no-store'});
+    next = {count: list(page?.items).length, more: !!page?.next_cursor};
+  } catch {
+    next = {count: previous?.count || 0, more: !!previous?.more}; // The Questions page reports read errors.
+  }
+  if (ownerQuestionCounts.get(product) !== entry) return;
+  ownerQuestionCounts.set(product, {...next, at: Date.now()});
+  if (product === productID && !authExpired && (next.count !== (previous?.count || 0) || next.more !== !!previous?.more)) render(true);
 }
 
 function invalidateOwnerWorkGraphs() {
@@ -36,14 +65,21 @@ function ownerActionURL(value) {
   } catch { return ''; }
 }
 
+function questionAge(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min old`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h old`;
+  return `${plural(Math.floor(minutes / 1440), 'day')} old`;
+}
+
 function questionsView() {
   const key = `questions:${productID}`;
   const page = ownerWorkCache.get(key);
-  return `<div class="page-heading"><div><span class="eyebrow">OWNER INBOX</span><h1>My open questions</h1></div><button type="button" data-work-refresh>Refresh</button></div>
+  return `<div class="page-heading"><div><h1>Questions</h1><p class="muted">Agents wait for your answer here. Answer what you can and leave the rest blank.</p></div><button type="button" data-work-refresh>Refresh</button></div>
     ${page?.error ? `<p class="error" role="alert">${esc(page.error)}</p>` : ''}
     ${page?.items?.length ? `<form data-owner-answers>
       ${[...page.items].sort((a,b) => Number(b.owner_action) - Number(a.owner_action)).map(question => `<fieldset class="owner-question" data-question-id="${esc(question.id)}" data-live-key="question-${esc(question.id)}">
-        <legend>${esc(question.title)}</legend><p class="meta">${question.owner_action ? 'Действие для владельца · ' : ''}${esc(question.kind)}${question.blocking ? ' · Blocking' : ''} · ${Math.floor(question.age_seconds / 60)} min old</p>
+        <legend>${esc(question.title)}</legend><p class="meta">${question.owner_action ? 'Action for the owner · ' : ''}${esc(statusText(question.kind))}${question.blocking ? ' · Blocks work' : ''} · ${questionAge(question.age_seconds)}</p>
         <p class="owner-question-body">${esc(question.body)}</p>
         ${question.why ? `<p><strong>Why:</strong> ${esc(question.why)}</p>` : ''}
         ${question.blocks ? `<p><strong>Blocks:</strong> ${esc(question.blocks)}</p>` : ''}
@@ -91,6 +127,7 @@ async function loadOwnerWork(key, path, append = false) {
     if (ownerWorkCache.get(key) !== pending) return;
     if (append) result.items = [...previous.items, ...result.items];
     ownerWorkCache.set(key, {...result, loaded: true});
+    if (!graph) ownerQuestionCounts.set(key.slice('questions:'.length), {count: list(result.items).length, more: !!result.next_cursor, at: Date.now()});
   } catch (error) {
     if (ownerWorkCache.get(key) !== pending) return;
     const denied = [401, 403, 404].includes(error.status);
@@ -108,6 +145,7 @@ function questionListURL(cursor = '') {
 }
 
 function syncOwnerWork(route, feature) {
+  if (!refreshInFlight) void syncQuestionCount();
   if (route === 'questions' && !refreshInFlight && !ownerWorkCache.has(`questions:${productID}`)) {
     revalidateOwnerQuestions();
   } else if (feature && !refreshInFlight && !ownerWorkCache.has(`graph:${feature.product_id}`)) {

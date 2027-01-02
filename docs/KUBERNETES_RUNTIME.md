@@ -49,7 +49,7 @@ For a dedicated installation, use an observer kubeconfig authorized only for GET
 
 ## UI / API / MCP
 
-**Environments & delivery → Runtime versions → Sync Kubernetes** queues a persistent read-only operation. The Feature's **Environments** tab shows runtime for relevant components. The browser updates while the operation completes; server snapshots remain after restart. There is no implied background inventory schedule: use Sync Kubernetes for a fresh inventory. The older release-verification observer remains separate.
+**Environments → Runtime versions → Sync Kubernetes** queues a persistent read-only operation. The Feature's **Environments** tab shows runtime for relevant components. The browser updates while the operation completes; server snapshots remain after restart. There is no implied background inventory schedule: use Sync Kubernetes for a fresh inventory. The older release-verification observer remains separate.
 
 MCP:
 

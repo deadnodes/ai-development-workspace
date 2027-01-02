@@ -79,7 +79,7 @@ const b=browser();try{
  assert.ok(b.w.document.querySelector('[data-plugin-connection]'));
  const form=b.w.document.querySelector('[data-plugin-connection]');
  assert.equal(form.querySelector('[type=submit]').textContent,'Add connection for Product <one>');
- assert.match(form.textContent,/Other Products get access in Product configuration, Providers\./);
+ assert.match(form.textContent,/Other Products get access in Product setup, Connections\./);
  assert.equal(form.querySelector('label[for]').textContent,'Name');assert.match(form.textContent,/HTTPS <only>/);
  form.querySelector('[name=name]').value='New connection';form.querySelector('[name=base_url]').value='https://example.test';form.dispatchEvent(new b.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
  const command=b.calls.filter(c=>c.path==='/api/commands').at(-1);assert.deepEqual(JSON.parse(command.options.body),{action:'create_jenkins_connection',product_id:'p',data:{name:'New connection',base_url:'https://example.test'}});
@@ -191,7 +191,7 @@ const left=browser();try{
  const pending=left.run('refreshPlugins()');await tick();
  left.w.history.replaceState(null,'','/?product=p#delivery');left.run('render()');
  complete(response([plugin(true,true,true)]));await pending;await settle();
- assert.equal(left.w.document.querySelector('#breadcrumb').textContent,'Environments & delivery');
+ assert.equal(left.w.document.querySelector('#breadcrumb').textContent,'Environments');
  assert.equal(left.imports.length,0);
 }finally{left.dom.window.close();}
 const expired=browser('builtin');try{

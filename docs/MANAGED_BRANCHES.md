@@ -1,6 +1,6 @@
 # Managed branches and conflict resolution
 
-All commands use `POST /api/commands` or MCP `execute` and are audited. MCP also exposes named `create_integration_branch` and `protect_integration_revision` tools. UI controls are on Environments & delivery.
+All commands use `POST /api/commands` or MCP `execute` and are audited. MCP also exposes named `create_integration_branch` and `protect_integration_revision` tools. UI controls are on Environments, Branches & conflicts.
 
 Create a developer branch (integration must already reference the component's repository):
 

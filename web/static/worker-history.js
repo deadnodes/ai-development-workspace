@@ -5,7 +5,7 @@ let workerHistory = null;
 function workerHistoryScope(){
  if(authExpired||!productID||!pluginOn('builds'))return null;
  const feature=selectedFeature(),route=featureID();
- if(route&&!feature)return null;
+ if(route&&!feature&&route!=='operations')return null;
  return {product:productID,feature:feature?.id||'',token:browserToken()};
 }
 function sameWorkerScope(a,b){return !!a&&!!b&&a.product===b.product&&a.feature===b.feature&&a.token===b.token;}

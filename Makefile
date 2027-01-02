@@ -20,6 +20,9 @@ check:
 	go vet ./...
 	node --check web/static/app.js
 	node --check web/static/external.js
+	node --check web/static/owner-work.js
+	node --check web/static/branches.js
+	node --check web/static/retention.js
 	node --check web/static/flow.js
 	node --check web/static/library.js
 	node --check web/static/workspace.js
@@ -36,6 +39,7 @@ check:
 	node web/check.mjs
 	node web/auth-check.mjs
 	node web/names-check.mjs
+	node web/overview-check.mjs
 	node web/workspace-check.mjs
 	node web/live-check.mjs
 	node web/routes-check.mjs
