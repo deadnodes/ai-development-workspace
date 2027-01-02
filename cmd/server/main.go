@@ -30,6 +30,7 @@ import (
 	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/prodjwt"
 	"releasecontrol/internal/providers/forgejo"
+	"releasecontrol/internal/providers/gitea"
 	"releasecontrol/internal/providers/github"
 	"releasecontrol/internal/providers/gitlab"
 	jenkinsprovider "releasecontrol/internal/providers/jenkins"
@@ -97,6 +98,10 @@ func run() error {
 		if explicitData && dbURL != "" {
 			return errors.New("--data selects SQLite; unset DATABASE_URL to use it")
 		}
+	}
+	profilePort, err := pprofPort()
+	if err != nil {
+		return err
 	}
 	if addr == "" {
 		addr = "127.0.0.1:8090"
@@ -277,7 +282,7 @@ func run() error {
 		}
 	}
 	deliveryConfigured = deliveryConfigured || os.Getenv("RCP_OBSERVERS_FILE") != "" || reporterToken != "" || len(promoterOptions.keys) > 0
-	service.ConfigurePlugins(plugins.Config{GitLab: gitlab.New(), JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
+	service.ConfigurePlugins(plugins.Config{GitLab: gitlab.New(), Gitea: gitea.New(), JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
 	if runBuilds {
 		done := make(chan struct{})
 		go func() { defer close(done); service.RunBuilds(ctx) }()
@@ -444,6 +449,8 @@ func run() error {
 	}()
 	defer func() { stop(); <-workerDone }()
 	server := &http.Server{Addr: addr, Handler: transport.New(service, transport.Options{LocalAdmin: localAdmin, RuntimeReporterToken: reporterToken, RuntimeReporterScope: os.Getenv("RCP_RUNTIME_REPORTER_SCOPE"), ProdPromoterKeys: promoterOptions.keys, ProdPromoterIssuer: promoterOptions.issuer, ProdPromoterAudience: promoterOptions.audience, ProdPromoterSubject: promoterOptions.subject, ProdPromoterScope: promoterOptions.scope, Auth: authManager, Workers: workers, Token: os.Getenv("RC_TOKEN"), AllowedHosts: strings.FieldsFunc(os.Getenv("ALLOWED_HOSTS"), func(r rune) bool { return r == ',' || r == ' ' })}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	stopProfile := startPprof(profilePort)
+	defer stopProfile()
 	done := make(chan error, 1)
 	go func() { slog.Info("release-control listening", "address", addr); done <- server.ListenAndServe() }()
 	select {
@@ -613,7 +620,7 @@ func runLocalMCP(ctx context.Context, data, workspace string, in io.Reader, out 
 	}
 	defer store.Close()
 	service := application.NewStandalone(store)
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JiraRead: service.ReadJiraIssues})
+	service.ConfigurePlugins(plugins.Config{Gitea: gitea.New(), JenkinsProvider: jenkinsprovider.New(), JiraRead: service.ReadJiraIssues})
 	if workspace == "" {
 		workspace = os.Getenv("RCP_WORKSPACE_ROOT")
 	}

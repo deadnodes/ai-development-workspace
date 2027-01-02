@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"releasecontrol/internal/agentguide"
+	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
 	"releasecontrol/internal/plugin"
 )
@@ -48,14 +49,28 @@ func TestGitHostConnectionKinds(t *testing.T) {
 	}{
 		{kind: "github", data: map[string]any{"name": "GitHub", "app_id": 1, "installation_id": 2, "owner": "deadnodes", "private_key_ref": "file:/run/secrets/github.pem"}, valid: "Deadnodes/app", invalid: "other/app", web: "https://github.com/Deadnodes/app", discovered: "https://elsewhere.invalid/ignored"},
 		{kind: "gitlab", data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}, valid: "group/sub/app", invalid: "app", web: "https://gitlab.example/group/sub/app", discovered: "https://gitlab.example/renamed/app"},
+		{kind: "gitea", data: map[string]any{"name": "Gitea", "base_url": "https://gitea.example", "token_ref": "file:/run/secrets/gitea-token"}, valid: "owner/app", invalid: "group/sub/app", web: "https://gitea.example/owner/app", discovered: "https://gitea.example/renamed/app"},
+		{kind: "forgejo", data: map[string]any{"name": "Forgejo", "base_url": "https://forgejo.example", "token_ref": "file:/run/secrets/forgejo-token"}, valid: "owner/app", invalid: "group/sub/app", web: "https://forgejo.example/owner/app", discovered: "https://forgejo.example/renamed/app"},
 	} {
 		t.Run(tt.kind, func(t *testing.T) {
 			p, ok := all.ByID(tt.kind)
 			if !ok || len(p.Connections) != 1 || len(p.Actions) != 1 || p.Connections[0].Git == nil || p.Connections[0].Client != nil {
 				t.Fatalf("incomplete nil-client plugin: %+v", p)
 			}
-			if !all.On(&domain.State{}, p, "") {
-				t.Fatal("git host off by default")
+			initial := all.On(&domain.State{}, p, "")
+			if initial != (tt.kind == "github" || tt.kind == "gitlab") {
+				t.Fatalf("unexpected default state: on=%v", initial)
+			}
+			if tt.kind == "gitea" || tt.kind == "forgejo" {
+				own := domain.State{GitHubConnections: []domain.GitHubConnection{{Config: delivery.Connection{ProviderKind: tt.kind}}}}
+				otherKind := "gitea"
+				if tt.kind == "gitea" {
+					otherKind = "forgejo"
+				}
+				other := domain.State{GitHubConnections: []domain.GitHubConnection{{Config: delivery.Connection{ProviderKind: otherKind}}}}
+				if !all.On(&own, p, "") || all.On(&other, p, "") {
+					t.Fatal("plugin must turn on only for its own connection")
+				}
 			}
 			name, c, err := p.Connections[0].Config(tt.data)
 			if err != nil || name != tt.data["name"] || c.Kind() != tt.kind {
@@ -72,7 +87,7 @@ func TestGitHostConnectionKinds(t *testing.T) {
 				t.Fatalf("default URL = %q", got)
 			}
 			want := tt.web
-			if tt.kind == "gitlab" {
+			if tt.kind != "github" {
 				want = tt.discovered
 			}
 			if got := rules.WebURL(c, tt.valid, tt.discovered); got != want {
@@ -80,6 +95,12 @@ func TestGitHostConnectionKinds(t *testing.T) {
 			}
 			if _, _, err := p.Connections[0].Config(map[string]any{"unexpected": true}); err == nil || !strings.Contains(err.Error(), "invalid fields") {
 				t.Fatalf("strict config error = %v", err)
+			}
+			if tt.kind == "gitea" || tt.kind == "forgejo" {
+				bad := map[string]any{"name": "Host", "base_url": "https://git.example/api/v1", "token_ref": "file:/run/secrets/token"}
+				if _, _, err := p.Connections[0].Config(bad); err == nil {
+					t.Fatal("base_url with /api/v1 accepted")
+				}
 			}
 		})
 	}
@@ -98,6 +119,8 @@ func TestGitHostGuidesKeepRequiredFields(t *testing.T) {
 	}{
 		{name: "create_github_connection", field: "app_id", typ: "integer"},
 		{name: "create_gitlab_connection", field: "token_ref", typ: "string"},
+		{name: "create_gitea_connection", field: "token_ref", typ: "string"},
+		{name: "create_forgejo_connection", field: "token_ref", typ: "string"},
 	} {
 		found := false
 		for _, entry := range guide {

@@ -133,6 +133,10 @@ func newServer(service Service, options Options, register func(string)) http.Han
 		if !restorationAction(c.Action) {
 			c.Actor = defaultActor(c.Actor)
 		}
+		if err := commandPluginOff(r.Context(), service, c.Action); err != nil {
+			respond(w, nil, err)
+			return
+		}
 		v, e := service.Execute(r.Context(), c)
 		respond(w, v, e)
 	})
