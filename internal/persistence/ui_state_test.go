@@ -447,7 +447,8 @@ func TestPostgresUIHeadersAndOperationAppendOrder(t *testing.T) {
  ('other','products','','',jsonb_build_object('id','other','name','Other','description',repeat('x',9000000)),1),
  ('f','features','p','',jsonb_build_object('id','f','product_id','p','title','Selected','status','active','goal','Editable goal'),0),
  ('foreign','features','other','',jsonb_build_object('id','foreign','product_id','other','title','Foreign navigation','status','active','context',repeat('x',9000000)),1),
- ('refresh','operations','p','',jsonb_build_object('id','refresh','product_id','p','kind','REFRESH_GIT','status','SUCCEEDED'),300);
+ ('i','integrations','p','f',jsonb_build_object('id','i','product_id','p','feature_id','f','title','Selected integration','status','active'),0),
+ ('refresh','operations','p','',jsonb_build_object('id','refresh','product_id','p','integration_id','i','kind','REFRESH_GIT','status','SUCCEEDED'),300);
  INSERT INTO records(id,kind,product_id,feature_id,document,position) SELECT 'op'||lpad(n::text,3,'0'),'operations','p','',jsonb_build_object('id','op'||lpad(n::text,3,'0'),'product_id','p','kind','DEPLOY','status','SUCCEEDED'),n FROM generate_series(0,249) AS n;`)
 	if e != nil {
 		t.Fatal(e)
