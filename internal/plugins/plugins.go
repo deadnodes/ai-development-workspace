@@ -9,6 +9,7 @@ import (
 	"releasecontrol/internal/plugin"
 	"releasecontrol/internal/plugins/builds"
 	deliveryplugin "releasecontrol/internal/plugins/delivery"
+	"releasecontrol/internal/plugins/gitea"
 	"releasecontrol/internal/plugins/github"
 	"releasecontrol/internal/plugins/gitlab"
 	"releasecontrol/internal/plugins/jenkins"
@@ -19,6 +20,7 @@ import (
 type Config struct {
 	GitHub              delivery.GitHost
 	GitLab              delivery.GitHost
+	Gitea               delivery.GitHost
 	BuildsConfigured    bool
 	DeliveryConfigured  bool
 	JenkinsProvider     *jenkinsprovider.Provider
@@ -39,5 +41,5 @@ func All(config Config) []plugin.Plugin {
 // Default is the table of a service that has not configured the build and
 // delivery switches.
 func Default(config Config) []plugin.Plugin {
-	return []plugin.Plugin{jenkins.New(config.JenkinsProvider, config.JenkinsPollInterval, config.JenkinsRetention), jiraplugin.New(config.JiraRead, config.JiraPollInterval), github.New(config.GitHub), gitlab.New(config.GitLab)}
+	return []plugin.Plugin{jenkins.New(config.JenkinsProvider, config.JenkinsPollInterval, config.JenkinsRetention), jiraplugin.New(config.JiraRead, config.JiraPollInterval), github.New(config.GitHub), gitlab.New(config.GitLab), gitea.NewForgejo(config.Gitea), gitea.New(config.Gitea)}
 }

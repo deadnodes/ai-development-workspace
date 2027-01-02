@@ -2468,6 +2468,64 @@ Register a read-only GitLab API v4 connection.
 
 **Authority:** Stores secret references only; supports read-only repository and MR snapshots, but no write operations.
 
+### `create_forgejo_connection` — execute_action
+
+Register a read-only Forgejo API connection.
+
+**When:** Use with a mounted token file that has read:user and read:repository, and an optional custom CA PEM; pass references only.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution
+- `product_id` (string, optional): Optional Product; creates its initial grant
+- `data` (object, required): Action fields
+- `name` (string, required): Connection label
+- `base_url` (string, required): HTTPS base URL without /api/v1
+- `token_ref` (string, required): file: reference under RCP_SECRET_DIR; token needs read:user and read:repository
+- `ca_ref` (string, optional): Optional file: CA PEM reference
+
+**Output:** Instance Forgejo connection; grants and imports are separate commands.
+
+**Errors:**
+
+- `VALIDATION`: Requires a name, safe HTTPS base URL and file references; never pass secret contents.
+
+**Example:** `{"action":"create_forgejo_connection","data":{"name":"Forgejo","base_url":"https://git.example","token_ref":"file:/run/secrets/git-token"}}`
+
+**Related:** `grant_connection`, `import_repository`
+
+**Authority:** Stores secret references only; supports read-only repository and merge request snapshots, but no write operations.
+
+### `create_gitea_connection` — execute_action
+
+Register a read-only Gitea API connection.
+
+**When:** Use with a mounted token file that has read:user and read:repository, and an optional custom CA PEM; pass references only.
+
+**Inputs:**
+
+- `action` (string, required): Exact action name
+- `actor` (string, optional): Attribution
+- `product_id` (string, optional): Optional Product; creates its initial grant
+- `data` (object, required): Action fields
+- `name` (string, required): Connection label
+- `base_url` (string, required): HTTPS base URL without /api/v1
+- `token_ref` (string, required): file: reference under RCP_SECRET_DIR; token needs read:user and read:repository
+- `ca_ref` (string, optional): Optional file: CA PEM reference
+
+**Output:** Instance Gitea connection; grants and imports are separate commands.
+
+**Errors:**
+
+- `VALIDATION`: Requires a name, safe HTTPS base URL and file references; never pass secret contents.
+
+**Example:** `{"action":"create_gitea_connection","data":{"name":"Gitea","base_url":"https://git.example","token_ref":"file:/run/secrets/git-token"}}`
+
+**Related:** `grant_connection`, `import_repository`
+
+**Authority:** Stores secret references only; supports read-only repository and merge request snapshots, but no write operations.
+
 ## discovery
 
 ### `get_status_schema` — mcp_tool

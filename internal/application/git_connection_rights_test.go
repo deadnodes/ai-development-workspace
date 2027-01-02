@@ -17,6 +17,8 @@ func TestGitConnectionCreationRights(t *testing.T) {
 	}{
 		{"create_github_connection", map[string]any{"name": "GitHub", "app_id": 1, "installation_id": 2, "private_key_ref": "env:TEST_KEY", "owner": "owner"}},
 		{"create_gitlab_connection", map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/token"}},
+		{"create_gitea_connection", map[string]any{"name": "Gitea", "base_url": "https://gitea.example", "token_ref": "file:/run/secrets/token"}},
+		{"create_forgejo_connection", map[string]any{"name": "Forgejo", "base_url": "https://forgejo.example", "token_ref": "file:/run/secrets/token"}},
 	}
 	principals := []struct {
 		name    string
@@ -34,7 +36,10 @@ func TestGitConnectionCreationRights(t *testing.T) {
 		for _, principal := range principals {
 			for _, withProduct := range []bool{false, true} {
 				t.Run(action.name+"/"+principal.name+"/product="+map[bool]string{false: "none", true: "p"}[withProduct], func(t *testing.T) {
-					s, _ := fixture(t)
+					s, store := fixture(t)
+					store.state.PluginChoices = append(store.state.PluginChoices,
+						domain.PluginChoice{PluginID: "gitea", Enabled: true},
+						domain.PluginChoice{PluginID: "forgejo", Enabled: true})
 					productID := ""
 					if withProduct {
 						productID = "p"
