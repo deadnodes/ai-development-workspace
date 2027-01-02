@@ -30,6 +30,7 @@ import (
 	"releasecontrol/internal/plugins"
 	"releasecontrol/internal/prodjwt"
 	"releasecontrol/internal/providers/forgejo"
+	"releasecontrol/internal/providers/gitea"
 	"releasecontrol/internal/providers/github"
 	"releasecontrol/internal/providers/gitlab"
 	jenkinsprovider "releasecontrol/internal/providers/jenkins"
@@ -277,7 +278,7 @@ func run() error {
 		}
 	}
 	deliveryConfigured = deliveryConfigured || os.Getenv("RCP_OBSERVERS_FILE") != "" || reporterToken != "" || len(promoterOptions.keys) > 0
-	service.ConfigurePlugins(plugins.Config{GitLab: gitlab.New(), JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
+	service.ConfigurePlugins(plugins.Config{GitLab: gitlab.New(), Gitea: gitea.New(), JenkinsProvider: jenkinsprovider.New(), JenkinsPollInterval: jenkinsInterval, JenkinsRetention: runtimeRetention, JiraRead: service.ReadJiraIssues, JiraPollInterval: jiraInterval, BuildsConfigured: buildsConfigured, DeliveryConfigured: deliveryConfigured})
 	if runBuilds {
 		done := make(chan struct{})
 		go func() { defer close(done); service.RunBuilds(ctx) }()
@@ -613,7 +614,7 @@ func runLocalMCP(ctx context.Context, data, workspace string, in io.Reader, out 
 	}
 	defer store.Close()
 	service := application.NewStandalone(store)
-	service.ConfigurePlugins(plugins.Config{JenkinsProvider: jenkinsprovider.New(), JiraRead: service.ReadJiraIssues})
+	service.ConfigurePlugins(plugins.Config{Gitea: gitea.New(), JenkinsProvider: jenkinsprovider.New(), JiraRead: service.ReadJiraIssues})
 	if workspace == "" {
 		workspace = os.Getenv("RCP_WORKSPACE_ROOT")
 	}

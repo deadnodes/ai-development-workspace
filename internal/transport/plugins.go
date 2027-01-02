@@ -42,6 +42,27 @@ func activePlugins(ctx context.Context, service Service) ([]plugin.Plugin, error
 	return reader.ActivePlugins(ctx)
 }
 
+func commandPluginOff(ctx context.Context, service Service, action string) error {
+	var owner plugin.Plugin
+	for _, p := range allPlugins(service) {
+		if slices.Contains(p.Owns.Commands, action) || slices.ContainsFunc(p.Actions, func(a plugin.Action) bool { return a.Name == action }) {
+			owner = p
+			break
+		}
+	}
+	if owner.ID == "" {
+		return nil
+	}
+	active, err := activePlugins(ctx, service)
+	if err != nil {
+		return err
+	}
+	if !pluginActive(active, owner.ID) {
+		return offPlugin(owner)
+	}
+	return nil
+}
+
 func pluginGuides(active []plugin.Plugin) []agentguide.ToolEntry {
 	entries := []agentguide.ToolEntry{}
 	for _, p := range active {

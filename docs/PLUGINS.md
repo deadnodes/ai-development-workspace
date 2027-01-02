@@ -13,12 +13,13 @@ Status: accepted design. Jenkins, Builds and Delivery can be switched off on the
 
 ## Parts of RCP that become plugins
 
-This table is the target. GitHub, GitLab, Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
+This table is the target. GitHub, GitLab, Forgejo, Gitea, Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
 | `github`, `gitlab` (done) | | Git interface, history, reviews |
-| `forgejo`, `gitea`, `bitbucket` (later) | | Git hosts |
+| `forgejo`, `gitea` (done) | | Read-only Git hosts |
+| `bitbucket` (later) | | Git host |
 | `jira` (done) | | Reads issue title and status; the role stays with the agent |
 | `jenkins` | | Watched jobs and their builds |
 | `builds` | | Build profiles, pipelines, CI triage |
@@ -35,6 +36,12 @@ This table is the target. GitHub, GitLab, Jenkins, Jira, Builds and Delivery exi
 Forgejo builds stay in `builds`: the build service and the git host are configured separately today.
 
 Until the later steps, two switches cover more than their row says. Builds also covers `registry` and `workers`. Delivery also covers `candidate-dev`, `releases` and `runtime`. Components, environments and Git reading are core and stay when both are off.
+
+## Forgejo and Gitea
+
+Forgejo and Gitea use one read-only git host client. Their tokens need `read:user` and `read:repository`. A Forgejo token limited to selected repositories cannot have `read:user`, so it does not work here. Use a separate account with read access to the repositories you need. Discovery lists what the server returns for that account. A public repository can be missing there when the account can only read it; private ones are listed. Builds keep their own connection and client, even when they use the same server and token file.
+
+These plugins do not read a repository's merge request or commit history. They read only the branch and merge requests of an Integration. Merge requests and commits that nobody links to work are not listed for these hosts. On Forgejo 15, an older closed merge request of a branch that was never linked to work can be missed. A cancelled Actions job is reported as failed. On Forgejo 15, a skipped job is reported as passed. These are the states the server reports. The number of required approvals is not read.
 
 ## Contract
 
@@ -86,7 +93,7 @@ Switching off is refused while that plugin or an enabled dependent has work in p
 
 ## Upgrade
 
-Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts are on by default, because a new installation needs an entry point.
+Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. GitHub and GitLab are on by default because a new installation needs an entry point. Forgejo and Gitea start off until a connection of their kind exists. To add the first connection, switch the plugin on in Settings. Its connection form then appears there.
 
 ## Page
 
@@ -115,7 +122,7 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (done). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. The page follows the same switches, so an installation that only reads Git has no build or delivery controls.
-4. **Git hosts.** The `github` and `gitlab` plugins are done. Both record merge request and commit status observations on Integration refresh. Automatic refresh stops reading a SHA after two matching final status observations; manual refresh always reads, and unknown status is retried for one hour. Still open: data loaded per tab; GitHub history (500); `forgejo` and `gitea` as one client (900); `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
+4. **Git hosts.** The `github`, `gitlab`, `forgejo` and `gitea` plugins are done. They record merge request and commit status observations on Integration refresh. Automatic refresh stops reading a SHA after two matching final status observations; manual refresh always reads, and unknown status is retried for one hour. Forgejo and Gitea use one read-only client for branches, merge requests, commits and checks. Still open: data loaded per tab; GitHub history (500); `bitbucket` Cloud (800).
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 
 `jira` runs in parallel in its own session and needs only step 2.

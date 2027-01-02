@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"releasecontrol/internal/delivery"
+	"releasecontrol/internal/providers/gitea"
 	"releasecontrol/internal/providers/github"
 	"releasecontrol/internal/providers/gitlab"
 )
@@ -26,7 +28,7 @@ func (f recorderTransport) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 func TestGitHostContract(t *testing.T) {
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	for _, kind := range []string{"github", "gitlab"} {
+	for _, kind := range []string{"github", "gitlab", "gitea", "forgejo"} {
 		t.Run(kind, func(t *testing.T) {
 			var host delivery.GitHost
 			var conn delivery.Connection
@@ -52,6 +54,41 @@ func TestGitHostContract(t *testing.T) {
 						write(map[string]any{"number": 7, "state": "closed", "merged": true, "user": map[string]any{"login": "author"}, "merged_by": map[string]any{"login": "merger"}, "head": map[string]any{"ref": "feature/work", "sha": head, "repo": map[string]any{"id": 42}}, "base": map[string]any{"ref": "main", "repo": map[string]any{"id": 42}}})
 					default:
 						t.Errorf("unexpected GitHub request %s", r.URL)
+						http.NotFound(w, r)
+					}
+					return
+				}
+				if kind == "gitea" || kind == "forgejo" {
+					switch {
+					case r.URL.Path == "/api/v1/user":
+						write(map[string]any{"id": 1})
+					case r.URL.Path == "/api/v1/user/repos":
+						w.Header().Set("X-Total-Count", "1")
+						write([]any{map[string]any{"id": 42, "full_name": "owner/source", "default_branch": "main"}})
+					case r.URL.Path == "/api/v1/repositories/42":
+						write(map[string]any{"id": 42, "full_name": "owner/source"})
+					case r.URL.Path == "/api/v1/repos/owner/source/branches":
+						w.Header().Set("X-Total-Count", "1")
+						write([]any{map[string]any{"name": "feature/work", "commit": map[string]any{"id": head}}})
+					case strings.HasPrefix(r.URL.Path, "/api/v1/repos/owner/source/branches/"):
+						write(map[string]any{"name": "feature/work", "commit": map[string]any{"id": head}})
+					case r.URL.Path == "/api/v1/repos/owner/source/commits":
+						rows := []any{}
+						if r.URL.Query().Get("sha") == head {
+							rows = append(rows, map[string]any{"sha": head, "commit": map[string]any{"message": "change"}})
+						}
+						w.Header().Set("X-Total-Count", fmt.Sprint(len(rows)))
+						write(rows)
+					case r.URL.Path == "/api/v1/repos/owner/source/pulls":
+						w.Header().Set("X-Total-Count", "1")
+						write([]any{map[string]any{"number": 7, "state": "open", "head": map[string]any{"label": "feature/work", "sha": head, "repo_id": 42}, "base": map[string]any{"ref": "main", "repo_id": 42}}})
+					case r.URL.Path == "/api/v1/repos/owner/source/pulls/7":
+						write(map[string]any{"number": 7, "state": "closed", "merged": true, "user": map[string]any{"login": "author"}, "merged_by": map[string]any{"login": "merger"}, "head": map[string]any{"label": "feature/work", "sha": head, "repo_id": 42}, "base": map[string]any{"ref": "main", "repo_id": 42}})
+					case r.URL.Path == "/api/v1/repos/owner/source/pulls/7/reviews":
+						w.Header().Set("X-Total-Count", "0")
+						write([]any{})
+					default:
+						t.Errorf("unexpected %s request %s", kind, r.URL)
 						http.NotFound(w, r)
 					}
 					return
@@ -102,8 +139,12 @@ func TestGitHostContract(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("RCP_SECRET_DIR", dir)
-				conn = delivery.Connection{ProviderKind: "gitlab", TokenRef: "file:" + filepath.Join(dir, "token"), APIURL: "https://host.example"}
-				host = gitlab.NewWithClient(client)
+				conn = delivery.Connection{ProviderKind: kind, TokenRef: "file:" + filepath.Join(dir, "token"), APIURL: "https://host.example"}
+				if kind == "gitlab" {
+					host = gitlab.NewWithClient(client)
+				} else {
+					host = gitea.NewWithClient(client)
+				}
 				repo = "42"
 			}
 			ctx := context.Background()

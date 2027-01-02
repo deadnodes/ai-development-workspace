@@ -25,6 +25,8 @@ func TestGitHostActionsOwnTheirSchema(t *testing.T) {
 	}{
 		{"create_github_connection", []string{"name", "app_id", "installation_id", "private_key_ref", "owner"}},
 		{"create_gitlab_connection", []string{"name", "base_url", "token_ref"}},
+		{"create_gitea_connection", []string{"name", "base_url", "token_ref"}},
+		{"create_forgejo_connection", []string{"name", "base_url", "token_ref"}},
 	} {
 		if find(bare, tc.name) != nil {
 			t.Fatalf("%s remains in the core schema", tc.name)
