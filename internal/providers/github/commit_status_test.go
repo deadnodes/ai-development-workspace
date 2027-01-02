@@ -309,3 +309,34 @@ func TestShorterRateLimitKeepsLongerPause(t *testing.T) {
 		t.Fatalf("pause was shortened: %v", err)
 	}
 }
+
+func TestCommitStatusKeepsEqualNamesApart(t *testing.T) {
+	run := func(id, suite int, conclusion string) map[string]any {
+		return map[string]any{"id": id, "name": "build", "status": "completed", "conclusion": conclusion, "check_suite": map[string]any{"id": suite}}
+	}
+	for _, tc := range []struct {
+		name     string
+		runs     []any
+		statuses []any
+		want     string
+		items    int
+	}{
+		{"status does not hide a failed check", []any{run(1, 1, "failure")}, []any{map[string]any{"id": 9, "context": "build", "state": "success"}}, "failed", 2},
+		{"another workflow does not hide a failed check", []any{run(1, 1, "failure"), run(2, 2, "success")}, []any{}, "failed", 2},
+		{"a rerun replaces the old result", []any{run(1, 1, "failure"), run(2, 1, "success")}, []any{}, "passed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := statusFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/check-runs") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(tc.runs), "check_runs": tc.runs})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(tc.statuses), "statuses": tc.statuses})
+			})
+			got, err := p.CommitStatus(context.Background(), c, "owner/repo", strings.Repeat("a", 40))
+			if err != nil || got.State != tc.want || len(got.Statuses) != tc.items {
+				t.Fatalf("summary=%+v err=%v", got, err)
+			}
+		})
+	}
+}

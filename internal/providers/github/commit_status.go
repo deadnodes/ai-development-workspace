@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
 	"releasecontrol/internal/delivery"
 )
@@ -13,10 +12,9 @@ import (
 var _ delivery.CommitStatusObserver = (*Provider)(nil)
 
 type statusEntry struct {
-	item   delivery.CommitStatusItem
-	at     time.Time
-	id     int64
-	source string
+	item  delivery.CommitStatusItem
+	id    int64
+	suite int64
 }
 
 func checkState(status, conclusion string) string {
@@ -78,15 +76,14 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 	var checks struct {
 		Total int `json:"total_count"`
 		Runs  []struct {
-			ID         int64     `json:"id"`
-			Name       string    `json:"name"`
-			Status     string    `json:"status"`
-			Conclusion string    `json:"conclusion"`
-			URL        string    `json:"html_url"`
-			Started    time.Time `json:"started_at"`
-			Completed  time.Time `json:"completed_at"`
-			Created    time.Time `json:"created_at"`
-			Updated    time.Time `json:"updated_at"`
+			ID         int64  `json:"id"`
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			URL        string `json:"html_url"`
+			Suite      struct {
+				ID int64 `json:"id"`
+			} `json:"check_suite"`
 		} `json:"check_runs"`
 	}
 	path := fmt.Sprintf("/repos/%s/commits/%s", repo, sha)
@@ -97,12 +94,10 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 	var statuses struct {
 		Total int `json:"total_count"`
 		Rows  []struct {
-			ID      int64     `json:"id"`
-			Name    string    `json:"context"`
-			State   string    `json:"state"`
-			URL     string    `json:"target_url"`
-			Updated time.Time `json:"updated_at"`
-			Created time.Time `json:"created_at"`
+			ID    int64  `json:"id"`
+			Name  string `json:"context"`
+			State string `json:"state"`
+			URL   string `json:"target_url"`
 		} `json:"statuses"`
 	}
 	statusErr := p.request(ctx, c, "GET", path+"/status?per_page=50", nil, &statuses)
@@ -119,44 +114,41 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 	if len(statuses.Rows) > 50 {
 		statuses.Rows = statuses.Rows[:50]
 	}
+	// A name repeats in other workflows and in commit statuses. Those results are
+	// independent: only a rerun in the same check suite replaces an older one.
 	latest := map[string]statusEntry{}
-	add := func(name string, item delivery.CommitStatusItem, at time.Time, id int64, source string) {
-		old, ok := latest[name]
-		if !ok || source == old.source && (id > old.id || id == old.id && at.After(old.at)) || source != old.source && (at.After(old.at) || at.Equal(old.at) && id > old.id) {
-			latest[name] = statusEntry{item: item, at: at, id: id, source: source}
+	add := func(key string, entry statusEntry) {
+		if old, ok := latest[key]; !ok || entry.id > old.id {
+			latest[key] = entry
 		}
 	}
 	for _, run := range checks.Runs {
-		at := run.Updated
-		if at.IsZero() {
-			at = run.Created
-		}
-		if at.IsZero() {
-			at = run.Completed
-		}
-		if at.IsZero() {
-			at = run.Started
-		}
-		add(run.Name, delivery.CommitStatusItem{Name: run.Name, Status: checkState(run.Status, run.Conclusion), URL: run.URL}, at, run.ID, "check")
+		item := delivery.CommitStatusItem{Name: run.Name, Status: checkState(run.Status, run.Conclusion), URL: run.URL}
+		add(fmt.Sprintf("check/%d/%s", run.Suite.ID, run.Name), statusEntry{item: item, id: run.ID, suite: run.Suite.ID})
 	}
 	for _, status := range statuses.Rows {
-		at := status.Updated
-		if at.IsZero() {
-			at = status.Created
+		item := delivery.CommitStatusItem{Name: status.Name, Status: commitState(status.State), URL: status.URL}
+		add("status/"+status.Name, statusEntry{item: item, id: status.ID})
+	}
+	entries := make([]statusEntry, 0, len(latest))
+	for _, entry := range latest {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.item.Name != b.item.Name {
+			return a.item.Name < b.item.Name
 		}
-		add(status.Name, delivery.CommitStatusItem{Name: status.Name, Status: commitState(status.State), URL: status.URL}, at, status.ID, "status")
-	}
-	names := make([]string, 0, len(latest))
-	for name := range latest {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	states := make([]string, 0, len(names))
-	for _, name := range names {
-		item := latest[name].item
-		states = append(states, item.Status)
+		if a.suite != b.suite {
+			return a.suite < b.suite
+		}
+		return a.id < b.id
+	})
+	states := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		states = append(states, entry.item.Status)
 		if len(out.Statuses) < 50 {
-			out.Statuses = append(out.Statuses, item)
+			out.Statuses = append(out.Statuses, entry.item)
 		}
 	}
 	out.State = delivery.AggregateStatus(states)
