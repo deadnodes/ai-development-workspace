@@ -27,9 +27,7 @@ import (
 	"releasecontrol/internal/secretfile"
 )
 
-var ErrUnsupported = errors.New("unsupported GitLab operation")
-
-var _ delivery.Provider = (*Provider)(nil)
+var _ delivery.GitHost = (*Provider)(nil)
 var _ delivery.ScopedGitObserver = (*Provider)(nil)
 var _ delivery.PullRequestObserver = (*Provider)(nil)
 var _ delivery.CommitHistoryObserver = (*Provider)(nil)
@@ -733,19 +731,4 @@ func aggregateStatus(states []string) string {
 		return "skipped"
 	}
 	return "unknown"
-}
-func (*Provider) Dispatch(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.DispatchResult, error) {
-	return delivery.DispatchResult{}, ErrUnsupported
-}
-func (*Provider) FindRun(context.Context, delivery.Connection, delivery.BuildRequest) (delivery.RunResult, error) {
-	return delivery.RunResult{}, ErrUnsupported
-}
-func (*Provider) InspectArtifact(context.Context, delivery.Connection, delivery.ArtifactRequest) (delivery.ArtifactResult, error) {
-	return delivery.ArtifactResult{}, ErrUnsupported
-}
-func (*Provider) ReadGitOps(context.Context, delivery.Connection, delivery.GitOpsRequest) (delivery.GitOpsSnapshot, error) {
-	return delivery.GitOpsSnapshot{}, ErrUnsupported
-}
-func (*Provider) ApplyGitOps(context.Context, delivery.Connection, delivery.GitOpsApply) (delivery.GitOpsResult, error) {
-	return delivery.GitOpsResult{}, ErrUnsupported
 }

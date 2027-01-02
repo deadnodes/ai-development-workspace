@@ -115,7 +115,9 @@ try{
  assert.doesNotMatch(off.w.document.querySelector('#dialog').textContent,/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i,'provider query help');
  off.run('closeDialog()');
  off.run("state.github_connections=[{id:'c',name:'Connection',product_id:'p'}]");
+ off.setRows([...rows(false,false),{id:'github',title:'GitHub',installation_on:false,product_on:false,commands:['create_github_connection'],connection_kinds:[]}]);await off.run('refreshPlugins()');
  await off.route('#configuration','providers');
+ assert.equal(off.w.document.querySelector('#main').textContent.includes('Connect GitHub App'),false);
  off.w.document.querySelector('[data-discover-repositories]').click();await settle();
  assert.doesNotMatch(off.w.document.querySelector('#dialog').textContent,/build|deploy|composition|flux|gitops|artifact|runtime|promotion/i,'repository discovery help');
  off.run('closeDialog()');

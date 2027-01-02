@@ -55,7 +55,6 @@ type Service struct {
 	codeMemory              *memoryCodeIndexes
 	executionDefaults       *buildconfig.Config
 	provider                delivery.Provider
-	gitlabProvider          delivery.Provider
 	plugins                 []plugin.Plugin
 	pluginRuntime           *pluginRuntime
 	workerID                string
@@ -63,19 +62,6 @@ type Service struct {
 
 func (s *Service) ConfigureServiceAgentAttention(provider ServiceAgentAttentionProvider) {
 	s.serviceAgentAttention = provider
-}
-
-// ConfigureGitLabProvider enables read-only GitLab connections independently of the default delivery provider.
-func (s *Service) ConfigureGitLabProvider(provider delivery.Provider) { s.gitlabProvider = provider }
-func (s *Service) providerFor(c delivery.Connection) delivery.Provider {
-	if c.ProviderKind == "gitlab" && s.gitlabProvider != nil {
-		return s.gitlabProvider
-	}
-	if _, kind, ok := s.pluginForConnectionKind(c.ProviderKind); ok {
-		provider, _ := kind.Client.(delivery.Provider)
-		return provider
-	}
-	return s.provider
 }
 
 func (s *Service) nativeNow() time.Time {
@@ -98,6 +84,7 @@ func New(store Store) *Service {
 func NewWithProvider(store Store, provider delivery.Provider) *Service {
 	s := New(store)
 	s.provider = provider
+	s.plugins = plugins.Default(plugins.Config{GitHub: provider})
 	return s
 }
 func (s *Service) readDerivedState(ctx context.Context) (domain.State, error) {
@@ -533,10 +520,7 @@ func derive(st *domain.State) {
 		if conn == nil {
 			continue
 		}
-		kind := conn.Config.ProviderKind
-		if kind == "" {
-			kind = "github"
-		}
+		kind := conn.Config.Kind()
 		verified := r.ObservedAt
 		base := r.ProviderAPIURL
 		if base == "" {
@@ -926,7 +910,7 @@ func applyAuthorizedOrigin(ctx context.Context, st *domain.State, c domain.Comma
 		if err != nil {
 			return nil, err
 		}
-	case "refresh_environment_runtime", "grant_connection", "create_github_connection", "create_gitlab_connection", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
+	case "refresh_environment_runtime", "grant_connection", "import_repository", "detach_repository", "set_repository_default_product", "configure_component", "configure_environment", "refresh_integration_git", "refresh_repository_git", "deploy_integration", "deploy_existing_artifact":
 		var err error
 		out, m, err = applyExternal(st, c, m, authority)
 		if err != nil {

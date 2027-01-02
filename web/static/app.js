@@ -80,6 +80,7 @@ function browserToken(){return authMode==='oidc'||authMode==='builtin'?null:sess
 function requireSignIn(){
  authExpired=true;authPrincipal=null;authCSRF='';authEmergencyUntil='';state={};syncEmergencyNotice();
  if(typeof resetWorkerHistory==='function')resetWorkerHistory();
+ if(typeof resetBranchState==='function')resetBranchState();
  if(typeof resetOwnerWork==='function')resetOwnerWork();
  if(typeof resetPluginPages==='function')resetPluginPages();
  if(typeof invalidateLive==='function')invalidateLive();
@@ -122,6 +123,7 @@ let refreshInFlight=0;
 let refreshAllInFlight=false;
 function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions","settings"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
 async function refresh(){
+ if(typeof refreshBranchState==='function')refreshBranchState();
  if(typeof invalidateOwnerWorkGraphs==='function')invalidateOwnerWorkGraphs();
  if(typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
  if(authExpired){await loadIdentity();if(authExpired)return;}
@@ -213,6 +215,7 @@ function render(preserve=false){
  $('.nav-overview').classList.toggle('active',!Object.hasOwn(pageTitles,route));
  const waiting=typeof openQuestionCount==='function'?openQuestionCount():'';
  if($('#question-count')){$('#question-count').textContent=waiting;$('#question-count').hidden=!waiting;}
+ if(typeof syncBranchStateView==='function')syncBranchStateView(f);
  $('.nav-pipelines').hidden=!pipelinePageOn();
  $('.nav-delivery').hidden=!pluginOn('delivery');
  $('#refresh').setAttribute('aria-label',pluginOn('delivery')?'Queue Git, runtime and provider refresh':'Queue Git refresh');

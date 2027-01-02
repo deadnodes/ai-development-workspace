@@ -102,7 +102,7 @@ func (f *scopedGitFake) ObservePullRequest(context.Context, delivery.Connection,
 }
 func TestAutomaticGitDiscoversPRAndObservesBoundBranch(t *testing.T) {
 	s, m, f := externalFixture(t)
-	s.provider = &scopedGitFake{fakeDelivery: f}
+	setGitHubProvider(s, &scopedGitFake{fakeDelivery: f})
 	in := integration(&m.state, "i")
 	in.Owner = "agent/test"
 	in.Status = "working"
@@ -121,7 +121,7 @@ func TestAutomaticGitDiscoversPRAndObservesBoundBranch(t *testing.T) {
 
 func TestAutomaticGitTreatsDeletedBranchAsBenign(t *testing.T) {
 	s, m, f := externalFixture(t)
-	s.provider = &scopedGitFake{fakeDelivery: f, deletedBranch: true}
+	setGitHubProvider(s, &scopedGitFake{fakeDelivery: f, deletedBranch: true})
 	in := integration(&m.state, "i")
 	in.Owner = "agent/test"
 	in.Status = "working"
@@ -202,7 +202,7 @@ func (f *inventoryGitFake) Compare(_ context.Context, _ delivery.Connection, _ s
 
 func TestRepositoryGitRefreshFindsUnlinkedCommit(t *testing.T) {
 	s, m, f := externalFixture(t)
-	s.provider = &inventoryGitFake{f}
+	setGitHubProvider(s, &inventoryGitFake{f})
 	if err := s.ScheduleRepositoryGitRefresh(context.Background(), time.Now().UTC(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestRepositoryGitCompareFailuresArePartial(t *testing.T) {
 			if tc.cancel {
 				provider.onError = cancel
 			}
-			s.provider = provider
+			setGitHubProvider(s, provider)
 			op := domain.ExternalOperation{Meta: domain.Meta{ID: "op", ProductID: "p", CreatedAt: time.Now().UTC()}, Kind: "REFRESH_REPOSITORY_GIT", RepositoryID: "source", Status: "RUNNING", LeaseOwner: "lease"}
 			m.state.Operations = []domain.ExternalOperation{op}
 			err := s.observeRepositoryGit(ctx, op, "lease")
@@ -280,7 +280,7 @@ func TestRepositoryGitScanSkipsUnchangedAndResumesAfterTimeout(t *testing.T) {
 	s, m, f := externalFixture(t)
 	calls := []string{}
 	provider := &slowInventoryGitFake{inventoryGitFake: &inventoryGitFake{f}, calls: &calls, block: "head-2"}
-	s.provider = provider
+	setGitHubProvider(s, provider)
 	scan := func(ctx context.Context, opID string) domain.ExternalOperation {
 		op := domain.ExternalOperation{Meta: domain.Meta{ID: opID, ProductID: "p", CreatedAt: time.Now().UTC()}, Kind: "REFRESH_REPOSITORY_GIT", RepositoryID: "source", Status: "RUNNING", LeaseOwner: "lease"}
 		m.state.Operations = []domain.ExternalOperation{op}
@@ -366,7 +366,7 @@ func TestRepositoryGitScanMovesFailedBranchesBack(t *testing.T) {
 	s, m, f := externalFixture(t)
 	calls := []string{}
 	fake := &slowInventoryGitFake{inventoryGitFake: &inventoryGitFake{f}, calls: &calls, fail: map[string]bool{"head-0": true, "head-1": true}}
-	s.provider = fake
+	setGitHubProvider(s, fake)
 	scan := func(want string) string {
 		calls = nil
 		op := domain.ExternalOperation{Meta: domain.Meta{ID: "op", ProductID: "p", CreatedAt: time.Now().UTC()}, Kind: "REFRESH_REPOSITORY_GIT", RepositoryID: "source", Status: "RUNNING", LeaseOwner: "lease"}

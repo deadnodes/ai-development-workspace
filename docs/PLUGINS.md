@@ -13,11 +13,12 @@ Status: accepted design. Jenkins, Builds and Delivery can be switched off on the
 
 ## Parts of RCP that become plugins
 
-This table is the target. Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
+This table is the target. GitHub, GitLab, Jenkins, Jira, Builds and Delivery exist today; the other parts follow in later steps.
 
 | Plugin | Needs | Covers |
 | --- | --- | --- |
-| `github`, `gitlab` (later `forgejo`, `gitea`, `bitbucket`) | | Git interface, history, reviews |
+| `github`, `gitlab` (done) | | Git interface, history, reviews |
+| `forgejo`, `gitea`, `bitbucket` (later) | | Git hosts |
 | `jira` (done) | | Reads issue title and status; the role stays with the agent |
 | `jenkins` | | Watched jobs and their builds |
 | `builds` | | Build profiles, pipelines, CI triage |
@@ -55,10 +56,11 @@ type Plugin struct {
 }
 ```
 
+`GitRules` on a connection kind marks a git host. Git host operations use `delivery.GitHost`; `delivery.BuildRunner` and `delivery.GitOpsWriter` are separate interfaces. An unknown connection kind is an error. An empty stored kind means GitHub and is never rewritten.
+
 These parts are agreed for later plugins:
 
 - own HTTP routes, MCP tools, skills and settings;
-- Git, build and GitOps interfaces that a connection client may implement, so a read-only host has no stub methods. An unknown connection kind then becomes an error; today it silently becomes GitHub.
 
 RCP gives a plugin a `Host` for the core operations it uses. HTTP calls run outside the state transaction. Plugins do not import each other; a test checks the imports.
 
@@ -78,20 +80,22 @@ When a plugin is off:
 - its commands answer `Plugin "Jenkins" is off. An administrator can switch it on in Settings.`;
 - its records, connections and grants stay and return when it is switched on. Data in core records, such as issue titles, stays visible.
 
+Switching a git host off keeps its connections, grants, repositories and recorded history. New connections, imports, branch reads and refreshes stop. A running delivery operation using that host blocks the switch. Connection tests and repository discovery stop only with the installation switch, because a connection is shared across Products.
+
 Switching off is refused while that plugin or an enabled dependent has work in progress. For Builds that is a build, a worker job or a publication; for Delivery a deployment, an operation that writes GitOps, a reserved candidate Dev or a promotion a worker holds. The installation switch looks at every Product, the Product switch only at its own. Signatures that wait do not block: they continue after switching on.
 
 ## Upgrade
 
-Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts will always be on by default, because a new installation needs an entry point.
+Only explicit choices are stored. Without one, a plugin is on if `InUse` finds its own records, connection or environment file. So an existing installation keeps what it uses, one with only GitLab will lose build and delivery buttons, and a new plugin such as Jira starts off. Git hosts are on by default, because a new installation needs an entry point.
 
 ## Page
 
 Plain ES modules need no build step. The security policy allows scripts from the server.
 
 The shell reads `GET /api/plugins` and imports only modules on for the selected Product. A plugin sets `Page` to a path below `web/static` and exports the plain values the shell uses. Jenkins exports `pipelineSource` with its filters, query parameters and table. Jira exports `jiraIssues` for the source, read time and error column. Settings shows one list with switches, jobs and connection forms built from fields.
-The first paint waits up to 0.7 seconds for the plugin catalogue and applies a later answer when it comes; later switch changes update the page without a reload. Builds and Delivery sections and requests appear only while their plugin works for the selected Product; Git branches and merge requests remain available.
+The first paint waits up to 0.7 seconds for the plugin catalogue and applies a later answer when it comes; later switch changes update the page without a reload. Builds and Delivery sections and requests appear only while their plugin works for the selected Product; Git branches and merge requests remain available for hosts that are on.
 
-Each tab loads its own data when opened. A plugin's collections leave `/api/ui-state` when it moves. On a measured installation that response is 1.34 MB, and 88% of it is `git_observations`.
+Tabs load their own data when opened. `/api/ui-state` no longer carries execution events or branch observations. Branch state loads with Work & history. Above the size limit, the heaviest lists are shortened and named in `projection.truncated`. A gate that looks passed on shortened lists is shown as unknown.
 
 The Feature page opens on Delivery graph. Work & history keeps the goal, decisions, constraints, handoff and worker history. Jira issues has its own tab when keys exist.
 
@@ -111,7 +115,7 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (done). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. The page follows the same switches, so an installation that only reads Git has no build or delivery controls.
-4. **Git hosts**, one PR each: `github` and `gitlab` with data loaded per tab (1,200), GitHub history (500), `forgejo` and `gitea` as one client (900), `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
+4. **Git hosts.** The `github` and `gitlab` plugins are done. Still open: delivery and builds read through the connection's own host; GitHub people, checks and merge request rows; data loaded per tab; GitHub history (500); `forgejo` and `gitea` as one client (900); `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 
 `jira` runs in parallel in its own session and needs only step 2.

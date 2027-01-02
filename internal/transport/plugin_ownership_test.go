@@ -254,7 +254,7 @@ const coreCommands = `
 add_blocker | add_check | add_product_member | adopt_product_ownership | answer_questions
 ask_question | assign_integration | cancel_intelligence_task | classify_repository | complete_integration
 create_application | create_environment | create_external_system | create_feature | create_gate
-create_github_connection | create_gitlab_connection | create_integration | create_integration_branch | create_product
+create_integration | create_integration_branch | create_product
 create_repository | create_system_relationship | decide_dependency | delete_agent_skill | delete_product
 detach_repository | fill_features | grant_connection | handoff | import_repository
 link_repository_history | move_feature | propose_dependency | protect_integration_revision | queue_intelligence_task
@@ -288,7 +288,7 @@ const coreRoutes = `
 / | /mcp | GET /api/agent-kit | GET /api/attention | GET /api/code-sdk/rcp.ts
 GET /api/code/map | GET /api/code/outline | GET /api/code/repositories | GET /api/code/search | GET /api/code/status
 GET /api/commits | GET /api/connections/{id}/repositories | GET /api/context/excerpt | GET /api/context/graph | GET /api/context/search
-GET /api/execution-groups/{id} | GET /api/features/{id}/context | GET /api/features/{id}/graph | GET /api/integrations/{id}/context
+GET /api/execution-groups/{id} | GET /api/features/{id}/branch-state | GET /api/features/{id}/context | GET /api/features/{id}/graph | GET /api/integrations/{id}/context
 GET /api/integrations/{id}/git | GET /api/intelligence-tasks/{id} | GET /api/merge-requests | GET /api/next-work | GET /api/operations/{id}
 GET /api/pipelines | GET /api/plugins | GET /api/products/{id}/configuration | GET /api/products/{id}/context | GET /api/products/{id}/dependency-graph
 GET /api/products/{id}/execution-events | GET /api/products/{id}/executions | GET /api/products/{id}/knowledge/search | GET /api/products/{id}/local-checkouts/{checkout}/git | GET /api/products/{id}/supervisor-orchestrators

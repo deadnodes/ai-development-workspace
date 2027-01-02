@@ -44,6 +44,7 @@ check:
 	node web/live-check.mjs
 	node web/routes-check.mjs
 	node web/graph-check.mjs
+	node web/branch-state-check.mjs
 	node web/runtime-check.mjs
 	node web/worker-history-check.mjs
 	node web/pipelines-check.mjs

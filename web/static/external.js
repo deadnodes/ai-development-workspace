@@ -177,15 +177,64 @@ function externalProductPanels(){
  </section>
  ${pluginOn('delivery')?`<section class="panel"><div class="section-heading"><h2>Delivery operations</h2><a href="#operations">View activity →</a></div><p class="muted">${deliveryOperations.length} delivery operations recorded. Background Git/runtime observations run automatically.</p></section>`:''}${pluginOn('builds')&&!pluginOn('delivery')?builtImagesPanel()+(typeof artifactRetentionPanel==='function'?artifactRetentionPanel():''):''}`;
 }
+let branchState={product:'',feature:'',key:null,items:null,loading:false,error:''};
+function resetBranchState(){branchState={product:'',feature:'',key:null,items:null,loading:false,error:''};}
+function branchStateOpen(f){return !!f&&productID===f.product_id&&featureID()===f.id&&typeof graphChoice==='function'&&graphChoice(f.id).tab==='work'&&!featureLoading(f)&&!authExpired;}
+function branchStateOperations(f){
+ const ids=new Set(list(state.integrations).filter(i=>i.feature_id===f.id&&i.product_id===f.product_id).map(i=>i.id)),ops=Object.create(null);
+ for(const op of list(state.operations)){
+  if(op.kind!=='REFRESH_GIT'||op.status!=='SUCCEEDED'||!ids.has(op.integration_id))continue;
+  const at=String(op.finished_at||op.updated_at||op.created_at||'');
+  if(!ops[op.integration_id]||at>ops[op.integration_id].at||at===ops[op.integration_id].at&&String(op.id)>String(ops[op.integration_id].id))ops[op.integration_id]={id:op.id,at};
+ }
+ return ops;
+}
+function branchStateHasNewer(previous,current){
+ if(!previous)return true;
+ return Object.entries(current).some(([id,op])=>!previous[id]||op.at>previous[id].at||op.at===previous[id].at&&op.id!==previous[id].id);
+}
+function branchStateRead(f,force=false){
+ if(!branchStateOpen(f)||!list(state.integrations).some(i=>i.feature_id===f.id&&i.product_id===f.product_id))return;
+ if(branchState.product!==productID||branchState.feature!==f.id)resetBranchState();
+ const ops=branchStateOperations(f);
+ if(!force&&branchState.key&&!branchStateHasNewer(branchState.key.ops,ops))return;
+ const entry=branchState,key={ops};entry.product=productID;entry.feature=f.id;entry.key=key;entry.loading=true;entry.error='';
+ queueMicrotask(async()=>{
+  if(branchState!==entry||entry.key!==key||!branchStateOpen(f))return;
+  try{
+   const answer=await request(`/api/features/${encodeURIComponent(f.id)}/branch-state`,undefined,{cache:'no-store'});
+   if(branchState!==entry||entry.key!==key||!branchStateOpen(f))return;
+   if(!Array.isArray(answer?.items))throw new Error('Invalid branch state response.');
+   entry.items=answer.items;entry.error='';
+  }catch(error){
+   if(branchState!==entry||entry.key!==key||!branchStateOpen(f))return;
+   entry.error=error.message;
+  }finally{
+   if(branchState===entry&&entry.key===key&&branchStateOpen(f)){entry.loading=false;render(true);}
+  }
+ });
+}
+function syncBranchStateView(f){
+ if(!branchStateOpen(f)){
+  if(branchState.product!==productID||branchState.feature!==f?.id)resetBranchState();
+  else {branchState.key=null;branchState.loading=false;}
+ }else branchStateRead(f);
+}
+function refreshBranchState(){const f=selectedFeature();if(branchStateOpen(f))branchStateRead(f,true);}
+document.addEventListener('click',event=>{
+ if(!event.target.closest('[data-branch-state-retry]'))return;
+ const f=selectedFeature();if(branchStateOpen(f)){branchStateRead(f,true);render(true);}
+});
 function externalIntegrationPanel(integration){
- const observations=list(state.git_observations).filter(o=>o.integration_id===integration.id),allOperations=list(state.operations).filter(o=>o.integration_id===integration.id),operations=allOperations.filter(o=>!isBackgroundOperation(o)),prs=list(integration.pull_requests),lastGit=allOperations.filter(o=>o.kind==='REFRESH_GIT'&&o.status==='SUCCEEDED').sort((a,b)=>String(b.finished_at||b.updated_at).localeCompare(String(a.finished_at||a.updated_at)))[0];
- const branchHint=pluginOn('delivery')?'Merge requests of the Feature are on the Code tab.':'Merge requests of the Feature are on the Code tab.';
- return `<section class="external-integration">${externalScopePanel({integration:integration.id})}<h3>${pluginOn('delivery')?'Git & delivery':'Git'}</h3><div class="actions">${pluginOn('delivery')?button('deploy_integration','Build & deploy DEV',{integration:integration.id})+'<a href="#delivery">Environments, images & settings →</a>':''}<button data-provider-query="/api/integrations/${encodeURIComponent(integration.id)}/context" data-query-title="Integration provider context">Provider context</button></div><p class="hint">Branches, commits and merge requests are read automatically from the connected repositories. ${pluginOn('delivery')?'For deployment, explicitly bind a source using Edit step → Branches or select a captured revision. PR history does not select deployment source.':''}</p>${prs.length?`<div class="row"><h4>Linked pull requests (${prs.length})</h4><p class="meta">${lastGit?`Last Git observation: ${esc(date(lastGit.finished_at||lastGit.updated_at))}`:'Recorded references · background observation pending'}</p><div class="inline-list">${prs.map(p=>`<span>${typeof graphLink==='function'?graphLink(p.url,repositoryName(p.repository_id)+' #'+p.id):esc(repositoryName(p.repository_id)+' #'+p.id)} ${badge(p.status)}</span>`).join('')}</div></div>`:''}${observations.map(o=>`<div class="row"><div class="row-heading"><strong>${esc(o.branch)}</strong>${badge(o.status||'unknown')}</div><dl>${detail('Repository',repositoryName(o.repository_id))}${detail('Observed source head',o.head_commit)}${detail('Main head',o.main_commit)}</dl><p class="meta">${o.status==='known'||o.head_commit?`${esc(o.ahead)} ahead / ${esc(o.behind)}${o.behind_truncated?'+':''} behind · `:''}${esc(date(o.observed_at))}</p></div>`).join('')||`<p class="muted">${list(integration.branches).length?'The linked branch has not been checked yet. This happens automatically.':'No branch is linked to this Integration, so there is no branch state to show. '+branchHint}</p>`}${pluginOn('delivery')?operations.slice().reverse().map(op=>`<div class="row"><div class="row-heading"><strong>${esc(op.kind)} · ${esc(op.current_step||op.phase||'')}</strong><div>${badge(op.status)} ${op.deployment_state?badge(op.deployment_state):''}</div></div><p>${esc(op.detail||'')}</p><p class="meta">${esc(date(op.finished_at||op.created_at))}</p><dl>${detail('Artifact',op.artifact?JSON.stringify(op.artifact):'Not resolved')}${detail('Desired GitOps update',op.gitops_result?JSON.stringify(op.gitops_result):'Not recorded')}</dl><button data-provider-query="/api/operations/${encodeURIComponent(op.id)}" data-query-title="Operation evidence">Operation history</button></div>`).join(''):''}</section>`;
+ const observations=list(branchState.items).filter(o=>o.integration_id===integration.id),allOperations=list(state.operations).filter(o=>o.integration_id===integration.id),operations=allOperations.filter(o=>!isBackgroundOperation(o)),prs=list(integration.pull_requests),lastGit=allOperations.filter(o=>o.kind==='REFRESH_GIT'&&o.status==='SUCCEEDED').sort((a,b)=>String(b.finished_at||b.updated_at).localeCompare(String(a.finished_at||a.updated_at)))[0];
+ const branchStatus=branchState.error?`<p role="alert" class="error">${esc(branchState.error)} <button data-branch-state-retry>Retry</button></p>`:branchState.loading&&!branchState.items?'<p class="muted">Loading branch state…</p>':'';
+ const branchHint='Merge requests of the Feature are on the Code tab.';
+ return `<section class="external-integration">${externalScopePanel({integration:integration.id})}<h3>${pluginOn('delivery')?'Git & delivery':'Git'}</h3><div class="actions">${pluginOn('delivery')?button('deploy_integration','Build & deploy DEV',{integration:integration.id})+'<a href="#delivery">Environments, images & settings →</a>':''}<button data-provider-query="/api/integrations/${encodeURIComponent(integration.id)}/context" data-query-title="Integration provider context">Provider context</button></div><p class="hint">Branches, commits and merge requests are read automatically from the connected repositories. ${pluginOn('delivery')?'For deployment, explicitly bind a source using Edit step → Branches or select a captured revision. PR history does not select deployment source.':''}</p>${prs.length?`<div class="row"><h4>Linked pull requests (${prs.length})</h4><p class="meta">${lastGit?`Last Git observation: ${esc(date(lastGit.finished_at||lastGit.updated_at))}`:'Recorded references · background observation pending'}</p><div class="inline-list">${prs.map(p=>`<span>${typeof graphLink==='function'?graphLink(p.url,repositoryName(p.repository_id)+' #'+p.id):esc(repositoryName(p.repository_id)+' #'+p.id)} ${badge(p.status)}</span>`).join('')}</div></div>`:''}${branchStatus}${branchState.items||!branchState.loading&&!branchState.error?(observations.map(o=>`<div class="row"><div class="row-heading"><strong>${esc(o.branch)}</strong>${badge(o.status||'unknown')}</div><dl>${detail('Repository',repositoryName(o.repository_id))}${detail('Observed source head',o.head_commit)}${detail('Main head',o.main_commit)}</dl><p class="meta">${o.status==='known'||o.head_commit?`${esc(o.ahead)} ahead / ${esc(o.behind)}${o.behind_truncated?'+':''} behind · `:''}${esc(date(o.observed_at))}</p></div>`).join('')||`<p class="muted">${list(integration.branches).length?'The linked branch has not been checked yet. This happens automatically.':'No branch is linked to this Integration, so there is no branch state to show. '+branchHint}</p>`):''}${pluginOn('delivery')?operations.slice().reverse().map(op=>`<div class="row"><div class="row-heading"><strong>${esc(op.kind)} · ${esc(op.current_step||op.phase||'')}</strong><div>${badge(op.status)} ${op.deployment_state?badge(op.deployment_state):''}</div></div><p>${esc(op.detail||'')}</p><p class="meta">${esc(date(op.finished_at||op.created_at))}</p><dl>${detail('Artifact',op.artifact?JSON.stringify(op.artifact):'Not resolved')}${detail('Desired GitOps update',op.gitops_result?JSON.stringify(op.gitops_result):'Not recorded')}</dl><button data-provider-query="/api/operations/${encodeURIComponent(op.id)}" data-query-title="Operation evidence">Operation history</button></div>`).join(''):''}</section>`;
 }
 document.addEventListener('click',async e=>{const test=e.target.closest('[data-test-connection]');if(!test)return;test.disabled=true;try{const result=await request(`/api/connections/${encodeURIComponent(test.dataset.testConnection)}/test`,{});connectionTestResults.set(test.dataset.testConnection,result);render();notice('Connection test finished. Inspect the reported result.');}catch(error){notice(error.message,true);}finally{test.disabled=false;}});
 document.addEventListener('click',async e=>{
  const discover=e.target.closest('[data-discover-repositories]');if(!discover)return;const connectionID=discover.dataset.discoverRepositories;discover.disabled=true;
- try{const repositories=await request(`/api/connections/${encodeURIComponent(connectionID)}/repositories`);currentForm=null;$('#dialog-title').textContent='Accessible GitHub repositories';$('#form-help').textContent=pluginOn('delivery')?'Attach a repository to this product with its product-specific APPLICATION, LIBRARY, MIXED or GITOPS purpose.':'Attach a repository to this product with its APPLICATION, LIBRARY or MIXED purpose.';$('#fields').innerHTML=list(repositories).map(r=>`<article class="row"><h3>${esc(r.full_name)}</h3><p class="meta">${esc(r.default_branch)} · ${r.private?'Private':'Public'}</p>${button('import_repository','Attach repository',{connection:connectionID,'full-name':r.full_name,'default-branch':r.default_branch})}</article>`).join('')||'<p class="empty">The installation returned no accessible repositories. Check its repository access.</p>';$('#form-error').textContent='';$('#save').hidden=true;$('#dialog').showModal();}catch(error){notice(error.message,true);}finally{discover.disabled=false;}
+ try{const repositories=await request(`/api/connections/${encodeURIComponent(connectionID)}/repositories`);currentForm=null;$('#dialog-title').textContent='Accessible repositories';$('#form-help').textContent=pluginOn('delivery')?'Attach a repository to this product with its product-specific APPLICATION, LIBRARY, MIXED or GITOPS purpose.':'Attach a repository to this product with its APPLICATION, LIBRARY or MIXED purpose.';$('#fields').innerHTML=list(repositories).map(r=>`<article class="row"><h3>${esc(r.full_name)}</h3><p class="meta">${esc(r.default_branch)} · ${r.private?'Private':'Public'}</p>${button('import_repository','Attach repository',{connection:connectionID,'full-name':r.full_name,'default-branch':r.default_branch})}</article>`).join('')||'<p class="empty">The installation returned no accessible repositories. Check its repository access.</p>';$('#form-error').textContent='';$('#save').hidden=true;$('#dialog').showModal();}catch(error){notice(error.message,true);}finally{discover.disabled=false;}
 });
 
 const externalSystemFields=[field('name','External system name','text',true),field('description','Description','textarea'),field('team','Responsible team'),field('contact','Contact'),field('interfaces','Interfaces','lines'),field('contracts','Contracts / compatibility requirements','lines'),field('notes','Notes','textarea')];
