@@ -122,6 +122,28 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 	prs := []GraphPullRequest{}
 	mergeRequestRows := []domain.MergeRequestObservation{}
 	statusRows := []domain.CommitStatusObservation{}
+	statusSeen := map[string]bool{}
+	observeStatus := func(provider delivery.GitHost, binding *domain.RepositoryBinding, conn *domain.GitHubConnection, sha string) error {
+		observer, ok := provider.(delivery.CommitStatusObserver)
+		if !ok || sha == "" {
+			return nil
+		}
+		key := conn.ID + "/" + binding.RepositoryID + "/" + sha
+		if statusSeen[key] {
+			return nil
+		}
+		summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), sha)
+		if errors.Is(err, delivery.ErrNoStatusData) {
+			statusSeen[key] = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		statusSeen[key] = true
+		statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, time.Now().UTC()))
+		return nil
+	}
 	if len(in.PullRequests) > 0 {
 		for _, pr := range in.PullRequests {
 			binding := repositoryBinding(&st, pr.RepositoryID)
@@ -153,17 +175,9 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 				return s.finish(ctx, op, token, "FAILED", "incomplete or mismatched pull request observation", nil)
 			}
 			prs = append(prs, GraphPullRequest{ID: pr.ID, URL: pr.URL, RepositoryID: pr.RepositoryID, Title: v.Title, Status: v.State, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: v.MergeSHA, CreatedAt: gitTime(v.CreatedAt), MergedAt: gitTime(v.MergedAt), ObservedAt: gitTime(time.Now().UTC()), Evidence: "provider"})
-			_, kind, _ := gitConnectionKind(conn.Config)
-			if kind.Git != nil && kind.Git.MergeRequestRows {
-				row := mergeRequestSnapshot(st, *in, *binding, conn, v, time.Now().UTC())
-				mergeRequestRows = append(mergeRequestRows, row)
-			}
-			if observer, ok := provider.(delivery.CommitStatusObserver); ok && v.HeadSHA != "" {
-				summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), v.HeadSHA)
-				if err != nil {
-					return s.finish(ctx, op, token, "FAILED", "merge request status observation failed: "+err.Error(), nil)
-				}
-				statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, time.Now().UTC()))
+			mergeRequestRows = append(mergeRequestRows, mergeRequestSnapshot(st, *in, *binding, conn, v, time.Now().UTC()))
+			if err := observeStatus(provider, binding, conn, v.HeadSHA); err != nil {
+				return s.finish(ctx, op, token, "FAILED", "merge request status observation failed: "+err.Error(), nil)
 			}
 		}
 	}
@@ -229,12 +243,8 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		}
 		now := time.Now().UTC()
 		observations = append(observations, domain.GitObservation{Commits: comparison.Commits, Meta: domain.Meta{ID: id(), ProductID: in.ProductID, FeatureID: in.FeatureID, Actor: "worker", CreatedAt: now, UpdatedAt: now}, IntegrationID: in.ID, RepositoryID: b.RepositoryID, Branch: b.Name, HeadCommit: head, MainCommit: main, Ahead: comparison.Ahead, Behind: comparison.Behind, BehindTruncated: comparison.BehindTruncated, Status: comparison.Status, ObservedAt: now})
-		if observer, ok := provider.(delivery.CommitStatusObserver); ok {
-			summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), head)
-			if err != nil {
-				return s.finish(ctx, op, token, "FAILED", "branch status observation failed: "+err.Error(), nil)
-			}
-			statusRows = append(statusRows, commitStatusSnapshot(st, *in, *binding, conn, summary, now))
+		if err := observeStatus(provider, binding, conn, head); err != nil {
+			return s.finish(ctx, op, token, "FAILED", "branch status observation failed: "+err.Error(), nil)
 		}
 	}
 	if readCount == 0 && offError != nil {
@@ -354,7 +364,12 @@ func mergeRequestRow(meta domain.Meta, integrationID, registryID string, b domai
 	if !strings.EqualFold(v.State, "merged") {
 		mergeSHA = ""
 	}
-	row := domain.MergeRequestObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, IID: v.Number, URL: v.URL, Title: v.Title, State: v.State, Draft: v.Draft, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: mergeSHA, Author: v.Author, MergedBy: v.MergedBy, ProviderCreatedAt: v.CreatedAt, ProviderUpdatedAt: v.UpdatedAt, ProviderMergedAt: v.MergedAt, ApprovalState: v.ApprovalState, ApprovalsCount: v.ApprovalsCount, Approvers: append([]string(nil), v.Approvers...), ObservedAt: now, LastSeenAt: now}
+	state := strings.ToLower(v.State)
+	draft := v.Draft || state == "draft"
+	if state == "draft" {
+		state = "open"
+	}
+	row := domain.MergeRequestObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: b.RepositoryID, RegisteredRepositoryID: registryID, ConnectionRef: c.ID, ProviderBaseURL: c.Config.APIURL, IID: v.Number, URL: v.URL, Title: v.Title, State: state, Draft: draft, SourceBranch: v.Head, TargetBranch: v.Base, HeadSHA: v.HeadSHA, MergeSHA: mergeSHA, Author: v.Author, MergedBy: v.MergedBy, ProviderCreatedAt: v.CreatedAt, ProviderUpdatedAt: v.UpdatedAt, ProviderMergedAt: v.MergedAt, ApprovalState: v.ApprovalState, ApprovalsCount: v.ApprovalsCount, Approvers: append([]string(nil), v.Approvers...), ObservedAt: now, LastSeenAt: now}
 	row.ContentHash = snapshotHash(struct {
 		IID                                           int
 		URL, Title, State                             string

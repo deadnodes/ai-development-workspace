@@ -53,10 +53,17 @@ type cachedToken struct {
 	value   string
 	expires time.Time
 }
+type ratePause struct {
+	until time.Time
+	err   *delivery.RateLimitError
+}
+type installationContextKey struct{}
 type Provider struct {
 	client      *http.Client
 	mu          sync.Mutex
 	tokens      map[string]cachedToken
+	rateMu      sync.Mutex
+	ratePauses  map[string]ratePause
 	now         func() time.Time
 	registryURL string
 }
@@ -71,7 +78,59 @@ func NewWithClient(client *http.Client) *Provider {
 	copy := *client
 	copy.Timeout = 30 * time.Second
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Provider{client: &copy, tokens: map[string]cachedToken{}, now: time.Now, registryURL: "https://ghcr.io"}
+	return &Provider{client: &copy, tokens: map[string]cachedToken{}, ratePauses: map[string]ratePause{}, now: time.Now, registryURL: "https://ghcr.io"}
+}
+
+func installationKey(base string, id int64) string { return base + "|" + strconv.FormatInt(id, 10) }
+func installationContext(ctx context.Context, base string, id int64) context.Context {
+	return context.WithValue(ctx, installationContextKey{}, installationKey(base, id))
+}
+
+func (p *Provider) paused(key string) error {
+	if key == "" {
+		return nil
+	}
+	now := p.now()
+	p.rateMu.Lock()
+	defer p.rateMu.Unlock()
+	if pause := p.ratePauses[key]; pause.err != nil && now.Before(pause.until) {
+		return &delivery.RateLimitError{RetryAfter: pause.until.Sub(now), Err: pause.err.Err}
+	}
+	delete(p.ratePauses, key)
+	return nil
+}
+
+func (p *Provider) rateLimit(key string, header http.Header, err error) error {
+	if key == "" || err == nil {
+		return err
+	}
+	var api *APIError
+	if !errors.As(err, &api) || api.Status != 429 && !(api.Status == 403 && (header.Get("Retry-After") != "" || header.Get("X-RateLimit-Remaining") == "0")) {
+		return err
+	}
+	now := p.now()
+	wait := time.Minute
+	parsed := false
+	if value := header.Get("Retry-After"); value != "" {
+		if seconds, parseErr := strconv.ParseFloat(value, 64); parseErr == nil {
+			wait = time.Duration(seconds * float64(time.Second))
+			parsed = true
+		} else if at, parseErr := http.ParseTime(value); parseErr == nil {
+			wait = at.Sub(now)
+			parsed = true
+		}
+	}
+	if !parsed {
+		if reset, parseErr := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); parseErr == nil {
+			wait = time.Unix(reset, 0).Sub(now)
+		}
+	}
+	wait = min(max(wait, time.Second), time.Hour)
+	limited := &delivery.RateLimitError{RetryAfter: wait, Err: err}
+	p.rateMu.Lock()
+	p.ratePauses[key] = ratePause{until: now.Add(wait), err: limited}
+	p.rateMu.Unlock()
+	return limited
 }
 
 func secret(ref string) ([]byte, error) {
@@ -185,6 +244,10 @@ func jwt(c delivery.Connection, now time.Time) (string, error) {
 	return input + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 func (p *Provider) do(ctx context.Context, method, target, auth string, input any) ([]byte, http.Header, int, error) {
+	key, _ := ctx.Value(installationContextKey{}).(string)
+	if err := p.paused(key); err != nil {
+		return nil, nil, 0, err
+	}
 	var body io.Reader
 	if input != nil {
 		b, e := json.Marshal(input)
@@ -211,12 +274,12 @@ func (p *Provider) do(ctx context.Context, method, target, auth string, input an
 		return nil, nil, 0, errors.New("provider request failed or timed out")
 	}
 	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, res.Header, res.StatusCode, p.rateLimit(key, res.Header, &APIError{Status: res.StatusCode, Operation: method})
+	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, 8<<20+1))
 	if e != nil || len(b) > 8<<20 {
 		return nil, nil, res.StatusCode, errors.New("provider response unreadable or oversized")
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return b, res.Header, res.StatusCode, &APIError{Status: res.StatusCode, Operation: method}
 	}
 	return b, res.Header, res.StatusCode, nil
 }
@@ -226,8 +289,12 @@ func (p *Provider) token(ctx context.Context, c delivery.Connection) (string, er
 		return "", e
 	}
 	key := fmt.Sprintf("%s|%d|%d|%s", base, c.AppID, c.InstallationID, c.PrivateKeyRef)
+	rateKey := installationKey(base, c.InstallationID)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.paused(rateKey); err != nil {
+		return "", err
+	}
 	if t := p.tokens[key]; t.value != "" && t.expires.After(p.now().Add(time.Minute)) {
 		return t.value, nil
 	}
@@ -238,7 +305,7 @@ func (p *Provider) token(ctx context.Context, c delivery.Connection) (string, er
 	if e != nil {
 		return "", e
 	}
-	b, _, _, e := p.do(ctx, http.MethodPost, base+"/app/installations/"+strconv.FormatInt(c.InstallationID, 10)+"/access_tokens", signed, map[string]any{})
+	b, _, _, e := p.do(installationContext(ctx, base, c.InstallationID), http.MethodPost, base+"/app/installations/"+strconv.FormatInt(c.InstallationID, 10)+"/access_tokens", signed, map[string]any{})
 	if e != nil {
 		return "", e
 	}
@@ -264,7 +331,7 @@ func (p *Provider) request(ctx context.Context, c delivery.Connection, method, p
 	if e != nil {
 		return e
 	}
-	b, _, _, e := p.do(ctx, method, base+path, token, input)
+	b, _, _, e := p.do(installationContext(ctx, base, c.InstallationID), method, base+path, token, input)
 	if e != nil {
 		return e
 	}

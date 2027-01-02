@@ -104,8 +104,6 @@ type ConnectionKind struct {
 type GitRules struct {
 	ValidName func(delivery.Connection, string) bool
 	WebURL    func(delivery.Connection, string, string) string
-	// GitHub history follows when its client reads author and merger identity.
-	MergeRequestRows bool
 }
 
 type Action struct {

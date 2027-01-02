@@ -235,7 +235,7 @@ func TestNativeAdmissionReopenReplayRestoreAndPR(t *testing.T) {
 				t.Fatal("conflict accepted")
 			}
 			pr := &fakeGitOpsPR{fakeDelivery: &fakeDelivery{}}
-			f.s.provider = pr
+			setGitHubProvider(f.s, pr)
 			exec(t, f.s, domain.Command{Action: "configure_environment", ProductID: "p", Data: map[string]any{"environment_id": "dev", "application_id": "component", "purpose": "DEV", "connection_id": "conn", "repository_id": "gitops", "ref": "main", "path": "app.yaml", "image_field": "spec.values.image.repository", "digest_field": "spec.values.image.tag", "allow_deploy": true, "gitops_mode": "PR"}})
 			c := deployCommand()
 			c.Action = "deploy_existing_artifact"

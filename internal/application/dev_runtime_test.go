@@ -262,7 +262,7 @@ func devRuntimeFixture(t *testing.T, kind string, multi bool, endpoint ...string
 	if multi {
 		provider.head = strings.Repeat("b", 40)
 	}
-	f.s.provider = provider
+	setGitHubProvider(f.s, provider)
 	v, e := f.s.Execute(context.Background(), c)
 	if e != nil {
 		t.Fatal(e)

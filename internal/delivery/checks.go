@@ -2,8 +2,36 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+var ErrNoStatusData = errors.New("no commit status data available")
+
+func AggregateStatus(states []string) string {
+	contains := func(want string) bool {
+		for _, state := range states {
+			if state == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, state := range []string{"failed", "running", "pending", "unknown", "canceled", "passed"} {
+		if contains(state) {
+			return state
+		}
+	}
+	if len(states) > 0 && contains("skipped") {
+		for _, state := range states {
+			if state != "skipped" {
+				return "unknown"
+			}
+		}
+		return "skipped"
+	}
+	return "unknown"
+}
 
 // CommitStatusObserver reads bounded pipeline and commit status summaries for an exact SHA.
 type CommitStatusObserver interface {

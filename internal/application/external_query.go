@@ -842,7 +842,7 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			if (!deliveryOn && (delivery.OperationKind(op.Kind) || domain.IsRestorationOperation(op))) || (!builds && (op.Kind == domain.WorkerOperationKind || op.Kind == domain.RegistryObserveOperationKind || op.Kind == "CHECK_PUBLICATION")) {
 				continue
 			}
-			if op.Status == "FAILED" && refreshGitHostOff(&st, op) {
+			if op.ProductID == id && op.Status == "FAILED" && refreshGitHostOff(&st, op) {
 				continue
 			}
 			if op.Kind == "REFRESH_REPOSITORY_GIT" {

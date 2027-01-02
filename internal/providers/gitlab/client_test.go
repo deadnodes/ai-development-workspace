@@ -626,7 +626,7 @@ func TestAggregateStatusPrecedence(t *testing.T) {
 		{[]string{"skipped", "passed"}, "passed"},
 		{nil, "unknown"},
 	} {
-		if got := aggregateStatus(tc.states); got != tc.want {
+		if got := delivery.AggregateStatus(tc.states); got != tc.want {
 			t.Errorf("aggregateStatus(%v)=%q want %q", tc.states, got, tc.want)
 		}
 	}

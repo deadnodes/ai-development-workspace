@@ -30,7 +30,7 @@ func TestGitOpsPRWaitsForMergeAndExactDigest(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s, m, base := externalFixture(t)
 			f := &fakeGitOpsPR{fakeDelivery: base}
-			s.provider = f
+			setGitHubProvider(s, f)
 			exec(t, s, domain.Command{Action: "configure_environment", ProductID: "p", Data: map[string]any{"environment_id": "dev", "application_id": "component", "purpose": "DEV", "connection_id": "conn", "repository_id": "gitops", "ref": "main", "path": "app.yaml", "image_field": "spec.values.image.repository", "digest_field": "spec.values.image.tag", "allow_deploy": true, "gitops_mode": "PR"}})
 			exec(t, s, deployCommand())
 			for n := 0; n < 10 && m.state.Operations[0].Phase != "WAIT_GITOPS_PR"; n++ {

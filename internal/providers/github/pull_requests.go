@@ -25,9 +25,17 @@ func (p *Provider) ObservePullRequest(ctx context.Context, c delivery.Connection
 		Draft     bool      `json:"draft"`
 		Merged    bool      `json:"merged"`
 		MergeSHA  string    `json:"merge_commit_sha"`
+		Body      *string   `json:"body"`
 		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
 		MergedAt  time.Time `json:"merged_at"`
-		Head      struct {
+		User      *struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		MergedBy *struct {
+			Login string `json:"login"`
+		} `json:"merged_by"`
+		Head struct {
 			Ref  string `json:"ref"`
 			SHA  string `json:"sha"`
 			Repo struct {
@@ -59,5 +67,15 @@ func (p *Provider) ObservePullRequest(ctx context.Context, c delivery.Connection
 	if state != "DRAFT" && state != "OPEN" && state != "CLOSED" && state != "MERGED" {
 		return out, fmt.Errorf("unknown pull request state")
 	}
-	return delivery.PullRequestObservation{Number: pr.Number, BaseRepositoryID: pr.Base.Repo.ID, HeadRepositoryID: pr.Head.Repo.ID, URL: pr.URL, Title: pr.Title, State: state, Head: pr.Head.Ref, Base: pr.Base.Ref, HeadSHA: pr.Head.SHA, MergeSHA: pr.MergeSHA, CreatedAt: pr.CreatedAt, MergedAt: pr.MergedAt}, nil
+	out = delivery.PullRequestObservation{Number: pr.Number, BaseRepositoryID: pr.Base.Repo.ID, HeadRepositoryID: pr.Head.Repo.ID, URL: pr.URL, Title: pr.Title, State: state, Head: pr.Head.Ref, Base: pr.Base.Ref, HeadSHA: pr.Head.SHA, MergeSHA: pr.MergeSHA, CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt, MergedAt: pr.MergedAt, Draft: pr.Draft, ApprovalState: "unknown"}
+	if pr.User != nil {
+		out.Author = pr.User.Login
+	}
+	if pr.MergedBy != nil {
+		out.MergedBy = pr.MergedBy.Login
+	}
+	if pr.Body != nil {
+		out.Description = *pr.Body
+	}
+	return out, nil
 }

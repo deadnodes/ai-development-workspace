@@ -418,6 +418,9 @@ func featureGraphForContext(ctx context.Context, st domain.State, id string) (*F
 			if latest != nil {
 				pr.URL = latest.URL
 				pr.Status = strings.ToUpper(latest.State)
+				if latest.State == "open" && latest.Draft {
+					pr.Status = "DRAFT"
+				}
 				pr.Title = latest.Title
 				pr.Draft = latest.Draft
 				pr.ApprovalState = latest.ApprovalState

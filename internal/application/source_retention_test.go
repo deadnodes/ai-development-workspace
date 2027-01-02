@@ -55,7 +55,7 @@ func retentionFlowFixture(t *testing.T) (*Service, *memoryStore, *retentionFlowP
 	t.Helper()
 	s, m, f := featurePatchFixture(t)
 	p := &retentionFlowProvider{fakeFlow: f}
-	s.provider = p
+	setGitHubProvider(s, p)
 	parent := exec(t, s, domain.Command{Action: "reconcile_composition", ID: "baseline"}).(domain.ExternalOperation)
 	return s, m, p, parent.ID
 }
@@ -354,7 +354,7 @@ func TestSourceRetentionNativeAuthorityChangesDuringIO(t *testing.T) {
 			t.Run(kind+"/"+boundary, func(t *testing.T) {
 				f, parent, fake := compositionAuthorityFixture(t, kind)
 				p := &retentionFlowProvider{fakeFlow: fake}
-				f.s.provider = p
+				setGitHubProvider(f.s, p)
 				if boundary == "queue" {
 					for range 5 {
 						nativeTick(t, f)

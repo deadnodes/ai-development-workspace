@@ -722,7 +722,7 @@ func TestDevBaselineIncludesUntouchedApplication(t *testing.T) {
 			}
 			hold := v.(domain.ExternalOperation)
 			p := &devActivationProvider{mainCandidateProvider: source}
-			f.s.provider = p
+			setGitHubProvider(f.s, p)
 			capture := prepareActivationFixtureBaseline(t, f, p, hold)
 			if len(capture.DevBaseline.Components) != 2 || len(hold.DevReservation.Targets) != 1 {
 				t.Fatal("untouched baseline application not captured independently of candidate")

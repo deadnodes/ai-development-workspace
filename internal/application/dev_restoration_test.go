@@ -385,7 +385,7 @@ func TestDevRestorationCompleteThreeComponentBaselineIncludesUntouchedC(t *testi
 			}
 			hold := v.(domain.ExternalOperation)
 			p := &devActivationProvider{mainCandidateProvider: source}
-			f.s.provider = p
+			setGitHubProvider(f.s, p)
 			prepareActivationFixtureBaseline(t, f, p, hold)
 			request := restorationCommand(t, f, "request_candidate_dev_restoration", hold.ID, "restore-three-originals-v1")
 			v, e = f.s.Execute(ctx, request)
