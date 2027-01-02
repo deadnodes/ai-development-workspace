@@ -98,6 +98,10 @@ func run() error {
 			return errors.New("--data selects SQLite; unset DATABASE_URL to use it")
 		}
 	}
+	profilePort, err := pprofPort()
+	if err != nil {
+		return err
+	}
 	if addr == "" {
 		addr = "127.0.0.1:8090"
 	}
@@ -444,6 +448,8 @@ func run() error {
 	}()
 	defer func() { stop(); <-workerDone }()
 	server := &http.Server{Addr: addr, Handler: transport.New(service, transport.Options{LocalAdmin: localAdmin, RuntimeReporterToken: reporterToken, RuntimeReporterScope: os.Getenv("RCP_RUNTIME_REPORTER_SCOPE"), ProdPromoterKeys: promoterOptions.keys, ProdPromoterIssuer: promoterOptions.issuer, ProdPromoterAudience: promoterOptions.audience, ProdPromoterSubject: promoterOptions.subject, ProdPromoterScope: promoterOptions.scope, Auth: authManager, Workers: workers, Token: os.Getenv("RC_TOKEN"), AllowedHosts: strings.FieldsFunc(os.Getenv("ALLOWED_HOSTS"), func(r rune) bool { return r == ',' || r == ' ' })}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	stopProfile := startPprof(profilePort)
+	defer stopProfile()
 	done := make(chan error, 1)
 	go func() { slog.Info("release-control listening", "address", addr); done <- server.ListenAndServe() }()
 	select {

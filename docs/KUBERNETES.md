@@ -144,6 +144,8 @@ kubectl --context "$RCP_CONTEXT" -n "$RCP_NAMESPACE" rollout restart deployment/
 
 Probes проверяют `/healthz` с `Host: localhost`, чтобы пройти host allowlist. Это HTTP/process health после начального подключения к БД, не непрерывная проверка PostgreSQL или worker progress. Проверяй операции через `get_operation` и `get_attention_required`. Для legacy local-режима оператор обязан задать непустой RC_TOKEN: необязательный ключ Secret сам по себе этого не гарантирует. В oidc-режиме доступ проверяет OIDC/agent authorization; RC_TOKEN не нужен и не даёт обхода этой проверки.
 
+Для локального профилирования задай `RCP_PPROF_PORT=6060` в окружении контейнера и перезапусти Pod. Порт доступен только внутри Pod (через `kubectl --context "$RCP_CONTEXT" -n "$RCP_NAMESPACE" port-forward pod/POD_NAME 6060:6060`): сними heap через `curl -o heap.pb.gz http://127.0.0.1:6060/debug/pprof/heap` и 30-секундный CPU-профиль через `curl -o cpu.pb.gz 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'`. Профили могут содержать данные из памяти процесса; храни их соответственно.
+
 Манифесты можно рендерить офлайн через `kubectl kustomize deploy/kubernetes`. Реальный rollout требует вашего image, БД, credentials и выбранного кластера; успешный render не равен успешному deployment.
 
 Справка: [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), [HTTP probes и Host header](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/).
