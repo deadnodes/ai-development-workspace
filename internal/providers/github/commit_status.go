@@ -17,6 +17,8 @@ type statusEntry struct {
 	suite int64
 }
 
+func (e statusEntry) open() bool { return e.item.Status == "pending" || e.item.Status == "running" }
+
 func checkState(status, conclusion string) string {
 	switch status {
 	case "queued", "waiting", "requested", "pending":
@@ -136,6 +138,10 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
+		// Unfinished checks come first: the limit below must not cut them off.
+		if a.open() != b.open() {
+			return a.open()
+		}
 		if a.item.Name != b.item.Name {
 			return a.item.Name < b.item.Name
 		}

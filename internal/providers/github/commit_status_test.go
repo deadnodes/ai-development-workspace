@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -338,5 +339,23 @@ func TestCommitStatusKeepsEqualNamesApart(t *testing.T) {
 				t.Fatalf("summary=%+v err=%v", got, err)
 			}
 		})
+	}
+}
+
+func TestCommitStatusLimitKeepsUnfinishedChecks(t *testing.T) {
+	runs := []any{}
+	for id := 1; id <= 50; id++ {
+		runs = append(runs, map[string]any{"id": id, "name": fmt.Sprintf("check-%02d", id), "status": "completed", "conclusion": "failure"})
+	}
+	p, c := statusFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "statuses": []any{map[string]any{"id": 99, "context": "zzz", "state": "pending"}}})
+	})
+	got, err := p.CommitStatus(context.Background(), c, "owner/repo", strings.Repeat("a", 40))
+	if err != nil || got.State != "failed" || len(got.Statuses) != 50 || got.Statuses[0].Name != "zzz" {
+		t.Fatalf("state=%s items=%d first=%+v err=%v", got.State, len(got.Statuses), got.Statuses[0], err)
 	}
 }
