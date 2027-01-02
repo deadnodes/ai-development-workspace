@@ -4348,6 +4348,28 @@ Return the JSON Schema for execute commands.
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
+### `GET /api/state` — http_route
+
+List every visible Feature with its ID, title and status.
+
+**When:** Use to see what exists and what is finished in one call; use get_state for Products, Integrations and paging.
+
+**Inputs:**
+
+- `(none)` (none, optional): This operation accepts no caller-supplied inputs.
+
+**Output:** features with id, title (at most 256 bytes) and status, where completed means finished; truncated is true when more than 5000 exist.
+
+**Errors:**
+
+- `HTTP_ERROR`: "state changed while it was read" (409) when records changed during the read; retry.
+
+**Example:** `GET /api/state`
+
+**Related:** `GET /api/schema`, `get_state`
+
+**Authority:** Read-only list; recorded status does not prove readiness or release.
+
 ### `GET /api/statuses` — http_route
 
 Return domain status catalogs.

@@ -151,7 +151,7 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			} {
 				call(args, true)
 			}
-			// The unbounded state export is gone; authorized callers get 404, not history.
+			// GET /api/state lists every Feature, and only its id, title and status.
 			response, err := http.Get(server.URL + "/api/state")
 			if err != nil {
 				t.Fatal(err)
@@ -161,8 +161,19 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.StatusCode != http.StatusNotFound || len(body) > 1<<10 {
-				t.Fatalf("full HTTP snapshot is served again: %d, %d bytes", response.StatusCode, len(body))
+			var summary struct {
+				Features  []map[string]string `json:"features"`
+				Truncated bool                `json:"truncated"`
+			}
+			if err := json.Unmarshal(body, &summary); err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("state summary: %d %v", response.StatusCode, err)
+			}
+			if len(summary.Features) != 121 || summary.Truncated || len(body) > 64<<10 || strings.Contains(string(body), "PRIVATE_") {
+				t.Fatalf("state summary: %d features, %d bytes, truncated=%v", len(summary.Features), len(body), summary.Truncated)
+			}
+			last := summary.Features[120]
+			if len(last) != 3 || last["id"] != "foreign" || last["title"] != "FOREIGN_FEATURE" || last["status"] != "planned" {
+				t.Fatalf("state summary item: %v", last)
 			}
 		})
 	}

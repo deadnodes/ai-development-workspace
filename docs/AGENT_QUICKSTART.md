@@ -148,7 +148,7 @@ Merge requests подключённых GitLab-репозиториев запи
 
 ## 3. API вместо MCP
 
-Схема команд: `GET /api/schema`. Навигация: `POST /api/tools/get_state` с теми же аргументами, что у MCP `get_state` (`{}` — список Products). Полного экспорта состояния одним GET нет: для архива используй [backup](BACKUP.md). Контекст: `GET /api/features/{id}/context`.
+Схема команд: `GET /api/schema`. Все Features одним списком (ID, название, статус): `GET /api/state`. Навигация: `POST /api/tools/get_state` с теми же аргументами, что у MCP `get_state` (`{}` — список Products). Полного экспорта одним GET нет: для архива используй [backup](BACKUP.md). Контекст: `GET /api/features/{id}/context`.
 
 Тот же JSON, что принимает MCP `execute`, отправляется в `POST /api/commands`:
 

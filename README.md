@@ -68,6 +68,7 @@ curl --fail http://127.0.0.1:8090/healthz
 
 - UI: `http://127.0.0.1:8090`
 - MCP: `http://127.0.0.1:8090/mcp` (Streamable HTTP)
+- API state: `GET /api/state` lists every Feature with its ID, title and status
 - API navigation: `POST /api/tools/get_state` with `{}` (the same bounded query as MCP `get_state`)
 - Command schemas: `GET /api/schema`
 - Commands: `POST /api/commands`

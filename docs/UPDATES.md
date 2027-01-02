@@ -94,7 +94,7 @@ curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" \
 
 This view shows only Products visible to the credential and recent Operations. If
 `truncated` contains `operations`, an older active Operation may be missing.
-Repository-wide Git scans (`REFRESH_REPOSITORY_GIT`) are never listed; they only read.
+Git refreshes (`REFRESH_GIT`, `REFRESH_REPOSITORY_GIT`) are not listed here; they only read.
 
 List IDs with MCP `get_state {}` and `get_state {"product_id":"…"}`, following
 `pagination.next_cursor`. Over HTTP send the same arguments to
