@@ -166,12 +166,15 @@ func executionEventCursor(event domain.ExecutionEvent) string {
 }
 
 func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
-	if name == "list_supervisor_orchestrators" {
-		return s.listSupervisorOrchestrators(ctx, id)
-	}
 	switch name {
 	case "list_questions", "get_question", "get_dependency_graph", "next_work", "status_overview":
 		return s.queryWork(ctx, name, id)
+	case "list_execution_events":
+		return s.listExecutionEvents(ctx, id)
+	case "list_executions":
+		return s.listExecutions(ctx, id)
+	case "list_supervisor_orchestrators":
+		return s.listSupervisorOrchestrators(ctx, id)
 	}
 	if name == "list_branches" {
 		return s.listBranches(ctx, id)
@@ -260,99 +263,6 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 			}
 		}
 		return nil, missing("execution_group", id)
-	case "list_execution_events":
-		var options struct {
-			Cursor         string `json:"cursor"`
-			Type           string `json:"type"`
-			Limit          int    `json:"limit"`
-			UnresolvedOnly bool   `json:"unresolved_only"`
-			DueOnly        bool   `json:"due_only"`
-		}
-		productID := id
-		if strings.HasPrefix(id, "{") {
-			var envelope struct {
-				ProductID      string `json:"product_id"`
-				Cursor         string `json:"cursor"`
-				Type           string `json:"type"`
-				Limit          int    `json:"limit"`
-				UnresolvedOnly bool   `json:"unresolved_only"`
-				DueOnly        bool   `json:"due_only"`
-			}
-			if err := json.Unmarshal([]byte(id), &envelope); err != nil {
-				return nil, invalid("invalid event query")
-			}
-			productID = envelope.ProductID
-			options.Cursor = envelope.Cursor
-			options.Type = envelope.Type
-			options.Limit = envelope.Limit
-			options.UnresolvedOnly = envelope.UnresolvedOnly
-			options.DueOnly = envelope.DueOnly
-		}
-		if !productExists(&st, productID) {
-			return nil, missing("product", productID)
-		}
-		if options.Limit < 0 || options.Limit > 100 {
-			return nil, invalid("limit must be between 1 and 100")
-		}
-		if options.Limit == 0 {
-			options.Limit = 100
-		}
-		items := []domain.ExecutionEvent{}
-		product := productByID(st, productID)
-		now := time.Now().UTC()
-		var cursorTime time.Time
-		var cursorID string
-		if options.Cursor != "" {
-			var ok bool
-			cursorTime, cursorID, ok = parseExecutionEventCursor(options.Cursor)
-			if !ok {
-				return nil, invalid("invalid cursor")
-			}
-		}
-		for _, ev := range st.ExecutionEvents {
-			if ev.ProductID != productID {
-				continue
-			}
-			if options.Type != "" && ev.Type != options.Type {
-				continue
-			}
-			if !executionEventVisibleTo(ctx, &st, ev) {
-				continue
-			}
-			if options.UnresolvedOnly && ev.Resolution.ResolvedAt != nil {
-				continue
-			}
-			if options.Cursor != "" && (ev.CreatedAt.Before(cursorTime) || ev.CreatedAt.Equal(cursorTime) && ev.ID <= cursorID) {
-				continue
-			}
-			if options.DueOnly && (ev.Resolution.ResolvedAt != nil || ev.Delivery.Terminal || now.Before(ev.Delivery.NextAttemptAt) || !groupWakeCurrent(&authoritative, ev) || (domain.IsGroupIdleEvent(ev.Type) && !groupIdleEventCurrent(&authoritative, ev, now))) {
-				continue
-			}
-			ev.OrchestratorSkill = ""
-			ev.GroupIdleEpisode = ""
-			if product != nil && product.AgentRoles != nil {
-				ev.OrchestratorSkill = product.AgentRoles.OrchestratorSkill
-			}
-			items = append(items, ev)
-		}
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-				return items[i].ID < items[j].ID
-			}
-			return items[i].CreatedAt.Before(items[j].CreatedAt)
-		})
-		return executionEventPage(items, options.Limit, options.DueOnly)
-	case "list_executions":
-		if !productExists(&st, id) {
-			return nil, missing("product", id)
-		}
-		items := []domain.IntegrationExecution{}
-		for _, ex := range st.IntegrationExecutions {
-			if ex.ProductID == id {
-				items = append(items, ex)
-			}
-		}
-		return items, nil
 	case "get_intelligence_task":
 		return s.intelligenceQuery(&st, id)
 	case "get_feature_graph":
@@ -937,44 +847,6 @@ func (s *Service) Query(ctx context.Context, name, id string) (any, error) {
 		return items, nil
 	}
 	return nil, invalid("unknown query")
-}
-
-// listSupervisorOrchestrators returns only targets visible to this caller for
-// one Product. User registrations are intentionally omitted from general State
-// snapshots, so this narrowly scoped query projects the caller's own record.
-func (s *Service) listSupervisorOrchestrators(ctx context.Context, productID string) (any, error) {
-	if productID == "" {
-		return nil, invalid("product_id required")
-	}
-	if err := authorize(ctx, "read", productID); err != nil {
-		return nil, err
-	}
-	authoritative, err := s.readDerivedState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	visible, err := scopedState(ctx, authoritative)
-	if err != nil {
-		return nil, err
-	}
-	productVisible := slices.ContainsFunc(visible.Products, func(product domain.Product) bool { return product.ID == productID })
-	if !productVisible {
-		return nil, missing("product", productID)
-	}
-	items := make([]domain.ExecutionHarness, 0)
-	for _, group := range visible.ExecutionGroups {
-		if group.ProductID == productID && group.ClosedAt == nil && group.OrchestratorHarness.Kind != "" && groupIdleOwnerVisible(ctx, group.Owner) {
-			items = append(items, group.OrchestratorHarness)
-		}
-	}
-	user := workUser(ctx)
-	for _, registration := range authoritative.UserOrchestrators {
-		if registration.UnregisteredAt == nil && (registration.UserID == user || workUserMatches(ctx, registration.UserID)) &&
-			(registration.ProductID == productID || registration.ProductID == "") && registrationVisible(&authoritative, registration, productID) {
-			items = append(items, registration.Harness)
-		}
-	}
-	return map[string]any{"items": items}, nil
 }
 
 func (s *Service) listBranches(ctx context.Context, repositoryID string) (any, error) {
