@@ -103,7 +103,8 @@ async function request(path, body, options={}) {
 }
 function notice(message,error=false){$('#notice').textContent=message;$('#notice').className=error?'error':'';}
 let statusMetadata={catalog:{},transitions:{}};
-let refreshInFlight=0;
+let refreshInFlight=0,liveEpoch=0,liveETag='';
+function invalidateLive(){liveEpoch++;liveETag='';}
 let refreshAllInFlight=false;
 function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions","settings"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
 async function refresh(){
@@ -111,8 +112,8 @@ async function refresh(){
  if(typeof invalidateOwnerWorkGraphs==='function')invalidateOwnerWorkGraphs();
  if(typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
  if(authExpired){await loadIdentity();if(authExpired)return;}
- if(typeof invalidateLive==='function')invalidateLive();
- const ticket=typeof liveEpoch==='number'?liveEpoch:null;let loaded=false;refreshInFlight++;
+ invalidateLive();
+ const ticket=liveEpoch;let loaded=false;refreshInFlight++;
  try{
   let requestedPluginScope='';
   const waitForPlugins=scope=>{
@@ -120,28 +121,28 @@ async function refresh(){
    requestedPluginScope=scope;
    const read=refreshPlugins(false),readTicket=pluginRead;
    let timedOut=false,timer;
-   read.then(applied=>{if(timedOut&&applied&&loaded&&!authExpired&&scope===productID&&readTicket===pluginRead&&(ticket===null||ticket===liveEpoch))render(true);});
+   read.then(applied=>{if(timedOut&&applied&&loaded&&!authExpired&&scope===productID&&readTicket===pluginRead&&ticket===liveEpoch)render(true);});
    return Promise.race([read,new Promise(resolve=>{timer=setTimeout(()=>{timedOut=true;resolve(false);},700);})]).finally(()=>clearTimeout(timer));
   };
   const url=uiStateURL(),defaultURL='/api/ui-state?';
   const loadState=request(url).catch(async error=>{
    if(error.status!==404||url===defaultURL)throw error;
-   if(ticket!==null&&ticket!==liveEpoch)return null;
+   if(ticket!==liveEpoch)return null;
    const scope=new URLSearchParams(url.slice(defaultURL.length));
    if(scope.has('product_id')&&scope.has('feature_id')){
     scope.delete('product_id');
     try{return await request(defaultURL+scope.toString());}
     catch(retryError){if(retryError.status!==404)throw retryError;}
-    if(ticket!==null&&ticket!==liveEpoch)return null;
+    if(ticket!==liveEpoch)return null;
    }
    productID='';persistProductRoute(false,'');
    return request(defaultURL);
   });
   const [next,metadata]=await Promise.all([loadState,request('/api/statuses'),waitForPlugins(productID)]);
-  if(ticket!==null&&ticket!==liveEpoch)return;
+  if(ticket!==liveEpoch)return;
   state=next;statusMetadata=metadata;if(next.projection?.product_id)productID=next.projection.product_id;
   if(!list(state.products).some(p=>p.id===productID))productID=state.products?.[0]?.id||'';
-  const f=selectedFeature();if(f)productID=f.product_id;if(typeof refreshPlugins==='function'&&pluginCatalogProduct!==productID)await waitForPlugins(productID);render(typeof patchLiveHTML==='function');loaded=true;
+  const f=selectedFeature();if(f)productID=f.product_id;if(typeof refreshPlugins==='function'&&pluginCatalogProduct!==productID)await waitForPlugins(productID);render(true);loaded=true;
  }catch(e){if(authExpired)return;notice(e.message,true);if(!list(state.products).length){$('#main').innerHTML='<div class="empty"><h2>Workspace unavailable</h2><p>Check the server connection and your access settings.</p><button id="retry">Try again</button></div>';$('#retry').onclick=refresh;}}
  finally{refreshInFlight--;if(loaded&&!authExpired&&typeof syncOwnerWork==='function')syncOwnerWork(featureID(),selectedFeature());}
 }
