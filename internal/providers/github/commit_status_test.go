@@ -295,3 +295,17 @@ func TestPullRequestNullPeopleAndBody(t *testing.T) {
 		t.Fatalf("null pull request: %+v %v", pr, err)
 	}
 }
+
+func TestShorterRateLimitKeepsLongerPause(t *testing.T) {
+	p := NewWithClient(&http.Client{})
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return clock }
+	for _, seconds := range []string{"60", "1"} {
+		_ = p.rateLimit("installation", http.Header{"Retry-After": {seconds}}, &APIError{Status: 429})
+	}
+	clock = clock.Add(30 * time.Second)
+	var limited *delivery.RateLimitError
+	if err := p.paused("installation"); !errors.As(err, &limited) || limited.RetryAfter != 30*time.Second {
+		t.Fatalf("pause was shortened: %v", err)
+	}
+}

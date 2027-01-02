@@ -128,7 +128,10 @@ func (p *Provider) rateLimit(key string, header http.Header, err error) error {
 	wait = min(max(wait, time.Second), time.Hour)
 	limited := &delivery.RateLimitError{RetryAfter: wait, Err: err}
 	p.rateMu.Lock()
-	p.ratePauses[key] = ratePause{until: now.Add(wait), err: limited}
+	// A parallel answer must not shorten a longer pause.
+	if until := now.Add(wait); until.After(p.ratePauses[key].until) {
+		p.ratePauses[key] = ratePause{until: until, err: limited}
+	}
 	p.rateMu.Unlock()
 	return limited
 }
