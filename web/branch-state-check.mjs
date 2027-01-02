@@ -14,6 +14,7 @@ const state={
 };
 const dom=new JSDOM(html,{url:'http://localhost/?product=p#f',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,reads=[];let stateStatus=200;
+w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
 w.setInterval=()=>0;w.scrollTo=()=>{};
 w.fetch=path=>{
  path=String(path);
@@ -68,5 +69,49 @@ try{
  run("state.projection.feature_id='h';graphChoice('h').tab='work'");w.history.replaceState(null,'','/?product=p#h');run('render()');await settle();
  assert.equal(reads.length,0,'Feature without Integrations sends no branch request');
  await run('refresh()');await settle();assert.equal(reads.length,0,'refresh without Integrations sends no branch request');
+
+ // A stale list button and a direct form command must wait for the full Feature answer.
+ w.history.replaceState(null,'','/?product=p#f');
+ run("state.projection.feature_id='h';render()");
+ const staleButton=w.document.createElement('button');staleButton.dataset.action='update_integration';staleButton.dataset.integration='i';w.document.body.append(staleButton);
+ staleButton.click();run("openForm('record_progress',{integration:'i'});openForm('transition_integration',{integration:'i'})");
+ assert.equal(w.document.querySelector('#dialog').open,false,'short Integration opened a form');
+ state.integrations[0]={...state.integrations[0],objective:'Full objective',rationale:'Full rationale',acceptance_criteria:['Full criterion'],dependencies:['i'],remaining:['Remaining work'],owner:'agent/local',working_areas:['internal/example.go'],repositories:['r'],branches:[{repository_id:'r',name:'work'}],commits:[{repository_id:'r',sha:'abc'}],position:7};
+ run("state.projection.feature_id='f';graphChoice('f').tab='work';render()");await settle();
+ page().querySelector('[data-live-key="integration-i"] [data-action="update_integration"]:not([data-jira])').click();
+ assert.equal(w.document.querySelector('#dialog').open,true);
+ for(const [name,value] of Object.entries({title:'First work',objective:'Full objective',rationale:'Full rationale',acceptance_criteria:'Full criterion',remaining:'Remaining work',owner:'agent/local',working_areas:'internal/example.go',branches:'r | work',commits:'r | abc',position:'7'}))assert.equal(w.document.querySelector(`#fields [name="${name}"]`).value,value,`${name} missing from edit form`);
+ assert.equal(w.document.querySelector('#fields [name="dependencies"] option:checked')?.value,'i');
+ assert.equal(w.document.querySelector('#fields [name="repositories"] option:checked')?.value,'r');
+ w.document.querySelector('#dialog').open=false;
+
+ run("state.projection.feature_id='';render()");w.history.replaceState(null,'','/?product=p#delivery');run('render()');
+ const deliveryButton=page().querySelector('[data-action="deploy_integration"][data-integration="i"]');
+ assert.ok(deliveryButton,'Delivery page omitted its Integration action');
+ deliveryButton.click();
+ assert.equal(w.document.querySelector('#dialog').open,true,'Delivery Integration did not open its form');
+ w.document.querySelector('#dialog').open=false;
+ w.history.replaceState(null,'','/?product=p#f');run("state.projection.feature_id='f';render()");
+
+ const attention=w.document.createElement('div');attention.innerHTML=run("attentionView([{id:'failed-refresh',reason:'GIT_SYNC_FAILED',integration_id:'i',detail:'Refresh failed'}])");
+ assert.match(attention.textContent,/Refresh failed/);
+ assert.equal(attention.querySelector('[data-provider-query="/api/operations/failed-refresh"]')?.textContent,'Operation evidence','failed refresh lost its evidence button');
+ run('pluginOn=()=>false');
+ attention.innerHTML=run("attentionView([{id:'failed-refresh',reason:'GIT_SYNC_FAILED',integration_id:'i'}])");
+ assert.equal(attention.querySelector('[data-provider-query]'),null,'Delivery-off view should not offer operation evidence');
+ run('pluginOn=()=>true');
+
+ const commands=[];state.integrations[1]={id:'j',product_id:'p',feature_id:'g',title:'Second work',status:'working',commits:[{repository_id:'r',sha:'one'}]};
+ run("graphChoice('f').tab='map'");
+ w.fetch=async(path,options={})=>{
+  path=String(path);
+  if(path==='/api/commands'){commands.push(JSON.parse(options.body));return reply({});}
+  if(path.startsWith('/api/ui-state?'))return reply(state);
+  if(path==='/api/statuses')return reply({catalog:{},transitions:{}});
+  return reply({});
+ };
+ await run('refreshEverything()');
+ assert.ok(commands.some(command=>command.action==='refresh_integration_git'&&command.integration_id==='j'),'one retained source must still queue a refresh');
+ staleButton.remove();
 }finally{dom.window.close();}
 console.log('Branch state reads follow Work & history, explicit refresh and new Git success; stale reads, retry and escaping passed.');

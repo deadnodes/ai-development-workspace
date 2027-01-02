@@ -11,6 +11,8 @@ import (
 
 const sqliteUIMemorySQL = `json_object('id',document->'id','product_id',document->'product_id','feature_id',document->'feature_id','integration_id',document->'integration_id','actor',document->'actor','created_at',document->'created_at','updated_at',document->'updated_at','kind',document->'kind','status',document->'status','rejected',document->'rejected','forced_by',document->'forced_by','decided_by',document->'decided_by','replaces',document->'replaces','replaced_by',document->'replaced_by','paths',document->'paths','merge_request',document->'merge_request','commit',document->'commit','deployment',document->'deployment','session',document->'session','title',substr(coalesce(document->>'title',''),1,8192),'body',substr(coalesce(document->>'body',''),1,8192),'reason',substr(coalesce(document->>'reason',''),1,8192),'current',substr(coalesce(document->>'current',''),1,8192),'resolution',substr(coalesce(document->>'resolution',''),1,8192),'completed',json((SELECT json_group_array(substr(value,1,512)) FROM json_each(document,'$.completed') WHERE type='text' AND key<20)),'remaining',json((SELECT json_group_array(substr(value,1,512)) FROM json_each(document,'$.remaining') WHERE type='text' AND key<20)),'next',json((SELECT json_group_array(substr(value,1,512)) FROM json_each(document,'$.next') WHERE type='text' AND key<20)),'warnings',json((SELECT json_group_array(substr(value,1,512)) FROM json_each(document,'$.warnings') WHERE type='text' AND key<20)))`
 
+const sqliteUICompactIntegrationSQL = `json_patch(json_object('id',id,'product_id',product_id,'feature_id',feature_id,'title',document->'title','status',document->'status','position',document->'position','kind',coalesce(document->>'kind','')),CASE WHEN json_array_length(document->'branches')>0 THEN json_object('branches',json_array(json_extract(document,'$.branches[0]'))) WHEN json_array_length(document->'pull_requests')>0 THEN json_object('pull_requests',json_array(json_extract(document,'$.pull_requests[0]'))) WHEN json_array_length(document->'commits')>0 THEN json_object('commits',json_array(json_extract(document,'$.commits[0]'))) WHEN json_array_length(document->'repositories')>0 THEN json_object('repositories',json_array(json_extract(document,'$.repositories[0]'))) ELSE '{}' END)`
+
 // Bound the assembled response as well as each SQL window. History is a read-only
 // excerpt: dropping older rows here never changes persisted records or editable plans.
 func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domain.UIState, error) {
@@ -54,10 +56,10 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 	out.Projection = uiProjection(q)
 	// Filtering and limits are applied in SQL before documents cross the connection.
 	rows, err := tx.Query(ctx, `WITH selected AS (
- SELECT kind,CASE WHEN kind='features' THEN json_object('id',id,'product_id',product_id,'title',substr(coalesce(document->>'title',''),1,512),'status',document->>'status','owner',substr(coalesce(document->>'owner',''),1,512),'jira_keys',document->'jira_keys','filled_from',document->'filled_from','reviewed_at',document->'reviewed_at','created_at',document->'created_at','updated_at',document->'updated_at') WHEN kind='products' AND id<>$1 THEN json_object('id',id,'name',substr(coalesce(document->>'name',''),1,512),'created_at',document->'created_at','updated_at',document->'updated_at') ELSE document END AS document,position,id,row_number() OVER(PARTITION BY kind ORDER BY (kind='products' AND id=$1) DESC,position DESC,id) AS n FROM records
+ SELECT kind,CASE WHEN kind='features' THEN json_object('id',id,'product_id',product_id,'title',substr(coalesce(document->>'title',''),1,512),'status',document->>'status','owner',substr(coalesce(document->>'owner',''),1,512),'jira_keys',document->'jira_keys','filled_from',document->'filled_from','reviewed_at',document->'reviewed_at','created_at',document->'created_at','updated_at',document->'updated_at') WHEN kind='integrations' AND feature_id<>$7 THEN `+sqliteUICompactIntegrationSQL+` WHEN kind='products' AND id<>$1 THEN json_object('id',id,'name',substr(coalesce(document->>'name',''),1,512),'created_at',document->'created_at','updated_at',document->'updated_at') ELSE document END AS document,position,id,row_number() OVER(PARTITION BY kind ORDER BY (kind='products' AND id=$1) DESC,position DESC,id) AS n FROM records
  WHERE (CASE WHEN kind='products' THEN id ELSE coalesce(product_id,'') END)  NOT IN (SELECT value FROM json_each($6)) AND ((kind IN ('products','features') AND (NOT $2 OR (CASE WHEN kind='products' THEN id ELSE product_id END) IN (SELECT value FROM json_each($3))))
  OR (kind NOT IN (SELECT value FROM json_each($4)) AND kind NOT IN ('products','features','operations') AND (product_id=$1 OR coalesce(product_id,'')='')))
-	) SELECT kind,document,n FROM selected WHERE n<=CASE WHEN kind='prod_promotions' THEN 101 ELSE $5 END ORDER BY kind,position,id`, q.ProductID, q.RestrictProducts, q.AllowedProductIDs, uiOmitted, uiCollectionLimit+1, hidden)
+	) SELECT kind,document,n FROM selected WHERE n<=CASE WHEN kind='prod_promotions' THEN 101 ELSE $5 END ORDER BY kind,position,id`, q.ProductID, q.RestrictProducts, q.AllowedProductIDs, uiOmitted, uiCollectionLimit+1, hidden, q.FeatureID)
 	if err != nil {
 		return out, err
 	}
@@ -71,16 +73,15 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 			rows.Close()
 			return out, err
 		}
+		if kind == "features" && uiDocumentID(doc) == q.FeatureID || kind == "integrations" && q.FeatureID != "" && uiDocumentFeatureID(doc) == q.FeatureID {
+			continue // The full open records are loaded outside the compact window.
+		}
 		limit := uiCollectionLimit
 		if kind == "prod_promotions" {
 			limit = 100
 		}
 		if n > limit {
-			out.Projection.Truncated = append(out.Projection.Truncated, kind)
-			continue
-		}
-		if kind == "features" && uiDocumentID(doc) == q.FeatureID {
-			// The full selected Feature is loaded below, outside the compact window.
+			markUITruncated(&out.Projection, kind)
 			continue
 		}
 		budget.add(kind, json.RawMessage(doc))
@@ -141,8 +142,8 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 		return out, err
 	}
 	rows.Close()
-	// Only recent refresh statuses per integration/environment, rather than every historical scan.
-	rows, err = tx.Query(ctx, `SELECT id FROM (SELECT id,position,row_number() OVER(PARTITION BY document->>'kind',coalesce(document->>'integration_id',''),coalesce(document->>'environment_id','') ORDER BY position DESC,id DESC) AS rn FROM records WHERE kind='operations' AND product_id=$1 AND document->>'kind' IN ('REFRESH_GIT','REFRESH_RUNTIME')) latest WHERE rn=1 ORDER BY position DESC LIMIT 100`, q.ProductID)
+	// Separate limits keep Git integrations and runtime environments from evicting one another.
+	rows, err = tx.Query(ctx, `SELECT id FROM (SELECT id,position,row_number() OVER(PARTITION BY coalesce(document->>'environment_id','') ORDER BY position DESC,id DESC) AS rn FROM records WHERE kind='operations' AND product_id=$1 AND document->>'kind'='REFRESH_RUNTIME') latest WHERE rn=1 ORDER BY position DESC LIMIT 100`, q.ProductID)
 	if err != nil {
 		return out, err
 	}
@@ -157,6 +158,24 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 		return out, err
 	}
 	rows.Close()
+	if q.FeatureID != "" {
+		rows, err = tx.Query(ctx, `SELECT id FROM (SELECT (SELECT o.id FROM records o WHERE o.kind='operations' AND o.product_id=$1 AND o.document->>'kind' IN ('REFRESH_GIT','REFRESH_RUNTIME') AND o.document->>'kind'='REFRESH_GIT' AND coalesce(o.document->>'integration_id','')=coalesce(i.id,'') AND coalesce(o.document->>'environment_id','')='' AND o.document->>'status'='SUCCEEDED' ORDER BY o.position DESC,o.id DESC LIMIT 1) AS id FROM records i WHERE i.kind='integrations' AND i.product_id=$1 AND i.feature_id=$2 ORDER BY i.position DESC,i.id DESC LIMIT 100) latest WHERE id IS NOT NULL`, q.ProductID, q.FeatureID)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				rows.Close()
+				return out, err
+			}
+			ids = append(ids, id)
+		}
+		if err = rows.Err(); err != nil {
+			return out, err
+		}
+		rows.Close()
+	}
 	// Consumers expect append order after the newest windows have been chosen.
 	rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='operations' AND product_id=$2 AND id IN (SELECT value FROM json_each($1)) ORDER BY position,id`, ids, q.ProductID)
 	if err != nil {
@@ -272,6 +291,24 @@ func (s *SQLiteStore) ReadUIState(ctx context.Context, q domain.UIStateRequest) 
 		if err != nil {
 			return out, err
 		}
+	}
+	if q.FeatureID != "" {
+		rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='integrations' AND product_id=$1 AND feature_id=$2 ORDER BY position,id`, q.ProductID, q.FeatureID)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var d []byte
+			if err = rows.Scan(&d); err != nil {
+				rows.Close()
+				return out, err
+			}
+			budget.add("integrations", json.RawMessage(d))
+		}
+		if err = rows.Err(); err != nil {
+			return out, err
+		}
+		rows.Close()
 	}
 	// Argo history is displayed newest first; trim its oldest end first.
 	slices.Reverse(groups["argocd_sync_events"])
