@@ -52,6 +52,24 @@ type workQueryInput struct {
 	IncludeProposed bool   `json:"include_proposed,omitempty"`
 }
 
+// workScope keeps the collections a work query reads through the filter. next_work
+// and get_dependency_graph read raw and only ask which Products are visible.
+func workScope(raw *domain.State, name string) domain.State {
+	st := domain.State{Products: raw.Products, Features: raw.Features}
+	switch name {
+	case "get_question", "list_questions":
+		st.Integrations = raw.Integrations
+		st.IntegrationExecutions = raw.IntegrationExecutions
+		st.Memories = raw.Memories
+		st.Findings = raw.Findings
+	case "status_overview":
+		st.Integrations = raw.Integrations
+		st.IntegrationExecutions = raw.IntegrationExecutions
+		st.Memories = raw.Memories
+	}
+	return st
+}
+
 func (s *Service) queryWork(ctx context.Context, name, input string) (any, error) {
 	if err := authorize(ctx, "read", ""); err != nil {
 		return nil, err
@@ -72,7 +90,7 @@ func (s *Service) queryWork(ctx context.Context, name, input string) (any, error
 	}
 	var output any
 	err := s.view(ctx, func(raw *domain.State) error {
-		st, err := scopedState(ctx, *raw)
+		st, err := scopedState(ctx, workScope(raw, name))
 		if err != nil {
 			return err
 		}
