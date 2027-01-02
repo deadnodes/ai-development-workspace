@@ -62,7 +62,7 @@ func commitFixture(t *testing.T) (*Service, *memoryStore, *commitFake) {
 	t.Helper()
 	s, m, f, _, _ := historyFixture(t)
 	fake := &commitFake{historyFake: f}
-	s.provider = fake
+	setGitHubProvider(s, fake)
 	// One repository is enough here.
 	m.state.RepositoryBindings = slices.DeleteFunc(m.state.RepositoryBindings, func(b domain.RepositoryBinding) bool { return b.RepositoryID != "source" })
 	return s, m, fake

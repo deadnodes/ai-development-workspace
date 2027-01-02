@@ -46,6 +46,9 @@ func (pluginOffMessage) Unwrap() error        { return domain.ErrValidation }
 func (pluginOffMessage) Is(target error) bool { return target == ErrPluginOff }
 
 func (s *Service) ConfigurePlugins(config plugins.Config) {
+	if config.GitHub == nil {
+		config.GitHub = s.provider
+	}
 	s.plugins = plugins.All(config)
 }
 
@@ -239,7 +242,10 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 		out = make([]listedPlugin, 0, len(s.plugins))
 		for _, p := range s.plugins {
 			all := plugin.List(s.plugins)
-			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: all.On(st, p, ""), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections, Commands: p.Owns.Commands}
+			row := listedPlugin{ID: p.ID, Title: p.Title, About: p.About, Page: p.Page, InstallationOn: all.On(st, p, ""), CanSetInstallation: admin, CanSetProduct: canProduct, Connections: p.Connections, Commands: append([]string(nil), p.Owns.Commands...)}
+			for _, action := range p.Actions {
+				row.Commands = append(row.Commands, action.Name)
+			}
 			for _, need := range p.Needs {
 				if dependency, ok := all.ByID(need); ok {
 					row.Needs = append(row.Needs, dependency.Title)
@@ -264,7 +270,7 @@ func (s *Service) Plugins(ctx context.Context, productID string) (any, error) {
 					kinds[kind.Kind] = true
 				}
 				for _, connection := range st.GitHubConnections {
-					if kinds[connection.Config.ProviderKind] {
+					if kinds[connection.Config.Kind()] {
 						row.ExistingConnections = append(row.ExistingConnections, connectionInfo{connection.ID, connection.Name, connection.Config.APIURL, connection.Connected, copyTime(connection.LastTestedAt), connection.LastError})
 					}
 				}

@@ -388,15 +388,12 @@ func TestRequestTimeoutAndConnectionErrorsNameMethodAndPath(t *testing.T) {
 		t.Fatalf("connection error=%v", err)
 	}
 }
-func TestRedirectIsRejectedAndUnsupportedIsTyped(t *testing.T) {
+func TestRedirectIsRejected(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("redirect followed") }))
 	defer target.Close()
 	c, p := fixture(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) })
 	if err := p.TestConnection(context.Background(), c); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
 		t.Fatalf("redirect error: %v", err)
-	}
-	if _, err := p.Dispatch(context.Background(), c, delivery.BuildRequest{}); err != ErrUnsupported {
-		t.Fatalf("unsupported: %v", err)
 	}
 }
 

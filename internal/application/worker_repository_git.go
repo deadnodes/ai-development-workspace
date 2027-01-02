@@ -34,7 +34,10 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 	if err != nil {
 		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 	}
-	provider := s.providerFor(conn.Config)
+	provider, err := s.gitHost(conn.Config)
+	if err != nil {
+		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
+	}
 	branches, err := provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
 	if err != nil {
 		return s.finish(ctx, op, token, "FAILED", "repository branch discovery failed: "+err.Error(), nil)

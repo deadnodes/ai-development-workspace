@@ -82,6 +82,7 @@ func (ps List) StoppedBy(st *domain.State, p Plugin, productID string) string {
 type Field struct {
 	Name     string `json:"name"`
 	Label    string `json:"label"`
+	Type     string `json:"type,omitempty"`
 	Required bool   `json:"required"`
 	Hint     string `json:"hint,omitempty"`
 }
@@ -97,6 +98,14 @@ type ConnectionKind struct {
 	Fields []Field                                                   `json:"fields"`
 	Config func(map[string]any) (string, delivery.Connection, error) `json:"-"`
 	Client ConnectionClient                                          `json:"-"`
+	Git    *GitRules                                                 `json:"-"`
+}
+
+type GitRules struct {
+	ValidName func(delivery.Connection, string) bool
+	WebURL    func(delivery.Connection, string, string) string
+	// GitHub history follows when its client reads author and merger identity.
+	MergeRequestRows bool
 }
 
 type Action struct {
