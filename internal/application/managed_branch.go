@@ -92,7 +92,7 @@ func (s *Service) tickManagedBranch(ctx context.Context, op domain.ExternalOpera
 	if op.Kind == "CREATE_BRANCH" {
 		branches, e := host.Branches(ctx, source.Connection, source.Plan.Repository)
 		if e != nil {
-			return s.finish(ctx, op, token, "FAILED", e.Error(), nil)
+			return s.retryAfterLimit(ctx, op, token, e, e.Error(), branchLimitWait)
 		}
 		found := false
 		for _, b := range branches {
@@ -106,7 +106,7 @@ func (s *Service) tickManagedBranch(ctx context.Context, op domain.ExternalOpera
 	}
 	sha, err := provider.EnsureRef(ctx, source.Connection, source.Plan.Repository, source.Plan.TargetBranch, source.Plan.BaseSHA)
 	if err != nil {
-		return s.finish(ctx, op, token, "FAILED", err.Error(), nil)
+		return s.retryAfterLimit(ctx, op, token, err, err.Error(), branchLimitWait)
 	}
 	if sha != source.Plan.BaseSHA {
 		return s.finish(ctx, op, token, "FAILED", "provider returned wrong source identity", nil)
