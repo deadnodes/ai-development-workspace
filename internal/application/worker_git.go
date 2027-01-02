@@ -122,6 +122,7 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 	prs := []GraphPullRequest{}
 	mergeRequestRows := []domain.MergeRequestObservation{}
 	statusRows := []domain.CommitStatusObservation{}
+	noDataRows := map[string]bool{}
 	statusSeen := map[string]bool{}
 	observeStatus := func(provider delivery.GitHost, binding *domain.RepositoryBinding, conn *domain.GitHubConnection, sha string) error {
 		observer, ok := provider.(delivery.CommitStatusObserver)
@@ -132,9 +133,23 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		if statusSeen[key] {
 			return nil
 		}
+		rowKey := domain.CommitStatusObservation{IntegrationID: in.ID, RegisteredRepositoryID: historyRepositoryID(&st, binding.RepositoryID), ProviderBaseURL: conn.Config.APIURL, CommitStatusSummary: delivery.CommitStatusSummary{SHA: sha}}
+		found := latestCommitStatus(st.CommitStatusObservations, rowKey)
+		if automatic && found >= 0 {
+			old := st.CommitStatusObservations[found]
+			if finalCommitStatus(old) || old.State == "unknown" && time.Since(old.ObservedAt) >= time.Hour {
+				statusSeen[key] = true
+				return nil
+			}
+		}
 		summary, err := observer.CommitStatus(ctx, conn.Config, repositoryLocator(&st, *binding), sha)
 		if errors.Is(err, delivery.ErrNoStatusData) {
 			statusSeen[key] = true
+			if found < 0 {
+				row := commitStatusSnapshot(st, *in, *binding, conn, delivery.CommitStatusSummary{SHA: sha, State: "unknown", Pipelines: []delivery.PipelineSummary{}, Statuses: []delivery.CommitStatusItem{}}, time.Now().UTC())
+				statusRows = append(statusRows, row)
+				noDataRows[row.ID] = true
+			}
 			return nil
 		}
 		if err != nil {
@@ -324,12 +339,9 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 			}
 		}
 		for _, row := range statusRows {
-			found := -1
-			for n := range st.CommitStatusObservations {
-				old := st.CommitStatusObservations[n]
-				if old.IntegrationID == row.IntegrationID && old.RegisteredRepositoryID == row.RegisteredRepositoryID && old.ProviderBaseURL == row.ProviderBaseURL && old.SHA == row.SHA && (found < 0 || !old.ObservedAt.Before(st.CommitStatusObservations[found].ObservedAt)) {
-					found = n
-				}
+			found := latestCommitStatus(st.CommitStatusObservations, row)
+			if noDataRows[row.ID] && found >= 0 {
+				continue
 			}
 			if found < 0 || st.CommitStatusObservations[found].ContentHash != row.ContentHash {
 				st.CommitStatusObservations = append(st.CommitStatusObservations, row)
@@ -347,6 +359,33 @@ func (s *Service) observeGit(ctx context.Context, op domain.ExternalOperation, t
 		detail += fmt.Sprintf("; skipped %d deleted branch(es)", deletedBranches)
 	}
 	return s.finish(ctx, op, token, "SUCCEEDED", detail, map[string]string{"branches": strconv.Itoa(len(observations)), "pull_requests": strconv.Itoa(len(prs)), "deleted_branches": strconv.Itoa(deletedBranches)})
+}
+
+func latestCommitStatus(rows []domain.CommitStatusObservation, key domain.CommitStatusObservation) int {
+	found := -1
+	for n, row := range rows {
+		if row.IntegrationID == key.IntegrationID && row.RegisteredRepositoryID == key.RegisteredRepositoryID && row.ProviderBaseURL == key.ProviderBaseURL && row.SHA == key.SHA && (found < 0 || !row.ObservedAt.Before(rows[found].ObservedAt)) {
+			found = n
+		}
+	}
+	return found
+}
+
+func finalCommitStatus(row domain.CommitStatusObservation) bool {
+	switch row.State {
+	case "passed", "failed", "canceled", "skipped":
+	default:
+		return false
+	}
+	if !row.LastSeenAt.After(row.ObservedAt) {
+		return false
+	}
+	for _, status := range row.Statuses {
+		if status.Status == "pending" || status.Status == "running" {
+			return false
+		}
+	}
+	return len(row.Pipelines) == 0 || row.Pipelines[0].Status != "pending" && row.Pipelines[0].Status != "running"
 }
 
 func snapshotHash(v any) string {

@@ -115,7 +115,7 @@ Every PR works alone. Sizes are estimates in changed lines with tests.
 1. **"Why" lookup and decision fields** (700, done): rejected options, what the decision replaces, who confirmed it, link to the change.
 2. **Contract, switch, job runner, Settings list; `jenkins` moves as proof** (1,400, done). It is small and read-only, yet has a connection, secret, job, commands and page part.
 3. **`builds`, `delivery`** (done). Their code stays where it is; each plugin lists the commands, tools, routes, skills and statuses it owns, and one mechanism hides or refuses them. The page follows the same switches, so an installation that only reads Git has no build or delivery controls.
-4. **Git hosts.** The `github` and `gitlab` plugins are done. Both record merge request and commit status observations on Integration refresh. Still open: data loaded per tab; GitHub history (500); `forgejo` and `gitea` as one client (900); `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
+4. **Git hosts.** The `github` and `gitlab` plugins are done. Both record merge request and commit status observations on Integration refresh. Automatic refresh stops reading a SHA after two matching final status observations; manual refresh always reads, and unknown status is retried for one hour. Still open: data loaded per tab; GitHub history (500); `forgejo` and `gitea` as one client (900); `bitbucket` Cloud (800). The new hosts are read-only: branches, merge requests, commits, checks.
 5. **Remaining plugins**, two or three per PR (600 to 800 each). `candidate-dev` goes last: it is about 10,800 lines tied to workers and delivery.
 
 `jira` runs in parallel in its own session and needs only step 2.

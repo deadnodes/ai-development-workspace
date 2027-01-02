@@ -85,7 +85,7 @@ type GitCommitStatusProjection struct {
 func projectCommitStatus(o domain.CommitStatusObservation, now time.Time) GitCommitStatusProjection {
 	seen := statusSeenAt(&o)
 	out := GitCommitStatusProjection{RepositoryID: o.RepositoryID, RegisteredRepositoryID: o.RegisteredRepositoryID, SHA: o.SHA, State: o.State, Pipelines: o.Pipelines, Statuses: o.Statuses, ObservedAt: o.ObservedAt, LastSeenAt: seen}
-	if now.Sub(seen) > commitStatusFreshness {
+	if !finalCommitStatus(o) && now.Sub(seen) > commitStatusFreshness {
 		out.State = "unknown"
 		out.LastKnownState = o.State
 	}

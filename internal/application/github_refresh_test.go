@@ -105,9 +105,6 @@ func TestGitHubRefreshSnapshotAndStatusBudget(t *testing.T) {
 				}
 			}
 			wantStatuses := 1
-			if mode == "no data" {
-				wantStatuses = 0
-			}
 			if len(m.state.CommitStatusObservations) != wantStatuses {
 				t.Fatalf("status rows: %+v", m.state.CommitStatusObservations)
 			}
