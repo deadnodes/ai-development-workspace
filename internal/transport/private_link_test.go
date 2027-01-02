@@ -76,7 +76,7 @@ func TestLinkedPrivateProductsThroughHTTPBothStores(t *testing.T) {
 			}
 			assertVisible := func(p auth.Principal, want ...string) {
 				t.Helper()
-				w := request(p, "GET", "/api/state", "")
+				w := request(p, "GET", "/api/ui-state", "")
 				if w.Code != 200 {
 					t.Fatalf("state: %d %s", w.Code, w.Body.String())
 				}

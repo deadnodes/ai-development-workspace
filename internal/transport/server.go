@@ -31,7 +31,6 @@ import (
 )
 
 type Service interface {
-	State(context.Context) (domain.State, error)
 	Execute(context.Context, domain.Command) (any, error)
 	Resume(context.Context, string) (any, error)
 	Query(context.Context, string, string) (any, error)
@@ -87,7 +86,7 @@ func newServer(service Service, options Options, register func(string)) http.Han
 		v, err := service.Query(r.Context(), "list_supervisor_orchestrators", r.PathValue("id"))
 		respond(w, v, err)
 	})
-	mux.HandleFunc("GET /api/state", stateSnapshot(service))
+	mux.HandleFunc("GET /api/state", stateSummary(service))
 	mux.HandleFunc("GET /api/ui-state", uiStateSnapshot(service))
 	mux.HandleFunc("GET /api/statuses", func(w http.ResponseWriter, r *http.Request) {
 		active, err := activePlugins(r.Context(), service)

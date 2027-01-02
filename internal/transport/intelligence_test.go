@@ -119,14 +119,14 @@ func TestIntelligenceActualHTTPMCPAndLocalRestart(t *testing.T) {
 	if e != nil || result.IsError {
 		t.Fatalf("MCP draft query failed: %v %+v", e, result)
 	}
-	r, e = http.Get(server.URL + "/api/state")
+	r, e = http.Get(server.URL + "/api/ui-state")
 	if e != nil {
 		t.Fatal(e)
 	}
 	body, _ = io.ReadAll(r.Body)
 	r.Body.Close()
 	if bytes.Contains(body, []byte("Useful customer wording")) || bytes.Contains(body, []byte("Confidential selected")) {
-		t.Fatal("raw payload leaked in unscoped state export")
+		t.Fatal("raw payload leaked in browser state")
 	}
 	// Actual MCP schema accepts the same typed request and rejects unexpected input.
 	c.Data["request_key"] = "mcp-model-request-02"

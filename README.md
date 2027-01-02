@@ -68,7 +68,8 @@ curl --fail http://127.0.0.1:8090/healthz
 
 - UI: `http://127.0.0.1:8090`
 - MCP: `http://127.0.0.1:8090/mcp` (Streamable HTTP)
-- API state: `GET /api/state`
+- API state: `GET /api/state` lists every Feature with its ID, title and status
+- API navigation: `POST /api/tools/get_state` with `{}` (the same bounded query as MCP `get_state`)
 - Command schemas: `GET /api/schema`
 - Commands: `POST /api/commands`
 
@@ -143,7 +144,8 @@ docker run -d --name ai-development-workspace \
   -v ai-development-workspace-data:/data \
   ghcr.io/deadnodes/ai-development-workspace:latest
 curl --fail http://127.0.0.1:8090/healthz
-curl --fail -H "Authorization: Bearer $RC_TOKEN" http://127.0.0.1:8090/api/state
+curl --fail -H "Authorization: Bearer $RC_TOKEN" -H 'Content-Type: application/json' \
+  --data '{}' http://127.0.0.1:8090/api/tools/get_state
 ```
 
 This stores SQLite at `/data/rcp.sqlite` in the named volume. Keep `RC_TOKEN` in

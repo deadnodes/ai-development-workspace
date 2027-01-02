@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
+	"net/http"
 	"releasecontrol/internal/application"
 	"releasecontrol/internal/domain"
 	"unicode/utf8"
@@ -14,6 +15,23 @@ import (
 
 type statePageService interface {
 	StatePage(context.Context, domain.StatePageRequest) (domain.StatePage, error)
+}
+
+type stateSummaryService interface {
+	StateSummary(context.Context) (domain.StateSummary, error)
+}
+
+func stateSummary(service Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reader, ok := service.(stateSummaryService)
+		if !ok {
+			write(w, 501, map[string]string{"error": "bounded state reader unavailable"})
+			return
+		}
+		w.Header().Set("Vary", "Cookie, Authorization")
+		v, err := reader.StateSummary(r.Context())
+		respond(w, v, err)
+	}
 }
 
 func registerStateNavigationTool(server *mcp.Server, service Service) {

@@ -204,7 +204,7 @@ func TestStandaloneSmoke(t *testing.T) {
 	if err != nil || len(state.Operations) != 0 || len(state.Builds) != 0 || len(state.Deployments) != 0 {
 		t.Fatalf("worker requests left durable work or the store could not be read: %v", err)
 	}
-	response, err := httpClient.Get("http://" + addr + "/api/state")
+	response, err := httpClient.Get("http://" + addr + "/api/ui-state")
 	if err != nil {
 		t.Fatal(err)
 	}

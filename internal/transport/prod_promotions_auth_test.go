@@ -82,7 +82,7 @@ func TestProdPromoterJWTRestrictionAndPublicRead(t *testing.T) {
 	if got := call(http.MethodPost, "/api/prod-promotions/missing/heartbeat", valid, []byte(`{"claim_id":"claim"}`)); got != http.StatusNotFound {
 		t.Fatalf("heartbeat must be allowed through promoter restriction, got %d", got)
 	}
-	if got := call(http.MethodGet, "/api/state", valid, nil); got != http.StatusForbidden {
+	if got := call(http.MethodGet, "/api/ui-state", valid, nil); got != http.StatusForbidden {
 		t.Fatalf("promoter state status %d", got)
 	}
 	if got := call(http.MethodGet, "/healthz", valid, nil); got != http.StatusForbidden {
@@ -97,7 +97,7 @@ func TestProdPromoterJWTRestrictionAndPublicRead(t *testing.T) {
 	if got := call(http.MethodGet, "/api/public/prod-signatures/sha256:"+strings.Repeat("a", 64), "", nil); got != http.StatusNotFound {
 		t.Fatalf("public signature status %d", got)
 	}
-	if got := call(http.MethodGet, "/api/state", "control", nil); got != http.StatusOK {
+	if got := call(http.MethodGet, "/api/ui-state", "control", nil); got != http.StatusOK {
 		t.Fatalf("normal auth fallback status %d", got)
 	}
 	if got := call(http.MethodPost, "/api/prod-promotions/claim", promoterJWT(t, key, "wrong-audience"), []byte(`{"wait":0}`)); got != http.StatusUnauthorized {

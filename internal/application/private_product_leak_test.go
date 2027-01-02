@@ -529,8 +529,9 @@ func runPrivateReadMatrix(t *testing.T, service *Service) {
 func checkPrivateAggregateReads(t *testing.T, service *Service, ctx context.Context, visible bool, caller string) {
 	t.Helper()
 	checks := map[string]func() (any, error){
-		"State":   func() (any, error) { return service.State(ctx) },
-		"UIState": func() (any, error) { return service.UIState(ctx, "", "") },
+		"State":        func() (any, error) { return service.State(ctx) },
+		"StateSummary": func() (any, error) { return service.StateSummary(ctx) },
+		"UIState":      func() (any, error) { return service.UIState(ctx, "", "") },
 		"RuntimeFreshness": func() (any, error) {
 			return service.store.(RuntimeFreshnessStore).RuntimeFreshness(ctx, []string{
 				domain.RuntimeObservationKey(privateFixture+"-operation", "fixture"),

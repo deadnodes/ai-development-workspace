@@ -13,9 +13,6 @@ import (
 
 type supervisorOrchestratorService struct{ state domain.State }
 
-func (s supervisorOrchestratorService) State(context.Context) (domain.State, error) {
-	return s.state, nil
-}
 func (supervisorOrchestratorService) Execute(context.Context, domain.Command) (any, error) {
 	return nil, nil
 }

@@ -4402,31 +4402,31 @@ Return the JSON Schema for execute commands.
 
 **Example:** `GET /api/schema`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
 ### `GET /api/state` — http_route
 
-Return the complete persisted state snapshot.
+List every visible Feature with its ID, title and status.
 
-**When:** Use only when a full operator snapshot is needed; prefer bounded get_state navigation for agents.
+**When:** Use to see what exists and what is finished in one call; use get_state for Products, Integrations and paging.
 
 **Inputs:**
 
 - `(none)` (none, optional): This operation accepts no caller-supplied inputs.
 
-**Output:** Serialized State including records and history.
+**Output:** features with id, title (at most 256 bytes) and status, where completed means finished; truncated is true when more than 5000 exist.
 
 **Errors:**
 
-- `HTTP_ERROR`: "state unavailable" when the reader fails; retry or inspect service health.
+- `HTTP_ERROR`: "state changed while it was read" (409) when records changed during the read; retry.
 
 **Example:** `GET /api/state`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
-**Authority:** Exposes instance context; does not prove readiness or authorize changes.
+**Authority:** Read-only list; recorded status does not prove readiness or release.
 
 ### `GET /api/statuses` — http_route
 
@@ -4446,7 +4446,7 @@ Return domain status catalogs.
 
 **Example:** `GET /api/statuses`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4468,7 +4468,7 @@ Return tool and execution schema metadata.
 
 **Example:** `GET /api/tools`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4490,7 +4490,7 @@ Return the UI-oriented state projection.
 
 **Example:** `GET /api/ui-state`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only projection; does not authorize mutations.
 
@@ -4516,7 +4516,7 @@ List bounded worker job history.
 
 **Example:** `GET /api/worker-history?product_id=P&limit=20`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4538,7 +4538,7 @@ Read one worker job record.
 
 **Example:** `GET /api/worker-jobs/JOB`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4563,7 +4563,7 @@ List artifact signing request receipts.
 
 **Example:** `GET /api/signatures?product_id=P`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4590,7 +4590,7 @@ List bounded native worker job and attempt history.
 
 **Example:** `GET /api/worker-history?product_id=P&limit=25`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4612,7 +4612,7 @@ Report HTTP service liveness.
 
 **Example:** `GET /healthz`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Read-only interface; does not authorize or perform a domain mutation.
 
@@ -4634,7 +4634,7 @@ Export a complete instance backup as gzip.
 
 **Example:** `POST /api/backups/export`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Exports private instance context; it does not grant restore or external credential access.
 
@@ -4658,7 +4658,7 @@ Restore a checksummed full-instance backup.
 
 **Example:** `POST /api/backups/restore (application/gzip; X-Backup-SHA256: …)`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Mutates instance state atomically; does not merge databases or copy credentials.
 
@@ -4682,7 +4682,7 @@ Queue a component build request.
 
 **Example:** `POST /api/builds with JSON QueueBuildRequest`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Queues configured build work only; does not edit source or deploy.
 
@@ -4706,7 +4706,7 @@ Cancel a queued build.
 
 **Example:** `POST /api/builds/BUILD/cancel`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Cancels queued RCP work only; does not cancel an external runner.
 
@@ -4730,7 +4730,7 @@ Admin-close an active or reconciliation-required build as failed.
 
 **Example:** `POST /api/builds/BUILD/close`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Does not cancel an external runner; frees RCP admission while preserving evidence.
 
@@ -4755,7 +4755,7 @@ Execute the selected immutable composition in its configured environment.
 
 **Example:** `POST /api/compositions/COMPOSITION/reconcile with {"resolution_conflict_ids":[]}`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Queues Git/build/GitOps work within configured policy; does not imply deployment success or runtime health.
 
@@ -4779,7 +4779,7 @@ Test a configured provider connection.
 
 **Example:** `POST /api/connections/CONNECTION/test`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Performs a provider read/test only; does not grant Product access or mutate remote repositories.
 
@@ -4801,7 +4801,7 @@ Request deployment of an Integration to an Environment.
 
 **Example:** `POST /api/deployments with JSON deployment request`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Queues policy-bounded deployment; does not itself prove reconciliation or runtime health.
 
@@ -4825,7 +4825,7 @@ Close an eligible deployment record while preserving its evidence.
 
 **Example:** `POST /api/deployments/DEPLOYMENT/close`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Administrative record lifecycle only; does not cancel provider work or change runtime.
 
@@ -4849,7 +4849,7 @@ Request reconciliation of an existing deployment.
 
 **Example:** `POST /api/deployments/DEPLOYMENT/reconcile`
 
-**Related:** `GET /api/schema`, `GET /api/state`
+**Related:** `GET /api/schema`, `get_state`
 
 **Authority:** Queues configured reconciliation only; does not guarantee healthy runtime.
 

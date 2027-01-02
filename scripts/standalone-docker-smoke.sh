@@ -31,9 +31,14 @@ start() {
   return 1
 }
 
+products() {
+  curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" -H 'Content-Type: application/json' \
+    --data '{}' "$url/api/tools/get_state"
+}
+
 start
-[[ "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/state")" == 401 ]]
-curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" "$url/api/state" >/dev/null
+[[ "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$url/api/tools/get_state")" == 401 ]]
+products >/dev/null
 curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" -H 'Content-Type: application/json' \
   --data '{"action":"create_product","id":"sqlite-smoke-product","data":{"name":"SQLite smoke"}}' \
   "$url/api/commands" >/dev/null
@@ -41,5 +46,5 @@ docker exec "$container" test -s /data/rcp.sqlite
 docker stop "$container" >/dev/null
 docker rm "$container" >/dev/null
 start
-state=$(curl --fail --silent --show-error -H "Authorization: Bearer $RC_TOKEN" "$url/api/state")
+state=$(products)
 [[ "$state" == *sqlite-smoke-product* ]]

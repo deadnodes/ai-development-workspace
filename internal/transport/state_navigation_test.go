@@ -151,7 +151,7 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			} {
 				call(args, true)
 			}
-			// The browser/operator snapshot retains full state and its ETag contract.
+			// GET /api/state lists every Feature, and only its id, title and status.
 			response, err := http.Get(server.URL + "/api/state")
 			if err != nil {
 				t.Fatal(err)
@@ -161,18 +161,20 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.StatusCode != 200 || !strings.Contains(string(body), "PRIVATE_AUDIT") || response.Header.Get("ETag") == "" {
-				t.Fatal("full HTTP snapshot regressed")
+			var summary struct {
+				Features  []map[string]string `json:"features"`
+				Truncated bool                `json:"truncated"`
 			}
-			req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/state", nil)
-			req.Header.Set("If-None-Match", response.Header.Get("ETag"))
-			unchanged, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
+			if err := json.Unmarshal(body, &summary); err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("state summary: %d %v", response.StatusCode, err)
 			}
-			unchanged.Body.Close()
-			if unchanged.StatusCode != http.StatusNotModified {
-				t.Fatal("HTTP ETag regressed")
+			// Full-length titles, widened by JSON escapes, still fit in 1 KiB each.
+			if len(summary.Features) != 121 || summary.Truncated || len(body) > 121<<10 || strings.Contains(string(body), "PRIVATE_") {
+				t.Fatalf("state summary: %d features, %d bytes, truncated=%v", len(summary.Features), len(body), summary.Truncated)
+			}
+			last := summary.Features[120]
+			if len(last) != 3 || last["id"] != "foreign" || last["title"] != "FOREIGN_FEATURE" || last["status"] != "planned" {
+				t.Fatalf("state summary item: %v", last)
 			}
 		})
 	}

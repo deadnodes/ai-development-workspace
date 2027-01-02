@@ -2,8 +2,8 @@
 
 For checkout-free file, symbol, route and dependency lookup, see [Code Knowledge](CODE_KNOWLEDGE.md).
 
-The full operator snapshot `/api/state` and backup remain historical exports.
-They are not polling or agent discovery interfaces. All original records and
+The full export is the operator backup; there is no HTTP endpoint that returns the
+whole State as JSON. Backup is not a polling or agent discovery interface. All original records and
 append-only events remain stored; projections/indexes do not delete history.
 
 The browser uses `/api/ui-state` and scopes requests to the selected Product and

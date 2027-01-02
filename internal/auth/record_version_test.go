@@ -160,16 +160,16 @@ func TestServiceAgentStopsWithoutLivingResponsible(t *testing.T) {
 		st.Version = 4
 		st.Agents["agent/service"] = agentRecord{Info: agent{ID: "agent/service", Products: []string{"p"}, Permissions: []string{"read"}}, Owner: linkPersonID, Verifier: hash("rcpa_service"), Service: true, Purpose: "Check builds"}
 	})
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_service"); w.Code != 200 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_service"); w.Code != 200 {
 		t.Fatalf("linked: %d", w.Code)
 	}
 	if w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`"}`, admin, ""); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_service"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_no_access" {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_service"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_no_access" {
 		t.Fatalf("unlinked: %d %s", w.Code, w.Body.String())
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_old"); w.Code != 200 {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_old"); w.Code != 200 {
 		t.Fatalf("personal agent changed: %d", w.Code)
 	}
 
@@ -181,7 +181,7 @@ func TestServiceAgentStopsWithoutLivingResponsible(t *testing.T) {
 		st.Agents["agent/service"] = a
 	})
 	m.config.Mode = "builtin"
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_service"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_service"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("builtin revived a disabled responsible person: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -202,7 +202,7 @@ func TestUnlinkKeepsServiceAgentWithPerson(t *testing.T) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	state := func(token string) int { return call(t, m, nil, "GET", "/api/state", "", nil, token).Code }
+	state := func(token string) int { return call(t, m, nil, "GET", "/api/ui-state", "", nil, token).Code }
 	post("/auth/people/link", `{"account":"`+linkAccount+`","person":"`+linkPersonID+`"}`)
 	post("/auth/people/unlink", `{"account":"`+linkAccount+`"}`)
 	if state("rcpa_service") != 401 {
@@ -240,7 +240,7 @@ func TestUnlinkDisablesPersonInOneStep(t *testing.T) {
 	if w := call(t, m, nil, "POST", "/auth/people/unlink", `{"account":"`+linkAccount+`","disable":true}`, own, ""); w.Code != 200 {
 		t.Fatalf("unlink: %d %s", w.Code, w.Body.String())
 	}
-	if w := call(t, m, nil, "GET", "/api/state", "", nil, "rcpa_old"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
+	if w := call(t, m, nil, "GET", "/api/ui-state", "", nil, "rcpa_old"); w.Code != 401 || parseBody(t, w)["reason"] != "owner_disabled" {
 		t.Fatalf("key of the disabled person: %d %s", w.Code, w.Body.String())
 	}
 	updatePerson(t, m, func(st *authState) {

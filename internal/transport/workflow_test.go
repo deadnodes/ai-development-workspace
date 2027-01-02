@@ -261,8 +261,8 @@ func TestHTTPBoundary(t *testing.T) {
 	}{
 		{name: "untrusted host", path: "/healthz", host: "attacker.example", want: 403},
 		{name: "cross origin", path: "/healthz", host: "localhost", origin: "https://attacker.example", want: 403},
-		{name: "missing token", path: "/api/state", host: "localhost", want: 401},
-		{name: "wrong token", path: "/api/state", host: "localhost", token: "Bearer wrong", want: 401},
+		{name: "missing token", path: "/api/ui-state", host: "localhost", want: 401},
+		{name: "wrong token", path: "/api/ui-state", host: "localhost", token: "Bearer wrong", want: 401},
 		{name: "malformed", path: "/api/commands", host: "localhost", token: "Bearer test-secret", body: "{", contentType: "application/json", want: 400},
 		{name: "unknown envelope", path: "/api/commands", host: "localhost", token: "Bearer test-secret", body: `{"unknown":true}`, contentType: "application/json", want: 400},
 		{name: "multiple objects", path: "/api/commands", host: "localhost", token: "Bearer test-secret", body: `{} {}`, contentType: "application/json", want: 400},

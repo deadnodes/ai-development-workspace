@@ -31,7 +31,7 @@ run('closeDialog()');
 // API expiry removes old protected state and presents an actual sign-in link.
 run("state={products:[{id:'p',name:'Private'}]};productID='p';currentForm=null;refreshInFlight=0;");
 window.fetch=async()=>({ok:false,status:401,json:async()=>({error:'unauthorized'})});
-await assert.rejects(run("request('/api/state')"),/Sign in/);
+await assert.rejects(run("request('/api/ui-state')"),/Sign in/);
 assert.equal(run('authExpired'),true);assert.equal(run('Object.keys(state).length'),0);assert.ok(document.querySelector('#main a[href="/auth/login"]'));
 assert.equal(run('canPollLive()'),false);
 // Polling expiry takes the same path rather than retaining sensitive stale UI.
@@ -261,6 +261,6 @@ const apiBody=await submitOnce('/auth/keys',()=>{const b=document.querySelector(
 assert.equal(apiBody.name,'agent');assert.equal(document.querySelector('#issued-token').readOnly,true);
 assert.equal(document.querySelector('#save').type,'button');
 run('closeDialog()');window.fetch=async()=>({ok:false,status:401,json:async()=>({auth_mode:'builtin',error:'unauthorized'})});
-await assert.rejects(run("request('/api/state')"),/Sign in/);assert.equal(run('authExpired'),true);assert.ok(document.querySelector('#main a[href="/auth/login"]'));
+await assert.rejects(run("request('/api/ui-state')"),/Sign in/);assert.equal(run('authExpired'),true);assert.ok(document.querySelector('#main a[href="/auth/login"]'));
 dom.window.close();
 console.log('Browser auth checks passed: local fallback, OIDC and builtin cookie identity/CSRF, escaped agent/user account, API/poll expiry and sign-in recovery.');
