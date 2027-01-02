@@ -31,7 +31,7 @@ add the RCP Kubernetes Service hostname used by CI to `ALLOWED_HOSTS`.
 MCP provides `request_prod_promotion`, `get_prod_promotion`, and `list_prod_promotions`. The
 request tool is the only way to obtain cosign-prod signatures. It requires the owner's explicit go
 quoted verbatim in `owner_approval`, and does not merge or deploy anything. The UI shows recent
-promotion and per-image status in Product configuration → Releases.
+promotion and per-image status in Product setup → Releases.
 
 ## RCP configuration
 

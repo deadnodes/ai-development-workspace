@@ -32,7 +32,7 @@ try{
  run("graphChoice('f').tab='map';state=fixtureState;render()");await settle();
  assert.equal(reads.length,0,'other tabs do not request branch state');
  w.document.querySelector('[data-graph-tab="work"]').click();await settle();
- assert.equal(reads.length,1,'opening Work & history requests once');
+ assert.equal(reads.length,1,'opening Plan requests once');
  assert.equal(reads[0].path,'/api/features/f/branch-state');
  assert.match(page().textContent,/Loading branch state…/);
  reads.shift().resolve(rows([branch('<img src=x onerror=alert(1)>')]));await settle();
@@ -51,10 +51,10 @@ try{
  reads.shift().resolve(rows([branch('after-worker')]));await settle();assert.match(page().textContent,/after-worker/);
 
  w.document.querySelector('[data-graph-tab="map"]').click();await settle();assert.equal(reads.length,0);
- w.document.querySelector('[data-graph-tab="work"]').click();await settle();assert.equal(reads.length,1,'reopening Work & history rereads branches');
+ w.document.querySelector('[data-graph-tab="work"]').click();await settle();assert.equal(reads.length,1,'reopening Plan rereads branches');
  assert.match(page().textContent,/after-worker/,'old rows remain during tab reread');
  const stale=reads.shift();
- run("state.projection.feature_id='g'");w.history.replaceState(null,'','/?product=p#g');run('render()');await settle();
+ run("state.projection.feature_id='g';graphChoice('g').tab='work'");w.history.replaceState(null,'','/?product=p#g');run('render()');await settle();
  assert.equal(reads.length,1,'the next Feature gets its own request');
  stale.resolve(rows([branch('stale-first-feature')]));await settle();
  assert.doesNotMatch(page().textContent,/stale-first-feature/,'late answer from first Feature is ignored');

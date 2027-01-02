@@ -1,6 +1,6 @@
 # Environment delivery controls
 
-Open **Environments & delivery** in the sidebar, or follow the setup link from
+Open **Environments** in the sidebar, or follow the setup link from
 Operations. All configuration is persisted in the application, shared with MCP,
 and attributed in audit history.
 
