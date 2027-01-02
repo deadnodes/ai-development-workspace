@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"releasecontrol/internal/delivery"
 	"releasecontrol/internal/domain"
@@ -22,27 +23,22 @@ const branchCompareTimeout = 8 * time.Second
 // branch binding is explicit; otherwise its commits remain unlinked evidence
 // for an agent to review and attach later.
 func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOperation, token string) error {
-	st, err := s.State(ctx)
+	scan, blocked, err := s.repositoryScanView(ctx, op)
 	if err != nil {
 		return err
 	}
-	binding := repositoryBinding(&st, op.RepositoryID)
-	if binding == nil || binding.ProductID != op.ProductID || !repositoryGitInventoryRole(binding.Role) {
-		return s.finish(ctx, op, token, "BLOCKED", "attached code repository missing", nil)
+	if blocked != nil {
+		return s.finish(ctx, op, token, "BLOCKED", blocked.Error(), nil)
 	}
-	conn, err := scopedConnection(&st, binding.ConnectionID, op.ProductID)
+	provider, err := s.gitHost(scan.connection)
 	if err != nil {
 		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 	}
-	provider, err := s.gitHost(conn.Config)
-	if err != nil {
-		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
-	}
-	branches, err := provider.Branches(ctx, conn.Config, repositoryLocator(&st, *binding))
+	branches, err := provider.Branches(ctx, scan.connection, scan.locator)
 	if err != nil {
 		return s.finish(ctx, op, token, "FAILED", "repository branch discovery failed: "+err.Error(), nil)
 	}
-	baseName := configuredBase(*binding)
+	baseName, latest := scan.base, scan.latest
 	var base delivery.BranchInfo
 	for _, branch := range branches {
 		if branch.Name == baseName {
@@ -53,21 +49,9 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 	if base.Name == "" || base.SHA == "" {
 		return s.finish(ctx, op, token, "BLOCKED", "configured base branch is missing", nil)
 	}
-	linked := map[string]string{}
-	for _, in := range st.Integrations {
-		if in.ProductID != op.ProductID {
-			continue
-		}
-		for _, branch := range in.Branches {
-			if branch.RepositoryID == op.RepositoryID {
-				linked[branch.Name] = in.ID
-			}
-		}
-	}
 	// A branch whose latest observation has this head and base needs no provider
 	// call. The rest go in the order: not failed recently, new or moved heads,
 	// longest unread, so several passes reach every branch.
-	latest := latestBranchObservations(st.GitObservations, op.ProductID, op.RepositoryID)
 	repositoryKey := op.ProductID + "/" + op.RepositoryID
 	failedAt := s.branchFailures.get(repositoryKey)
 	pending := make([]delivery.BranchInfo, 0, len(branches))
@@ -118,7 +102,7 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 			break
 		}
 		branchCtx, cancelBranch := context.WithTimeout(compareCtx, branchCompareTimeout)
-		comparison, compareErr := provider.Compare(branchCtx, conn.Config, repositoryLocator(&st, *binding), base.SHA, branch.SHA)
+		comparison, compareErr := provider.Compare(branchCtx, scan.connection, scan.locator, base.SHA, branch.SHA)
 		cancelBranch()
 		if compareErr != nil {
 			if compareCtx.Err() != nil {
@@ -132,15 +116,9 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 			continue
 		}
 		delete(stillFailing, branch)
-		integrationID := linked[branch.Name]
-		featureID := ""
-		if integrationID != "" {
-			if in := integration(&st, integrationID); in != nil {
-				featureID = in.FeatureID
-			}
-		}
-		meta := domain.Meta{ID: id(), ProductID: op.ProductID, FeatureID: featureID, Actor: "worker/git-inventory", CreatedAt: now, UpdatedAt: now}
-		observations = append(observations, domain.GitObservation{Meta: meta, IntegrationID: integrationID, RepositoryID: op.RepositoryID, Branch: branch.Name, HeadCommit: branch.SHA, MainCommit: base.SHA, Ahead: comparison.Ahead, Behind: comparison.Behind, BehindTruncated: comparison.BehindTruncated, Status: comparison.Status, Commits: comparison.Commits, ObservedAt: now})
+		link := scan.linked[branch.Name]
+		meta := domain.Meta{ID: id(), ProductID: op.ProductID, FeatureID: link.featureID, Actor: "worker/git-inventory", CreatedAt: now, UpdatedAt: now}
+		observations = append(observations, domain.GitObservation{Meta: meta, IntegrationID: link.integrationID, RepositoryID: op.RepositoryID, Branch: branch.Name, HeadCommit: branch.SHA, MainCommit: base.SHA, Ahead: comparison.Ahead, Behind: comparison.Behind, BehindTruncated: comparison.BehindTruncated, Status: comparison.Status, Commits: comparison.Commits, ObservedAt: now})
 	}
 	s.branchFailures.set(repositoryKey, stillFailing)
 	if ctx.Err() != nil {
@@ -203,6 +181,49 @@ func (s *Service) observeRepositoryGit(ctx context.Context, op domain.ExternalOp
 		"remaining_branches": fmt.Sprintf("%d", remaining),
 		"failed_branches":    fmt.Sprintf("%d", len(failures)),
 	})
+}
+
+type branchLink struct{ integrationID, featureID string }
+
+type repositoryScan struct {
+	connection    delivery.Connection
+	locator, base string
+	linked        map[string]branchLink
+	latest        map[string]domain.GitObservation
+}
+
+// repositoryScanView copies what the scan reads after the store lock is
+// released. blocked says why the repository cannot be scanned.
+func (s *Service) repositoryScanView(ctx context.Context, op domain.ExternalOperation) (scan repositoryScan, blocked, err error) {
+	err = s.view(ctx, func(st *domain.State) error {
+		binding := repositoryBinding(st, op.RepositoryID)
+		if binding == nil || binding.ProductID != op.ProductID || !repositoryGitInventoryRole(binding.Role) {
+			blocked = errors.New("attached code repository missing")
+			return nil
+		}
+		conn, err := scopedConnection(st, binding.ConnectionID, op.ProductID)
+		if err != nil {
+			blocked = err
+			return nil
+		}
+		scan = repositoryScan{connection: conn.Config, locator: repositoryLocator(st, *binding), base: configuredBase(*binding), linked: map[string]branchLink{}}
+		for _, in := range st.Integrations {
+			if in.ProductID != op.ProductID {
+				continue
+			}
+			for _, branch := range in.Branches {
+				if branch.RepositoryID == op.RepositoryID {
+					scan.linked[branch.Name] = branchLink{in.ID, in.FeatureID}
+				}
+			}
+		}
+		scan.latest = latestBranchObservations(st.GitObservations, op.ProductID, op.RepositoryID)
+		for name, row := range scan.latest {
+			scan.latest[name] = domain.GitObservation{HeadCommit: row.HeadCommit, MainCommit: row.MainCommit, ObservedAt: row.ObservedAt}
+		}
+		return nil
+	})
+	return scan, blocked, err
 }
 
 func latestBranchObservations(rows []domain.GitObservation, productID, repositoryID string) map[string]domain.GitObservation {
