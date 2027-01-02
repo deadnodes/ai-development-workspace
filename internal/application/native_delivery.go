@@ -378,7 +378,11 @@ func (s *Service) verifyNativeSource(ctx context.Context, op domain.ExternalOper
 		return nil
 	}
 	snap := op.Snapshot
-	branches, e := s.provider.Branches(ctx, snap.SourceConnection, snap.BuildRequest.Repository)
+	host, e := s.gitHost(snap.SourceConnection)
+	if e != nil {
+		return e
+	}
+	branches, e := host.Branches(ctx, snap.SourceConnection, snap.BuildRequest.Repository)
 	if e != nil {
 		return e
 	}
@@ -401,7 +405,7 @@ func (s *Service) verifyNativeSource(ctx context.Context, op domain.ExternalOper
 	if op.ParentID != "" {
 		comparisonBase = snap.Revision.BaseCommit
 	}
-	comparison, e := s.provider.Compare(ctx, snap.SourceConnection, snap.BuildRequest.Repository, comparisonBase, head)
+	comparison, e := host.Compare(ctx, snap.SourceConnection, snap.BuildRequest.Repository, comparisonBase, head)
 	if e != nil {
 		return e
 	}

@@ -1,7 +1,6 @@
 'use strict';
 // One conditional read loop for every route; mutations/navigation invalidate old reads.
-let liveEpoch=0,liveETag='',liveInFlight=false,liveMutations=0,liveFailed=false;
-function invalidateLive(){liveEpoch++;liveETag='';}
+let liveInFlight=false,liveMutations=0,liveFailed=false;
 function beginLiveMutation(){liveMutations++;invalidateLive();return ()=>{liveMutations--;invalidateLive();};}
 function liveKey(node){
  if(node.nodeType!==1)return '';

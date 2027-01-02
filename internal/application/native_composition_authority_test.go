@@ -15,7 +15,7 @@ func compositionAuthorityFixture(t *testing.T, kind string) (*nativeFixture, dom
 	t.Helper()
 	f := automaticFixture(t, kind)
 	provider := &fakeFlow{main: shaBase, branches: map[string]string{"feature/work": shaHead}, parents: map[string][]string{shaHead: {shaBase}}, deployments: map[string]string{}, applyCounts: map[string]int{}}
-	f.s.provider = provider
+	setGitHubProvider(f.s, provider)
 	exec(t, f.s, domain.Command{Action: "plan_composition", ID: "frozen-native", ProductID: "p", Data: map[string]any{"name": "frozen native", "environment_id": "dev", "components": []domain.CompositionComponent{component("component", "rev")}}})
 	v, e := f.s.Execute(context.Background(), domain.Command{Action: "reconcile_composition", Actor: "operator", ID: "frozen-native", Data: map[string]any{}})
 	if e != nil {
@@ -197,7 +197,7 @@ func TestMixedNativeParentAuthorityFencesGHAChild(t *testing.T) {
 				f := automaticFixture(t, kind)
 				ctx := context.Background()
 				provider := &fakeFlow{main: shaBase, branches: map[string]string{"feature/work": shaHead}, parents: map[string][]string{shaHead: {shaBase}}, deployments: map[string]string{}, applyCounts: map[string]int{}}
-				f.s.provider = provider
+				setGitHubProvider(f.s, provider)
 				exec(t, f.s, domain.Command{Action: "create_application", ID: "gha", ProductID: "p", Data: map[string]any{"name": "GHA sibling", "repository_id": "source"}})
 				exec(t, f.s, domain.Command{Action: "configure_component", ProductID: "p", Data: map[string]any{"application_id": "gha", "connection_id": "conn", "workflow": "build.yml", "image_repository": "ghcr.io/owner/gha", "rebuild_missing": true}})
 				exec(t, f.s, domain.Command{Action: "configure_environment", ProductID: "p", Data: map[string]any{"environment_id": "dev", "application_id": "gha", "purpose": "DEV", "connection_id": "conn", "repository_id": "gitops", "ref": "main", "path": "gha.yaml", "image_field": "spec.values.image.repository", "digest_field": "spec.values.image.tag", "allow_deploy": true, "gitops_mode": "PR"}})

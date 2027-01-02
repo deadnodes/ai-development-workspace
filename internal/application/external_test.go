@@ -17,6 +17,7 @@ type fakeDelivery struct {
 	extraBranches            []delivery.BranchInfo
 	publicPresent            bool
 	branchCalls              int
+	testCalls, discoverCalls int
 	behind                   int
 	dispatches, applies      int
 	dispatchError, applyLost bool
@@ -26,8 +27,12 @@ type fakeDelivery struct {
 	repositoryName           string
 }
 
-func (f *fakeDelivery) TestConnection(context.Context, delivery.Connection) error { return nil }
+func (f *fakeDelivery) TestConnection(context.Context, delivery.Connection) error {
+	f.testCalls++
+	return nil
+}
 func (f *fakeDelivery) DiscoverRepositories(context.Context, delivery.Connection) ([]delivery.RepositoryInfo, error) {
+	f.discoverCalls++
 	name := f.repositoryName
 	if name == "" {
 		name = "owner/source"
@@ -41,6 +46,24 @@ func (f *fakeDelivery) Branches(context.Context, delivery.Connection, string) ([
 		sha = shaHead
 	}
 	return append([]delivery.BranchInfo{{Name: "feature/work", SHA: sha}, {Name: "main", SHA: shaBase}}, f.extraBranches...), nil
+}
+func (f *fakeDelivery) ObserveBranch(ctx context.Context, c delivery.Connection, repo, branch string) (delivery.BranchInfo, error) {
+	branches, err := f.Branches(ctx, c, repo)
+	if err != nil {
+		return delivery.BranchInfo{}, err
+	}
+	for _, b := range branches {
+		if b.Name == branch {
+			return b, nil
+		}
+	}
+	return delivery.BranchInfo{}, errors.New("branch not found")
+}
+func (f *fakeDelivery) DiscoverBranchPullRequests(context.Context, delivery.Connection, string, string) ([]delivery.PullRequestObservation, error) {
+	return nil, nil
+}
+func (f *fakeDelivery) ObservePullRequest(context.Context, delivery.Connection, string, int) (delivery.PullRequestObservation, error) {
+	return delivery.PullRequestObservation{}, errors.New("pull request not found")
 }
 func (f *fakeDelivery) Compare(_ context.Context, _ delivery.Connection, _ string, base string, _ string) (delivery.CompareResult, error) {
 	f.compareBase = base
@@ -377,7 +400,7 @@ func TestOtherProductArtifactDoesNotGrantSourceProvenance(t *testing.T) {
 func TestGitLabConnectionAndRepositoryLocation(t *testing.T) {
 	s, m := fixture(t)
 	f := &fakeDelivery{repositoryURL: "https://gitlab.example/owner/source.git"}
-	s.ConfigureGitLabProvider(f)
+	configureGitLabProvider(s, f)
 	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
 	if _, err := s.Query(context.Background(), "discover_repositories", "gl"); err != nil {
 		t.Fatal(err)
@@ -410,7 +433,7 @@ func TestGitLabConnectionAndRepositoryLocation(t *testing.T) {
 func TestGitLabDiscoveryRetainsPriorCloneURL(t *testing.T) {
 	s, m := fixture(t)
 	f := &fakeDelivery{repositoryURL: "https://gitlab.example/team/service.git"}
-	s.ConfigureGitLabProvider(f)
+	configureGitLabProvider(s, f)
 	exec(t, s, domain.Command{Action: "create_gitlab_connection", ID: "gl-url", ProductID: "p", Data: map[string]any{"name": "GitLab", "base_url": "https://gitlab.example", "token_ref": "file:/run/secrets/gitlab-token"}})
 	if _, err := s.Query(context.Background(), "discover_repositories", "gl-url"); err != nil {
 		t.Fatal(err)

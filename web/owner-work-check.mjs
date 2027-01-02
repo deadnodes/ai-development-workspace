@@ -6,39 +6,42 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 
-async function checkRevokedOwnerWork() {
-  const result = document.body.appendChild(document.createElement('output'));
-  result.id = 'owner-work-check';
+function installFakeAPI() {
   const snapshot = {products:[{id:'p',name:'Shared source'}],features:[{id:'f',product_id:'p',title:'Source',status:'active'}]};
   const privateGraph = {
     nodes:[{id:'hidden',title:'Private prerequisite'}],
     edges:[{id:'edge',product_id:'p',from_feature_id:'f',to_feature_id:'hidden',status:'accepted',type:'requires',rationale:'Private edge rationale'}],
   };
   const privateQuestions = {items:[{id:'secret',title:'Private question',body:'Private answer context',kind:'decision',age_seconds:0,context_refs:[{title:'Private context title'}]}],next_cursor:'secret-cursor'};
-  let graph = privateGraph, graphReads = 0, stateStatus = 200, delayedGraph;
-  let questions = privateQuestions, questionReads = 0, delayedQuestions;
+  const check = window.ownerWorkCheck = {privateGraph,privateQuestions,graph:privateGraph,graphReads:0,stateStatus:200,delayedGraph:null,questions:privateQuestions,questionReads:0,delayedQuestions:null};
   const json = (value, status = 200) => new Response(JSON.stringify(value), {status});
   window.setInterval = () => 0;
   window.fetch = async (path, options) => {
     if (path === '/auth/me') return json({}, 404);
     if (path === '/api/statuses') return json({catalog:{},transitions:{}});
     if (path.startsWith('/api/ui-state?')) {
-      return stateStatus === 304 ? new Response(null,{status:304}) : json(snapshot, stateStatus);
+      return check.stateStatus === 304 ? new Response(null,{status:304}) : json(snapshot, check.stateStatus);
     }
     if (path.includes('/dependency-graph')) {
       if (options.cache !== 'no-store') throw new Error('Graph fetch must bypass browser cache');
-      graphReads++;
-      return graph === 'delay' ? new Promise(resolve => { delayedGraph = () => resolve(json(privateGraph)); }) :
-        graph === 'denied' ? json({error:'Access denied'}, 403) : json(graph);
+      check.graphReads++;
+      return check.graph === 'delay' ? new Promise(resolve => { check.delayedGraph = () => resolve(json(privateGraph)); }) :
+        check.graph === 'denied' ? json({error:'Access denied'}, 403) : json(check.graph);
     }
     if (path.startsWith('/api/questions?')) {
       if (options.cache !== 'no-store') throw new Error('Inbox fetch must bypass browser cache');
-      questionReads++;
-      return questions === 'delay' ? new Promise(resolve => { delayedQuestions = () => resolve(json(privateQuestions)); }) :
-        questions === 'denied' ? new Response('Not found', {status:404}) : json(questions);
+      check.questionReads++;
+      return check.questions === 'delay' ? new Promise(resolve => { check.delayedQuestions = () => resolve(json(privateQuestions)); }) :
+        check.questions === 'denied' ? new Response('Not found', {status:404}) : json(check.questions);
     }
     return json({}, 404);
   };
+}
+
+async function checkRevokedOwnerWork() {
+  const check = window.ownerWorkCheck, {privateGraph,privateQuestions} = check;
+  const result = document.body.appendChild(document.createElement('output'));
+  result.id = 'owner-work-check';
   const visible = () => document.querySelector('.owner-dependencies')?.textContent || '';
   const waitFor = async predicate => {
     for (let attempt = 0; attempt < 80; attempt++) {
@@ -60,68 +63,68 @@ async function checkRevokedOwnerWork() {
     await refresh();
     await waitFor(() => /Private prerequisite/.test(visible()) && /Private edge rationale/.test(visible()));
 
-    graph = 'delay';
+    check.graph = 'delay';
     revalidateOwnerGraph(selectedFeature());
-    await waitFor(() => delayedGraph);
-    graph = {nodes:[],edges:[]};
+    await waitFor(() => check.delayedGraph);
+    check.graph = {nodes:[],edges:[]};
     const refreshed = refresh();
     absent();
     await refreshed;
     await waitFor(() => ownerWorkCache.get('graph:p')?.loaded && !ownerWorkCache.get('graph:p')?.loading);
-    delayedGraph();
+    check.delayedGraph();
     await new Promise(resolve => setTimeout(resolve, 10));
     absent();
 
-    graph = privateGraph;
+    check.graph = privateGraph;
     await refresh();
     await waitFor(() => /Private prerequisite/.test(visible()));
-    graph = 'denied';
-    const previousReads = graphReads;
-    stateStatus = 304;
+    check.graph = 'denied';
+    const previousReads = check.graphReads;
+    check.stateStatus = 304;
     await pollLive();
-    await waitFor(() => graphReads > previousReads && /Access denied/.test(visible()));
+    await waitFor(() => check.graphReads > previousReads && /Access denied/.test(visible()));
     absent();
     if (ownerWorkCache.get('graph:p').edges) throw new Error('Denied graph retained private edges');
 
-    graph = privateGraph;
-    stateStatus = 200;
+    check.graph = privateGraph;
+    check.stateStatus = 200;
     await refresh();
     await waitFor(() => /Private prerequisite/.test(visible()));
-    stateStatus = 503;
+    check.stateStatus = 503;
     await refresh();
     absent();
-    stateStatus = 200;
+    check.stateStatus = 200;
     history.replaceState(null, '', '#questions');
     await refresh();
     await waitFor(inboxVisible);
 
-    questions = 'denied';
+    check.questions = 'denied';
     document.querySelector('[data-work-refresh]').click();
     inboxAbsent();
     await waitFor(() => ownerWorkCache.get('questions:p')?.error);
     inboxAbsent();
 
-    questions = privateQuestions;
+    check.questions = privateQuestions;
     await refresh();
     await waitFor(inboxVisible);
-    questions = 'delay';
+    check.questions = 'delay';
     revalidateOwnerQuestions();
-    await waitFor(() => delayedQuestions);
-    questions = 'denied';
+    await waitFor(() => check.delayedQuestions);
+    check.questions = 'denied';
     await pollLive();
     await waitFor(() => ownerWorkCache.get('questions:p')?.error);
-    delayedQuestions();
+    check.delayedQuestions();
     await new Promise(resolve => setTimeout(resolve, 10));
     inboxAbsent();
 
-    questions = privateQuestions;
+    check.questions = privateQuestions;
     await refresh();
     await waitFor(inboxVisible);
-    questions = 'denied';
-    stateStatus = 304;
-    const readsBeforeDenial = questionReads;
+    check.questions = 'denied';
+    check.stateStatus = 304;
+    const readsBeforeDenial = check.questionReads;
     await pollLive();
-    await waitFor(() => questionReads > readsBeforeDenial && ownerWorkCache.get('questions:p')?.error);
+    await waitFor(() => check.questionReads > readsBeforeDenial && ownerWorkCache.get('questions:p')?.error);
     inboxAbsent();
     result.textContent = 'PASS: dependency graph and question inbox revocation';
   } catch (error) {
@@ -139,9 +142,12 @@ const server = createServer(async (request, response) => {
     if (path === '/owner-work-check.js') {
       response.setHeader('Content-Type', 'text/javascript');
       response.end(`(${checkRevokedOwnerWork.toString()})();`);
+    } else if (path === '/owner-work-api.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(`(${installFakeAPI.toString()})();`);
     } else if (path === '/') {
       response.setHeader('Content-Type', 'text/html');
-      response.end((await readFile(new URL('index.html', root), 'utf8')).replace('</head>', '<script defer src="/owner-work-check.js"></script></head>'));
+      response.end((await readFile(new URL('index.html', root), 'utf8')).replace('<head>', '<head><script src="/owner-work-api.js"></script>').replace('</head>', '<script defer src="/owner-work-check.js"></script></head>'));
     } else {
       assert.match(path, /^\/[\w.-]+\.(js|css)$/);
       response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' : 'text/css');

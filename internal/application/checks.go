@@ -121,11 +121,11 @@ func (s *Service) queueWorkerCheck(st *domain.State, jobID string) error {
 	if j.Inputs.Check == nil {
 		return nil
 	}
-	if _, ok := s.provider.(delivery.CheckRunProvider); !ok {
-		return invalid("check publication provider unavailable")
-	}
 	source, conn, physical, e := checkPhysical(st, j.ProductID, j.Inputs.RepositoryID)
 	if e != nil {
+		return e
+	}
+	if _, e = gitHostPart[delivery.CheckRunProvider](s, conn.Config, "publish checks"); e != nil {
 		return e
 	}
 	if conn.Config.AppID != j.Inputs.Check.ExpectedAppID {
@@ -319,14 +319,18 @@ func checkStep(st *domain.State, op *domain.ExternalOperation, detail string, te
 	st.OperationSteps = append(st.OperationSteps, domain.OperationStep{Meta: domain.Meta{ID: id(), ProductID: op.ProductID, FeatureID: op.FeatureID, Actor: "system/check-publication", CreatedAt: now, UpdatedAt: now}, OperationID: op.ID, Phase: op.Phase, Status: op.Status, Detail: detail})
 }
 func (s *Service) tickCheck(ctx context.Context, op domain.ExternalOperation, token string) error {
-	provider, ok := s.provider.(delivery.CheckRunProvider)
-	if !ok {
-		return s.checkUpdate(ctx, op, token, func(st *domain.State, current *domain.ExternalOperation) error {
-			current.Status = "FAILED"
-			current.Error = "CHECK_PROVIDER_UNAVAILABLE"
-			checkStep(st, current, "Check provider unavailable", true)
-			return nil
-		})
+	var provider delivery.CheckRunProvider
+	if op.CheckPublication != nil {
+		var partErr error
+		provider, partErr = gitHostPart[delivery.CheckRunProvider](s, op.CheckPublication.Connection, "publish checks")
+		if partErr != nil {
+			return s.checkUpdate(ctx, op, token, func(st *domain.State, current *domain.ExternalOperation) error {
+				current.Status = "FAILED"
+				current.Error = "CHECK_PROVIDER_UNAVAILABLE"
+				checkStep(st, current, partErr.Error(), true)
+				return nil
+			})
+		}
 	}
 	var action string
 	var cp domain.CheckPublication

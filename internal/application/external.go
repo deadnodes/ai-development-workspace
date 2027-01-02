@@ -1,7 +1,6 @@
 package application
 
 import (
-	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -17,7 +16,6 @@ import (
 )
 
 var repositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-var gitlabRepositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$`)
 var imageName = regexp.MustCompile(`^ghcr\.io/[a-z0-9][a-z0-9._/-]+$`)
 
 func connection(st *domain.State, i string) *domain.GitHubConnection {
@@ -197,15 +195,17 @@ func scopedConnection(st *domain.State, id, product string) (*domain.GitHubConne
 	if c == nil || product == "" {
 		return nil, invalid("product connection grant required")
 	}
-	if c.ProductID == product {
-		return c, nil
-	}
+	granted := c.ProductID == product
 	for _, g := range st.ConnectionGrants {
-		if g.ConnectionID == id && g.ProductID == product {
-			return c, nil
-		}
+		granted = granted || g.ConnectionID == id && g.ProductID == product
 	}
-	return nil, invalid("product has no grant for instance connection")
+	if !granted {
+		return nil, invalid("product has no grant for instance connection")
+	}
+	if err := scopedGitHost(st, c.Config, product); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 func registeredRepository(st *domain.State, connectionID, fullName string) *domain.RegisteredRepository {
 	return registeredRepositoryIdentity(st, connectionID, fullName, 0)
@@ -245,9 +245,6 @@ func associateRegistryConnection(v *domain.RegisteredRepository, conn *domain.Gi
 	}
 }
 
-func secretRef(ref string) bool {
-	return (strings.HasPrefix(ref, "env:") && len(ref) > 4 && !strings.ContainsAny(ref[4:], " /\n\r\t")) || (strings.HasPrefix(ref, "file:/") && len(ref) > 6 && !strings.ContainsAny(ref, "\n\r"))
-}
 func terminalOperation(status string) bool {
 	return domain.TerminalOperation(status)
 }
@@ -318,65 +315,6 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		v := domain.ConnectionGrant{Meta: m, ConnectionID: input.ConnectionID}
 		st.ConnectionGrants = append(st.ConnectionGrants, v)
 		return v, m, nil
-	case "create_github_connection":
-		var input struct {
-			Name                  string `json:"name"`
-			AppID                 int64  `json:"app_id"`
-			InstallationID        int64  `json:"installation_id"`
-			PrivateKeyRef         string `json:"private_key_ref"`
-			Owner                 string `json:"owner"`
-			APIURL                string `json:"api_url"`
-			RegistryCredentialRef string `json:"registry_credential_ref"`
-		}
-		if e := decode(c.Data, &input); e != nil {
-			return nil, m, e
-		}
-		if c.ProductID != "" && !productExists(st, c.ProductID) {
-			return nil, m, missing("product", c.ProductID)
-		}
-		if strings.TrimSpace(input.Name) == "" || input.AppID <= 0 || input.InstallationID <= 0 || input.Owner == "" || !secretRef(input.PrivateKeyRef) {
-			return nil, m, invalid("name, app_id, installation_id, owner and env:/file: private_key_ref required")
-		}
-		if input.APIURL == "" {
-			input.APIURL = "https://api.github.com"
-		}
-		u, e := url.Parse(input.APIURL)
-		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return nil, m, invalid("api_url must be an HTTPS API origin/base")
-		}
-		if input.RegistryCredentialRef != "" {
-			return nil, m, invalid("permanent registry credentials are not supported; use the correlated Actions report")
-		}
-		v, e := createConnectionWithGrant(st, c, m, input.Name, delivery.Connection{AppID: input.AppID, InstallationID: input.InstallationID, PrivateKeyRef: input.PrivateKeyRef, Owner: input.Owner, APIURL: strings.TrimRight(input.APIURL, "/")})
-		if e != nil {
-			return nil, m, e
-		}
-		return v, m, nil
-	case "create_gitlab_connection":
-		var input struct {
-			Name     string `json:"name"`
-			BaseURL  string `json:"base_url"`
-			TokenRef string `json:"token_ref"`
-			CARef    string `json:"ca_ref"`
-		}
-		if e := decode(c.Data, &input); e != nil {
-			return nil, m, e
-		}
-		if c.ProductID != "" && !productExists(st, c.ProductID) {
-			return nil, m, missing("product", c.ProductID)
-		}
-		u, e := url.Parse(input.BaseURL)
-		if strings.TrimSpace(input.Name) == "" || !strings.HasPrefix(input.TokenRef, "file:/") || !secretRef(input.TokenRef) || e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return nil, m, invalid("name, HTTPS base_url and file:/run/secrets token_ref required")
-		}
-		if input.CARef != "" && !strings.HasPrefix(input.CARef, "file:/") {
-			return nil, m, invalid("ca_ref must reference a PEM file under RCP_SECRET_DIR")
-		}
-		v, e := createConnectionWithGrant(st, c, m, input.Name, delivery.Connection{ProviderKind: "gitlab", APIURL: strings.TrimRight(input.BaseURL, "/"), TokenRef: input.TokenRef, CARef: input.CARef})
-		if e != nil {
-			return nil, m, e
-		}
-		return v, m, nil
 	case "import_repository":
 		var input struct {
 			BaseBranch    string  `json:"base_branch"`
@@ -403,11 +341,8 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 		if e != nil {
 			return nil, m, e
 		}
-		validRepositoryName := repositoryName.MatchString(input.FullName)
-		if conn.Config.ProviderKind == "gitlab" {
-			validRepositoryName = gitlabRepositoryName.MatchString(input.FullName)
-		}
-		if !validRepositoryName || conn.Config.ProviderKind != "gitlab" && !strings.EqualFold(strings.Split(input.FullName, "/")[0], conn.Config.Owner) || !slices.Contains(domain.RepositoryRoles(), input.Role) || !safeBranch(input.DefaultBranch) {
+		_, kind, _ := gitConnectionKind(conn.Config)
+		if kind.Git == nil || !kind.Git.ValidName(conn.Config, input.FullName) || !slices.Contains(domain.RepositoryRoles(), input.Role) || !safeBranch(input.DefaultBranch) {
 			return nil, m, invalid("repository owner, valid role and default_branch required")
 		}
 		if input.Note != nil && !validRepositoryNote(*input.Note) {
@@ -436,10 +371,7 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 				registered.DefaultProductID = c.ProductID
 			}
 		}
-		providerKind := conn.Config.ProviderKind
-		if providerKind == "" {
-			providerKind = "github"
-		}
+		providerKind := conn.Config.Kind()
 		var repo *domain.Repository
 		for i := range st.Repositories {
 			candidate := &st.Repositories[i]
@@ -464,13 +396,7 @@ func applyExternal(st *domain.State, c domain.Command, m domain.Meta, authority 
 			repo.Note = *input.Note
 		}
 		if repo.URL == "" {
-			if providerKind == "gitlab" && registered.URL != "" {
-				repo.URL = registered.URL
-			} else if providerKind == "gitlab" {
-				repo.URL = strings.TrimRight(conn.Config.APIURL, "/") + "/" + input.FullName
-			} else {
-				repo.URL = "https://github.com/" + input.FullName
-			}
+			repo.URL = kind.Git.WebURL(conn.Config, input.FullName, registered.URL)
 		}
 		bindingMeta := m
 		bindingMeta.ID = id()

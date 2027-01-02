@@ -85,7 +85,7 @@ type GitCommitStatusProjection struct {
 func projectCommitStatus(o domain.CommitStatusObservation, now time.Time) GitCommitStatusProjection {
 	seen := statusSeenAt(&o)
 	out := GitCommitStatusProjection{RepositoryID: o.RepositoryID, RegisteredRepositoryID: o.RegisteredRepositoryID, SHA: o.SHA, State: o.State, Pipelines: o.Pipelines, Statuses: o.Statuses, ObservedAt: o.ObservedAt, LastSeenAt: seen}
-	if now.Sub(seen) > commitStatusFreshness {
+	if !finalCommitStatus(o) && now.Sub(seen) > commitStatusFreshness {
 		out.State = "unknown"
 		out.LastKnownState = o.State
 	}
@@ -418,6 +418,9 @@ func featureGraphForContext(ctx context.Context, st domain.State, id string) (*F
 			if latest != nil {
 				pr.URL = latest.URL
 				pr.Status = strings.ToUpper(latest.State)
+				if latest.State == "open" && latest.Draft {
+					pr.Status = "DRAFT"
+				}
 				pr.Title = latest.Title
 				pr.Draft = latest.Draft
 				pr.ApprovalState = latest.ApprovalState

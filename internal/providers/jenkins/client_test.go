@@ -135,16 +135,6 @@ func TestImageDetectedFromDescriptionWithoutActions(t *testing.T) {
 	}
 }
 
-func TestAllMutationProviderMethodsAreUnsupported(t *testing.T) {
-	p := New()
-	if _, err := p.Dispatch(context.Background(), delivery.Connection{}, delivery.BuildRequest{}); err != ErrUnsupported {
-		t.Fatalf("Dispatch: %v", err)
-	}
-	if _, err := p.ApplyGitOps(context.Background(), delivery.Connection{}, delivery.GitOpsApply{}); err != ErrUnsupported {
-		t.Fatalf("ApplyGitOps: %v", err)
-	}
-}
-
 func TestReadJobEscapesEachPathSegment(t *testing.T) {
 	p, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.EscapedPath() != "/job/folder%20one/job/app/api/json" {

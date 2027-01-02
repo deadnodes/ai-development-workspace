@@ -161,10 +161,10 @@ func TestHotWorkerScopedEquivalent(t *testing.T) {
 					case "git-tick":
 						_, err = s.Tick(context.Background())
 					case "git-failure":
-						s.provider = &fakePRObserver{fakeDelivery: provider, fail: true}
+						setGitHubProvider(s, &fakePRObserver{fakeDelivery: provider, fail: true})
 						err = s.observeGit(context.Background(), op, "lease")
 					case "repository", "repository-duplicate":
-						s.provider = &inventoryGitFake{fakeDelivery: provider}
+						setGitHubProvider(s, &inventoryGitFake{fakeDelivery: provider})
 						err = s.observeRepositoryGit(context.Background(), op, "lease")
 						if mode == "repository-duplicate" && err == nil {
 							// Restore only the lease, retaining the inventory for duplicate detection.

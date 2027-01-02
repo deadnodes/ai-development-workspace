@@ -28,7 +28,7 @@ func mainCandidateFixture(t *testing.T, kind string) (*nativeFixture, *mainCandi
 	t.Helper()
 	f := automaticFixture(t, kind)
 	p := &mainCandidateProvider{fakeFlow: fakeFlow{main: shaHead, parents: map[string][]string{shaHead: {shaBase}}}, observation: delivery.PullRequestObservation{Number: 17, State: "merged", BaseRepositoryID: 101, HeadRepositoryID: 101, Base: "main", Head: "feature/work", HeadSHA: shaHead, MergeSHA: shaHead, MergedAt: time.Now().UTC().Truncate(time.Second)}}
-	f.s.provider = p
+	setGitHubProvider(f.s, p)
 	if err := f.store.Update(context.Background(), func(st *domain.State) error {
 		st.Environments = append(st.Environments, domain.Environment{Meta: domain.Meta{ID: "prod", ProductID: "p"}, Cluster: "fixture", Namespace: "prod"})
 		target := *environmentBinding(st, "dev", "component")

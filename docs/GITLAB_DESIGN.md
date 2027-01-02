@@ -4,9 +4,9 @@
 
 The adapter observes source context only. It does not dispatch Jenkins jobs, write GitOps, or manage Terraform/Argo CD. Future integration points are build evidence keyed by repository+SHA (Jenkins), desired-state commit/reconciliation evidence (Argo CD), and external-system/dependency records (Terraform); no new authority is implied here.
 
-`internal/delivery/types.go:117-127` currently defines the required `delivery.Provider`: `TestConnection`, `DiscoverRepositories`, `Branches`, `Compare`, `Dispatch`, `FindRun`, `InspectArtifact`, `ReadGitOps`, `ApplyGitOps`. A GitLab implementation of this interface can serve the current application, but the read-only adapter must return a typed `ErrUnsupported` (never fake success) from `Dispatch`, `FindRun`, `InspectArtifact`, `ReadGitOps`, and `ApplyGitOps`. These interface methods exist partly for GitHub execution and are not Jenkins/Argo implementations.
+`delivery.GitHost` is the required read interface for GitLab connections. `delivery.BuildRunner` and `delivery.GitOpsWriter` are separate. Delivery uses the connection's client and refuses GitLab operations requiring build or GitOps methods. GitLab does not implement those methods or return `ErrUnsupported` stubs for them.
 
-Read ports already available: `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The first two mutating-shaped ports must return unsupported: `EnsureRef` and source mutation ports `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
+Other provider ports include `RefProvider.EnsureRef` (`internal/delivery/branch.go:5-8`), `ReviewProvider.PullRequestReview` (`reviews.go:28-30`), `PullRequestObserver.ObservePullRequest` (`pull_requests.go:11-18`), `ScopedGitObserver.ObserveBranch` / `DiscoverBranchPullRequests` (`pull_requests.go:20-25`). The GitLab adapter does not implement `EnsureRef` or the source mutation ports `SourceProvider.ComposeSource` / `AdvanceMain` (`source.go:23-28`). `CheckRunProvider` (`checks.go:8-16`) is a publication API; do not implement it for read-only mode. Pipeline/commit check reading should use a separate read observer rather than overloading this write port.
 
 `RepositoryInfo`, `BranchInfo`, `CommitInfo`, `CompareResult` (`types.go:20-45`) map naturally to GitLab project ID/path, branch heads, commit metadata and compare result. Existing UI/MCP Git refresh already persists branch, commit and comparison observations (`domain.GitObservation`, `internal/domain/external.go:70-81`); `get_git_state` exposes saved observations, with staleness caveat (`internal/agentguide/tools.go:78`).
 
@@ -16,7 +16,7 @@ For MR list/branch discovery implement `ScopedGitObserver`; for exact MR reads i
 
 `ReviewProvider` returns a GitHub-shaped review with comments (`reviews.go:8-30`); `SyncReview` imports selected P1/P2 GitHub bot comments as findings (`internal/application/reviews.go:30-100`). GitLab should not masquerade as that bot. Either implement its review semantics explicitly in a provider-neutral review snapshot before enabling `sync_pull_request_review`, or return unsupported for that command. The existing persisted `ReviewSync` stores full `delivery.PullRequestReview` (`internal/domain/reviews.go:11-18`), so richer MR/approval data needs a dedicated immutable observation model or an intentional type extension.
 
-Commit/pipeline statuses are not currently read via `CheckRunProvider`: that port writes GitHub checks. Add optional `CommitStatusObserver` returning bounded pipeline/job and commit-status summaries keyed to exact SHA; connect it to the existing refresh path and UI/MCP status projection. UI/MCP presentation must distinguish pending/running/passed/failed/canceled and unknown/stale. Do not report Jenkins/Argo states as GitLab CI.
+`CheckRunProvider` writes GitHub checks. Both GitHub and GitLab read exact-SHA status through `CommitStatusObserver` on Integration refresh; GitLab also reports pipelines. UI/MCP presentation distinguishes pending/running/passed/failed/canceled and unknown/stale. Jenkins/Argo states are not GitLab CI.
 
 ## Repository identity and migration
 
@@ -48,7 +48,7 @@ For a future Bitbucket move, preserve stable repository identity while appending
 
 | Step | Verifiable result and tests | Estimated files |
 | --- | --- | --- |
-| 1. Read contract and config | `GitLabProvider` compile-time interface assertions; connection test, project discovery, branch, commit, compare fixtures for GitLab.com/self-hosted; URL, pagination, auth, TLS CA, redirect and size failures. Unsupported methods return stable typed errors. | 4–6: delivery types/ports, provider client, tests, server wiring |
+| 1. Read contract and config | `GitHost` compile-time interface assertion; connection test, project discovery, branch, commit, compare fixtures for GitLab.com/self-hosted; URL, pagination, auth, TLS CA, redirect and size failures. | 4–6: delivery types/ports, provider client, tests, server wiring |
 | 2. Connection and repository identity | Create/test/grant/import APIs and validation; token never appears in serialized state, audit or errors; migration maps GitHub/Forgejo IDs and preserves Product attachment/reference counts. | 6–10: domain model, application commands, persistence/validation, transport schema, migration tests |
 | 3. Git observations | Refresh selected Integration/repository via existing worker; branch/compare/commit UI and `get_git_state` show source/provider and observation age. Test pagination, stale refs, rate limits, out-of-scope projects, scheduler replay. | 5–8: provider, application refresh, query projection, UI/MCP, tests |
 | 4. MR and checks snapshots | Persist deduplicated append-only MR observations; list/detail shows state, approvals, author, merged_by, merge SHA; exact replay no-op, old reads cannot replace new, backup/reopen retains history. Read-only pipeline/commit status reports exact SHA. | 6–10: delivery ports/types, provider, domain/storage, application, UI/MCP, tests |
@@ -66,9 +66,9 @@ Expected total: roughly 23–38 touched files, with overlap between steps; schem
 
 ## Evidence and boundaries
 
-Provider ports and data shapes: `internal/delivery/types.go:20-45,117-127`, `branch.go:5-8`, `reviews.go:8-30`, `checks.go:8-16`, `pull_requests.go:11-25`, `source.go:23-34`.
+Provider ports and data shapes: `internal/delivery/types.go`, `branch.go:5-8`, `reviews.go:8-30`, `checks.go:8-16`, `pull_requests.go:11-25`, `source.go:23-34`.
 
-Current wiring: GitHub is the primary application provider (`cmd/server/main.go:171-172`); Forgejo currently enters the build/deployment configuration path (`main.go:185-212`). `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
+Current wiring: delivery uses each connection's client; candidate-dev still uses the GitHub application provider. GitHub and GitLab are compiled-in git host plugins. Forgejo enters the build/deployment configuration path. `domain.Repository` and `RegisteredRepository` distinguish Product attachment from instance registry today, but not from provider-independent identity (`internal/domain/model.go:334-341`; `internal/domain/external.go:215-228`). Existing docs: `docs/PROVIDER_CHECKS.md`, `docs/PR_REVIEWS.md`, `docs/REPOSITORY_PURPOSES.md`, `docs/MANAGED_BRANCHES.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`.
 Scope of this document: design only; no live GitLab host was used.
 
 ## History query and fill behavior

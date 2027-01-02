@@ -66,7 +66,7 @@ func (p *Provider) Dispatch(ctx context.Context, c delivery.Connection, r delive
 	if e != nil {
 		return result, e
 	}
-	b, _, status, e := p.do(ctx, "POST", base+"/repos/"+repo+"/actions/workflows/"+url.PathEscape(r.Workflow)+"/dispatches", token, map[string]any{"ref": r.Ref, "inputs": inputs, "return_run_details": true})
+	b, _, status, e := p.do(installationContext(ctx, base, c.InstallationID), "POST", base+"/repos/"+repo+"/actions/workflows/"+url.PathEscape(r.Workflow)+"/dispatches", token, map[string]any{"ref": r.Ref, "inputs": inputs, "return_run_details": true})
 	if e != nil {
 		return result, e
 	}
@@ -210,14 +210,14 @@ func (p *Provider) resultReport(ctx context.Context, c delivery.Connection, repo
 	if e != nil {
 		return report, e
 	}
-	body, headers, status, e := p.do(ctx, "GET", fmt.Sprintf("%s/repos/%s/actions/artifacts/%d/zip", base, repo, artifactID), token, nil)
+	body, headers, status, e := p.do(installationContext(ctx, base, c.InstallationID), "GET", fmt.Sprintf("%s/repos/%s/actions/artifacts/%d/zip", base, repo, artifactID), token, nil)
 	if status == 302 {
 		target := headers.Get("Location")
 		u, parseErr := url.Parse(target)
 		if parseErr != nil || u.Scheme != "https" || u.User != nil || !(strings.HasSuffix(u.Hostname(), ".blob.core.windows.net") || strings.HasSuffix(u.Hostname(), ".actions.githubusercontent.com")) {
 			return report, errors.New("untrusted artifact download destination")
 		}
-		body, _, _, e = p.do(ctx, "GET", target, "", nil)
+		body, _, _, e = p.do(context.WithValue(ctx, installationContextKey{}, ""), "GET", target, "", nil)
 	}
 	if e != nil {
 		return report, e

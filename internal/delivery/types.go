@@ -22,6 +22,14 @@ type Connection struct {
 	APIURL                string `json:"api_url"`
 	RegistryCredentialRef string `json:"registry_credential_ref,omitempty"`
 }
+
+func (c Connection) Kind() string {
+	if c.ProviderKind == "" {
+		return "github"
+	}
+	return c.ProviderKind
+}
+
 type RepositoryInfo struct {
 	ID            int64  `json:"id"`
 	FullName      string `json:"full_name"`
@@ -122,14 +130,29 @@ type GitOpsResult struct {
 	URL            string `json:"url"`
 	AlreadyApplied bool   `json:"already_applied"`
 }
-type Provider interface {
+type GitHost interface {
 	TestConnection(context.Context, Connection) error
 	DiscoverRepositories(context.Context, Connection) ([]RepositoryInfo, error)
 	Branches(context.Context, Connection, string) ([]BranchInfo, error)
 	Compare(context.Context, Connection, string, string, string) (CompareResult, error)
+	ScopedGitObserver
+	PullRequestObserver
+}
+
+type BuildRunner interface {
 	Dispatch(context.Context, Connection, BuildRequest) (DispatchResult, error)
 	FindRun(context.Context, Connection, BuildRequest) (RunResult, error)
 	InspectArtifact(context.Context, Connection, ArtifactRequest) (ArtifactResult, error)
+}
+
+type GitOpsWriter interface {
 	ReadGitOps(context.Context, Connection, GitOpsRequest) (GitOpsSnapshot, error)
 	ApplyGitOps(context.Context, Connection, GitOpsApply) (GitOpsResult, error)
+}
+
+// Provider keeps the GitHub client needed by delivery until it reads clients per connection.
+type Provider interface {
+	GitHost
+	BuildRunner
+	GitOpsWriter
 }

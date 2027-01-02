@@ -43,7 +43,7 @@ func (p *Provider) proposalReader(ctx context.Context, c delivery.Connection) (*
 	if t.value == "" || !t.expires.After(p.now().Add(time.Minute)) {
 		return nil, errors.New("proposal lookup requires an existing unexpired connection session; outcome unresolved")
 	}
-	return &proposalReader{p: p, ctx: ctx, base: base, token: t.value, sessionExpires: t.expires}, nil
+	return &proposalReader{p: p, ctx: installationContext(ctx, base, c.InstallationID), base: base, token: t.value, sessionExpires: t.expires}, nil
 }
 
 func (r *proposalReader) get(path string, out any) error {

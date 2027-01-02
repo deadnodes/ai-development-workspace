@@ -67,7 +67,7 @@ func historyFixture(t *testing.T) (*Service, *memoryStore, *historyFake, string,
 	t.Helper()
 	s, m, f := externalFixture(t)
 	fake := &historyFake{fakeDelivery: f, items: map[string][]delivery.PullRequestObservation{}, listErr: map[string]error{}, commitsErr: map[int]error{}}
-	s.provider = fake
+	setGitHubProvider(s, fake)
 	return s, m, fake, repositoryLocator(&m.state, *repositoryBinding(&m.state, "source")), repositoryLocator(&m.state, *repositoryBinding(&m.state, "gitops"))
 }
 

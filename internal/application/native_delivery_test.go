@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"releasecontrol/internal/ociverify"
 	"releasecontrol/internal/workerconfig"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ import (
 func automaticFixture(t *testing.T, kind string) *nativeFixture {
 	t.Helper()
 	f := newNativeFixture(t, kind)
-	f.s.provider = &fakeDelivery{}
+	setGitHubProvider(f.s, &fakeGitOpsPR{fakeDelivery: &fakeDelivery{}})
 	seed, e := f.store.Read(context.Background())
 	if e != nil {
 		t.Fatal(e)
@@ -68,6 +69,44 @@ func automaticQueue(t *testing.T, f *nativeFixture) domain.ExternalOperation {
 	}
 	return v.(domain.ExternalOperation)
 }
+
+func TestAutomaticNativeGitLabGitOpsBlocksBeforeWorkerJob(t *testing.T) {
+	f := automaticFixture(t, "local")
+	ctx := context.Background()
+	configureGitLabProvider(f.s, &readOnlyGitLab{GitHost: &fakeDelivery{}})
+	_ = gitLabConnection(t, f.s)
+	if err := f.store.Update(ctx, func(st *domain.State) error {
+		environmentBinding(st, "dev", "component").ConnectionID = "gl"
+		repositoryBinding(st, "gitops").ConnectionID = "gl"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.s.Execute(ctx, automaticCommand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.Update(ctx, func(st *domain.State) error {
+		op := operationByID(st, v.(domain.ExternalOperation).ID)
+		if op == nil || op.Native == nil {
+			return fmt.Errorf("native deployment was not queued")
+		}
+		op.Phase = "NATIVE_BUILD"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nativeTick(t, f)
+	st, err := f.store.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := operationByID(&st, v.(domain.ExternalOperation).ID)
+	if op == nil || op.Status != "FAILED" || op.DeploymentState != "BLOCKED" || !strings.Contains(op.Detail, "GitLab connections cannot write GitOps") || len(st.WorkerJobs) != 0 {
+		t.Fatalf("native GitLab GitOps refusal: op=%+v jobs=%d", op, len(st.WorkerJobs))
+	}
+}
+
 func automaticBuild(t *testing.T, f *nativeFixture) domain.WorkerLease {
 	t.Helper()
 	ctx := context.Background()
@@ -406,7 +445,7 @@ func TestNativeSelectedCompositionOriginAndPublicProofDenial(t *testing.T) {
 			f := automaticFixture(t, "local")
 			ctx := context.Background()
 			provider := &fakeFlow{main: shaBase, branches: map[string]string{"feature/work": shaHead}, parents: map[string][]string{shaHead: {shaBase}}, deployments: map[string]string{}, applyCounts: map[string]int{}}
-			f.s.provider = provider
+			setGitHubProvider(f.s, provider)
 			exec(t, f.s, domain.Command{Action: "plan_composition", ID: "selected-native", ProductID: "p", Data: map[string]any{"name": "selected native", "environment_id": "dev", "components": []domain.CompositionComponent{component("component", "rev")}}})
 			v, e := f.s.Execute(ctx, domain.Command{Action: "reconcile_composition", Actor: "operator", ID: "selected-native", Data: map[string]any{}})
 			if e != nil {

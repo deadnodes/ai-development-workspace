@@ -53,3 +53,73 @@ routeResponse({ok:true,status:200,json:async()=>routeState});await new Promise(r
 assert.equal(run('state.features[0].id'),'f2');assert.match(main.textContent,/Loaded through hashchange/);
 observer.disconnect();dom.window.close();
 console.log('Live DOM tests passed: conditional/no-overlap polling, stable keyed nodes, focus/scroll/details/drafts, stale reads, errors and timeout recovery.');
+
+// The startup refresh begins before live.js loads. A later refresh must own the route and state.
+{
+ for(const lateStatus of [404,200]){
+  const startup=new JSDOM(fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8'),{url:'http://localhost/?product=p#f',runScripts:'outside-only',pretendToBeVisual:true});
+  const page=startup.window,context=startup.getInternalVMContext(),execute=s=>vm.runInContext(s,context);
+  page.setInterval=()=>0;
+  const current={products:[{id:'p',name:'Product'}],features:[{id:'f',product_id:'p',title:'Current feature',status:'active'}]};
+  const old={products:[{id:'other',name:'Other product'}],features:[{id:'other',product_id:'other',title:'Old feature',status:'active'}]};
+  const answer=(value,status=200)=>({ok:status>=200&&status<300,status,json:async()=>value});
+  let releaseAuth,releaseFirst,started;
+  const firstStarted=new Promise(resolve=>{started=resolve;});
+  let stateReads=0;
+  page.fetch=path=>{
+   if(path==='/auth/me')return new Promise(resolve=>{releaseAuth=resolve;});
+   if(path==='/api/statuses')return Promise.resolve(answer({catalog:{},transitions:{}}));
+   if(path.startsWith('/api/ui-state?')){
+    if(++stateReads===1)return new Promise(resolve=>{releaseFirst=resolve;started();});
+    return Promise.resolve(stateReads===2?answer(current):answer({},404));
+   }
+   return Promise.resolve(answer({},404));
+  };
+  execute(fs.readFileSync(new URL('./static/app.js',import.meta.url),'utf8'));
+  execute('const originalRefresh=refresh;refresh=()=>{const pending=originalRefresh();if(!window.firstRefreshDone)window.firstRefreshDone=pending;return pending;};');
+  releaseAuth(answer({},404));
+  await firstStarted;
+  for(const file of ['external','flow','library','workspace','live'])execute(fs.readFileSync(new URL(`./static/${file}.js`,import.meta.url),'utf8'));
+  await execute('refresh()');
+  releaseFirst(answer(lateStatus===404?{}:old,lateStatus));
+  await page.firstRefreshDone;
+  assert.equal(page.location.hash,'#f',`late ${lateStatus} changed the route`);
+  assert.equal(execute('productID'),'p',`late ${lateStatus} changed the product`);
+  assert.equal(execute('state.features[0].title'),'Current feature',`late ${lateStatus} replaced the state`);
+  startup.window.close();
+ }
+}
+console.log('Startup refresh tests passed: late 404 and 200 cannot replace a newer feature.');
+
+// A timed-out plugin read must repaint startup navigation even before live.js loads.
+{
+ const startup=new JSDOM(fs.readFileSync(new URL('./static/index.html',import.meta.url),'utf8'),{url:'http://localhost/?product=p',runScripts:'outside-only',pretendToBeVisual:true});
+ const page=startup.window,execute=s=>vm.runInContext(s,startup.getInternalVMContext());
+ const answer=value=>({ok:true,status:200,json:async()=>value});
+ let fireTimeout,timeoutScheduled,answerPlugins;
+ const timeoutReady=new Promise(resolve=>{timeoutScheduled=resolve;});
+ const pluginsReady=new Promise(resolve=>{answerPlugins=resolve;});
+ page.setInterval=()=>0;
+ page.setTimeout=(fn,ms)=>{assert.equal(ms,700);fireTimeout=fn;timeoutScheduled();return 1;};
+ page.clearTimeout=()=>{};
+ page.fetch=path=>{
+  if(path==='/auth/me')return Promise.resolve({status:404});
+  if(path==='/api/statuses')return Promise.resolve(answer({catalog:{},transitions:{}}));
+  if(path.startsWith('/api/ui-state?'))return Promise.resolve(answer({products:[{id:'p',name:'Product'}],features:[]}));
+  if(path==='/api/plugins?product_id=p')return pluginsReady;
+  throw new Error(`Unexpected startup read: ${path}`);
+ };
+ execute(fs.readFileSync(new URL('./static/app.js',import.meta.url),'utf8'));
+ execute(fs.readFileSync(new URL('./static/settings.js',import.meta.url),'utf8'));
+ execute('const startupRefresh=refresh;refresh=()=>{window.startupRefreshDone=startupRefresh();return window.startupRefreshDone;};');
+ execute('const startupPlugins=refreshPlugins;refreshPlugins=(...args)=>{window.startupPluginsDone=startupPlugins(...args);return window.startupPluginsDone;};');
+ await timeoutReady;
+ fireTimeout();
+ await page.startupRefreshDone;
+ assert.equal(page.document.querySelector('.nav-delivery').hidden,false);
+ answerPlugins(answer([{id:'delivery',installation_on:true,product_on:false}]));
+ await page.startupPluginsDone;
+ assert.equal(page.document.querySelector('.nav-delivery').hidden,true,'late disabled Delivery plugin must hide startup navigation');
+ startup.window.close();
+}
+console.log('Startup plugin timeout test passed: late disabled Delivery hides navigation.');

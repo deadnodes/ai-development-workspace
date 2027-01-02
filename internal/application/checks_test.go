@@ -301,7 +301,7 @@ func TestWorkerChecksRestoreActiveAndCompletedMetadataCannotWrite(t *testing.T) 
 				}
 				dest, m := fixture(t)
 				m.state = domain.EmptyState()
-				dest.provider = p
+				setGitHubProvider(dest, p)
 				dest.ConfigureWorkers(checksAuthority(t))
 				if _, e = dest.RestoreBackup(context.Background(), "fixture", backup.ArchiveBase64, backup.SHA256); e != nil {
 					t.Fatal(e)
@@ -727,7 +727,7 @@ func TestWorkerChecksPostIOGrantLossAndRestoreNoWrites(t *testing.T) {
 			}
 			dest, destStore := fixture(t)
 			destStore.state = domain.EmptyState()
-			dest.provider = p
+			setGitHubProvider(dest, p)
 			dest.ConfigureWorkers(checksAuthority(t))
 			if _, e = dest.RestoreBackup(context.Background(), "fixture", backup.ArchiveBase64, backup.SHA256); e != nil {
 				t.Fatal(e)

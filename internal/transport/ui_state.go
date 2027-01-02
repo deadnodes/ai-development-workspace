@@ -33,7 +33,7 @@ func uiStateSnapshot(service Service) http.HandlerFunc {
 			respond(w, nil, e)
 			return
 		}
-		b, e := json.Marshal(v)
+		b, e := marshalUIState(v)
 		if e != nil {
 			respond(w, nil, e)
 			return
@@ -62,6 +62,34 @@ func uiStateSnapshot(service Service) http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(b)
 	}
+}
+
+func marshalUIState(v domain.UIState) ([]byte, error) {
+	integrations := make([]any, 0, len(v.Integrations))
+	for _, integration := range v.Integrations {
+		if v.Projection.FeatureID != "" && integration.FeatureID == v.Projection.FeatureID {
+			integrations = append(integrations, integration)
+			continue
+		}
+		integrations = append(integrations, struct {
+			ID           string               `json:"id"`
+			ProductID    string               `json:"product_id"`
+			FeatureID    string               `json:"feature_id"`
+			Title        string               `json:"title"`
+			Status       string               `json:"status"`
+			Position     int                  `json:"position"`
+			Kind         string               `json:"kind"`
+			Branches     []domain.Branch      `json:"branches,omitempty"`
+			PullRequests []domain.PullRequest `json:"pull_requests,omitempty"`
+			Commits      []domain.Commit      `json:"commits,omitempty"`
+			Repositories []string             `json:"repositories,omitempty"`
+		}{integration.ID, integration.ProductID, integration.FeatureID, integration.Title, integration.Status, integration.Position, integration.Kind, integration.Branches, integration.PullRequests, integration.Commits, integration.Repositories})
+	}
+	return json.Marshal(struct {
+		domain.State
+		Integrations []any               `json:"integrations"`
+		Projection   domain.UIProjection `json:"projection"`
+	}{State: v.State, Integrations: integrations, Projection: v.Projection})
 }
 
 func acceptsGzip(header string) bool {

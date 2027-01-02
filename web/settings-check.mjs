@@ -11,6 +11,7 @@ const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
 const product={id:'p',name:'Product <one>'};
 const plugin=(admin=true,on=false,productOn=on)=>({id:'jenkins',title:'Jenkins <img src=x onerror=alert(1)>',about:'Builds <script>bad()</script>',page:'plugins/jenkins.js',installation_on:on,product_on:productOn,can_set_installation:admin,can_set_product:admin,connection_kinds:[{title:'Jenkins',action:'create_jenkins_connection',fields:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true,hint:'HTTPS <only>'}]}],jobs:admin?[{name:'jenkins_poll',last_error:'Bad <token>'}]:[],existing_connections:admin?[{name:'Saved <connection>',url:'https://example.test/?x=<bad>',last_error:'Failed <test>'}]:[]});
 const jiraPlugin=(on=true)=>({id:'jira',title:'Jira',about:'Reads issues.',page:'plugins/jira.js',installation_on:on,product_on:on,can_set_installation:true,can_set_product:true,connection_kinds:[{title:'Jira',action:'create_jira_connection',fields:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true},{name:'kind',label:'Kind',required:true},{name:'email_ref',label:'Email reference'},{name:'token_ref',label:'Token reference',required:true},{name:'ca_ref',label:'CA reference'}]}],jobs:[],existing_connections:[]});
+const gitRow=(id,on=true)=>({id,title:id,about:'Git host',installation_on:on,product_on:on,can_set_installation:true,can_set_product:true,jobs:[],existing_connections:[{name:`Saved <${id}>`,url:'https://example.test'}],connection_kinds:[{title:id,action:`create_${id}_connection`,fields:id==='github'?[{name:'name',label:'Name',required:true},{name:'app_id',label:'App ID',type:'number',required:true},{name:'installation_id',label:'Installation ID',type:'number',required:true}]:[{name:'name',label:'Name',required:true},{name:'base_url',label:'Base URL',required:true},{name:'token_ref',label:'Token reference',required:true},{name:'ca_ref',label:'CA reference'}]}]});
 function browser(mode='none',admin=true,url='http://localhost/?product=p#settings'){
  const dom=new JSDOM(html,{url,runScripts:'outside-only'}),w=dom.window;
  const calls=[],imports=[];let rows=[plugin(admin)],reply=null,delayed=null,commandDelay=null,pipelinePage={items:[],jenkins_builds:[],jenkins_jobs:[]},uiState={products:[product,{id:'q',name:'Second'}],features:[]};
@@ -49,6 +50,20 @@ for(const mode of ['none','token','builtin','oidc'])for(const admin of [true,fal
   if(!admin)assert.match(b.w.document.querySelector('#main').textContent,/Only an instance administrator/);
  }finally{b.dom.window.close();}
 }
+const git=browser();try{
+ await settle();git.setRows([gitRow('github'),gitRow('gitlab')]);await git.run('refreshPlugins()');
+ for(const id of ['github','gitlab']){const row=git.w.document.querySelector(`[data-plugin-row=${id}]`);assert.match(row.textContent,new RegExp(`Saved <${id}>`));assert.equal(row.querySelector('img'),null);}
+ let form=git.w.document.querySelector('[data-plugin-connection=github]');
+ for(const name of ['app_id','installation_id']){const input=form.querySelector(`[name=${name}]`);assert.equal(input.type,'number');assert.equal(input.min,'1');assert.equal(input.step,'1');}
+ form.querySelector('[name=name]').value='GitHub';form.querySelector('[name=app_id]').value='123';form.querySelector('[name=installation_id]').value='456';form.dispatchEvent(new git.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(JSON.parse(git.calls.filter(c=>c.path==='/api/commands').at(-1).options.body),{action:'create_github_connection',product_id:'p',data:{name:'GitHub',app_id:123,installation_id:456}});
+ const optional=gitRow('github');optional.connection_kinds[0].fields.at(-1).required=false;git.setRows([optional,gitRow('gitlab')]);await git.run('refreshPlugins()');
+ form=git.w.document.querySelector('[data-plugin-connection=github]');form.querySelector('[name=name]').value='GitHub';form.querySelector('[name=app_id]').value='123';form.dispatchEvent(new git.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(JSON.parse(git.calls.filter(c=>c.path==='/api/commands').at(-1).options.body).data,{name:'GitHub',app_id:123});
+ form=git.w.document.querySelector('[data-plugin-connection=gitlab]');form.querySelector('[name=name]').value='GitLab';form.querySelector('[name=base_url]').value='https://gitlab.example';form.querySelector('[name=token_ref]').value='file:/token';form.dispatchEvent(new git.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(JSON.parse(git.calls.filter(c=>c.path==='/api/commands').at(-1).options.body),{action:'create_gitlab_connection',product_id:'p',data:{name:'GitLab',base_url:'https://gitlab.example',token_ref:'file:/token',ca_ref:''}});
+ git.setRows([gitRow('github',false),gitRow('gitlab')]);await git.run('refreshPlugins()');assert.equal(git.w.document.querySelector('[data-plugin-connection=github]'),null);
+}finally{git.dom.window.close();}
 const b=browser();try{
  await settle();
  b.setRows([plugin(true,true,true)]);

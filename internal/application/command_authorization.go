@@ -79,7 +79,7 @@ func authorizeHistoryLinkScope(ctx context.Context, st *domain.State, command do
 		linker := newHistoryLinker(st)
 		for i := range st.MergeRequestObservations {
 			row := &st.MergeRequestObservations[i]
-			if row.RegisteredRepositoryID == registeredID && mergeRequest == row.IID {
+			if row.ProductID == "" && row.IntegrationID == "" && row.RegisteredRepositoryID == registeredID && mergeRequest == row.IID {
 				linkProduct = linker.mergeRequest(row).ProductID
 			}
 		}

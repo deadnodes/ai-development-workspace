@@ -103,7 +103,8 @@ async function request(path, body, options={}) {
 }
 function notice(message,error=false){$('#notice').textContent=message;$('#notice').className=error?'error':'';}
 let statusMetadata={catalog:{},transitions:{}};
-let refreshInFlight=0;
+let refreshInFlight=0,liveEpoch=0,liveETag='';
+function invalidateLive(){liveEpoch++;liveETag='';}
 let refreshAllInFlight=false;
 function uiStateURL(){const q=new URLSearchParams();if(productID)q.set("product_id",productID);const f=featureID();if(f&&!["configuration","delivery","operations","main","pipelines","questions","settings"].includes(f))q.set("feature_id",f);return "/api/ui-state?"+q.toString();}
 async function refresh(){
@@ -111,8 +112,8 @@ async function refresh(){
  if(typeof invalidateOwnerWorkGraphs==='function')invalidateOwnerWorkGraphs();
  if(typeof invalidateOwnerWorkQuestions==='function')invalidateOwnerWorkQuestions();
  if(authExpired){await loadIdentity();if(authExpired)return;}
- if(typeof invalidateLive==='function')invalidateLive();
- const ticket=typeof liveEpoch==='number'?liveEpoch:null;let loaded=false;refreshInFlight++;
+ invalidateLive();
+ const ticket=liveEpoch;let loaded=false;refreshInFlight++;
  try{
   let requestedPluginScope='';
   const waitForPlugins=scope=>{
@@ -120,28 +121,28 @@ async function refresh(){
    requestedPluginScope=scope;
    const read=refreshPlugins(false),readTicket=pluginRead;
    let timedOut=false,timer;
-   read.then(applied=>{if(timedOut&&applied&&loaded&&!authExpired&&scope===productID&&readTicket===pluginRead&&(ticket===null||ticket===liveEpoch))render(true);});
+   read.then(applied=>{if(timedOut&&applied&&loaded&&!authExpired&&scope===productID&&readTicket===pluginRead&&ticket===liveEpoch)render(true);});
    return Promise.race([read,new Promise(resolve=>{timer=setTimeout(()=>{timedOut=true;resolve(false);},700);})]).finally(()=>clearTimeout(timer));
   };
   const url=uiStateURL(),defaultURL='/api/ui-state?';
   const loadState=request(url).catch(async error=>{
    if(error.status!==404||url===defaultURL)throw error;
-   if(ticket!==null&&ticket!==liveEpoch)return null;
+   if(ticket!==liveEpoch)return null;
    const scope=new URLSearchParams(url.slice(defaultURL.length));
    if(scope.has('product_id')&&scope.has('feature_id')){
     scope.delete('product_id');
     try{return await request(defaultURL+scope.toString());}
     catch(retryError){if(retryError.status!==404)throw retryError;}
-    if(ticket!==null&&ticket!==liveEpoch)return null;
+    if(ticket!==liveEpoch)return null;
    }
    productID='';persistProductRoute(false,'');
    return request(defaultURL);
   });
   const [next,metadata]=await Promise.all([loadState,request('/api/statuses'),waitForPlugins(productID)]);
-  if(ticket!==null&&ticket!==liveEpoch)return;
+  if(ticket!==liveEpoch)return;
   state=next;statusMetadata=metadata;if(next.projection?.product_id)productID=next.projection.product_id;
   if(!list(state.products).some(p=>p.id===productID))productID=state.products?.[0]?.id||'';
-  const f=selectedFeature();if(f)productID=f.product_id;if(typeof refreshPlugins==='function'&&pluginCatalogProduct!==productID)await waitForPlugins(productID);render(typeof patchLiveHTML==='function');loaded=true;
+  const f=selectedFeature();if(f)productID=f.product_id;if(typeof refreshPlugins==='function'&&pluginCatalogProduct!==productID)await waitForPlugins(productID);render(true);loaded=true;
  }catch(e){if(authExpired)return;notice(e.message,true);if(!list(state.products).length){$('#main').innerHTML='<div class="empty"><h2>Workspace unavailable</h2><p>Check the server connection and your access settings.</p><button id="retry">Try again</button></div>';$('#retry').onclick=refresh;}}
  finally{refreshInFlight--;if(loaded&&!authExpired&&typeof syncOwnerWork==='function')syncOwnerWork(featureID(),selectedFeature());}
 }
@@ -299,7 +300,7 @@ function inputField(f,value){const id=`input-${f.name}`,req=f.required?'required
  else input=`<input id="${id}" name="${f.name}" type="${f.type}" value="${esc(value??(f.type==='number'?0:''))}" ${req}>`;
  return `<div class="field"><label for="${id}">${esc(f.label)}${f.required?' *':''}</label>${input}</div>`;
 }
-function openForm(action,attrs={}){const baseForm=forms[action];if(!baseForm||!commandOn(action))return;const form=attrs.jira?{label:'Edit Jira keys',help:'One key per line, for example PROJ-123. Only links work to Jira issues; status and readiness do not change.',fields:[field('jira_keys','Jira keys','lines')]}:baseForm;const visibleFields=form.fields.filter(f=>pluginOn('delivery')||f.name!=='deployment').filter(f=>pluginOn('builds')||f.name!=='artifacts').map(f=>!pluginOn('delivery')&&action==='record_finding'&&f.name==='blocks_release'?{...f,label:'Blocks readiness'}:f);$('#save').hidden=false;$('#save').type='submit';$('#save').onclick=null;const integration=inFeature('integrations').find(i=>i.id===attrs.integration);const values=action==='update_feature'?selectedFeature():['update_integration','record_progress','transition_integration'].includes(action)?integration:action==='update_environment'?productItems('environments').find(x=>x.id===attrs.id):(typeof libraryFormValues==='function'?libraryFormValues(action,attrs):null)||(typeof flowFormValues==='function'?flowFormValues(action,attrs):null)||(typeof externalFormValues==='function'?externalFormValues(action,attrs):{});if(action==='move_feature'&&!values.attach_repositories)values.attach_repositories=false;currentForm={action,attrs,fields:visibleFields};$('#dialog-title').textContent=form.label;const offHelp={complete_integration:'Readiness requires completed dependencies, no open blockers or applicable findings, and passing blocking checks.',record_check_result:'Record the actual tested commit. Each execution is preserved; reruns never overwrite earlier evidence.',update_environment:'Changes affect the current target.',delete_product:'Permanently removes this product and its development records.',transition_integration:'Choose an allowed transition. Readiness requirements still apply.',import_repository:'Use an exact owner/repository name from the accessible repository list. APPLICATION contains application code, LIBRARY reusable packages, and MIXED both.',create_external_system:'Shared instance context for a system owned outside this product. This does not create managed code or environments.',refresh_integration_git:'Refresh linked pull requests and explicitly configured branches. Historical PRs can be refreshed even when their source branches were deleted.'};$('#form-help').textContent=!pluginOn('delivery')&&offHelp[action]||form.help||'Changes are shared with humans and agents and recorded in the audit history.';$('#fields').innerHTML=visibleFields.map(f=>inputField(f,f.name==='integration_id'?attrs.integration:values?.[f.name])).join('');if(['plan_composition','prepare_release_candidate'].includes(action)){const rows=document.createElement('div');rows.id='composition-rows';$('#fields').append(rows);const add=document.createElement('button');add.type='button';add.textContent='+ Add application row';add.onclick=()=>addCompositionRow();$('#fields').append(add);addCompositionRow();}$('#dialog').classList.toggle('composition-dialog',['plan_composition','prepare_release_candidate'].includes(action));if(typeof setupFlowForm==='function')setupFlowForm(action,attrs);if(typeof setupExternalForm==='function')setupExternalForm(action,attrs);if(typeof setupLibraryForm==='function')setupLibraryForm(action,attrs);$('#form-error').textContent='';$('#save').textContent=form.label;$('#save').classList.toggle('danger-outline',action==='delete_product');if(action==='delete_product'){$('#form-help').textContent='Permanently deletes this product and its development records. '+(pluginOn('delivery')?'External repositories and deployments are unchanged.':'External repositories are unchanged.')+' To confirm, enter: '+list(state.products).find(p=>p.id===productID)?.name;}$('#dialog').showModal();}
+function openForm(action,attrs={}){const baseForm=forms[action];if(!baseForm||!commandOn(action)||attrs.integration&&selectedFeature()&&featureLoading(selectedFeature()))return;const form=attrs.jira?{label:'Edit Jira keys',help:'One key per line, for example PROJ-123. Only links work to Jira issues; status and readiness do not change.',fields:[field('jira_keys','Jira keys','lines')]}:baseForm;const visibleFields=form.fields.filter(f=>pluginOn('delivery')||f.name!=='deployment').filter(f=>pluginOn('builds')||f.name!=='artifacts').map(f=>!pluginOn('delivery')&&action==='record_finding'&&f.name==='blocks_release'?{...f,label:'Blocks readiness'}:f);$('#save').hidden=false;$('#save').type='submit';$('#save').onclick=null;const integration=inFeature('integrations').find(i=>i.id===attrs.integration);const values=action==='update_feature'?selectedFeature():['update_integration','record_progress','transition_integration'].includes(action)?integration:action==='update_environment'?productItems('environments').find(x=>x.id===attrs.id):(typeof libraryFormValues==='function'?libraryFormValues(action,attrs):null)||(typeof flowFormValues==='function'?flowFormValues(action,attrs):null)||(typeof externalFormValues==='function'?externalFormValues(action,attrs):{});if(action==='move_feature'&&!values.attach_repositories)values.attach_repositories=false;currentForm={action,attrs,fields:visibleFields};$('#dialog-title').textContent=form.label;const offHelp={complete_integration:'Readiness requires completed dependencies, no open blockers or applicable findings, and passing blocking checks.',record_check_result:'Record the actual tested commit. Each execution is preserved; reruns never overwrite earlier evidence.',update_environment:'Changes affect the current target.',delete_product:'Permanently removes this product and its development records.',transition_integration:'Choose an allowed transition. Readiness requirements still apply.',import_repository:'Use an exact owner/repository name from the accessible repository list. APPLICATION contains application code, LIBRARY reusable packages, and MIXED both.',create_external_system:'Shared instance context for a system owned outside this product. This does not create managed code or environments.',refresh_integration_git:'Refresh linked pull requests and explicitly configured branches. Historical PRs can be refreshed even when their source branches were deleted.'};$('#form-help').textContent=!pluginOn('delivery')&&offHelp[action]||form.help||'Changes are shared with humans and agents and recorded in the audit history.';$('#fields').innerHTML=visibleFields.map(f=>inputField(f,f.name==='integration_id'?attrs.integration:values?.[f.name])).join('');if(['plan_composition','prepare_release_candidate'].includes(action)){const rows=document.createElement('div');rows.id='composition-rows';$('#fields').append(rows);const add=document.createElement('button');add.type='button';add.textContent='+ Add application row';add.onclick=()=>addCompositionRow();$('#fields').append(add);addCompositionRow();}$('#dialog').classList.toggle('composition-dialog',['plan_composition','prepare_release_candidate'].includes(action));if(typeof setupFlowForm==='function')setupFlowForm(action,attrs);if(typeof setupExternalForm==='function')setupExternalForm(action,attrs);if(typeof setupLibraryForm==='function')setupLibraryForm(action,attrs);$('#form-error').textContent='';$('#save').textContent=form.label;$('#save').classList.toggle('danger-outline',action==='delete_product');if(action==='delete_product'){$('#form-help').textContent='Permanently deletes this product and its development records. '+(pluginOn('delivery')?'External repositories and deployments are unchanged.':'External repositories are unchanged.')+' To confirm, enter: '+list(state.products).find(p=>p.id===productID)?.name;}$('#dialog').showModal();}
 function closeDialog(){$('#dialog').close();$('#save').hidden=false;$('#save').classList.toggle('danger-outline',false);$('#save').type='submit';$('#save').onclick=null;currentForm=null;}
 $('#close-dialog').onclick=closeDialog;$('#cancel').onclick=closeDialog;
 $('#dialog').addEventListener('close',()=>{currentForm=null;$('#save').hidden=false;$('#save').type='submit';$('#save').onclick=null;});

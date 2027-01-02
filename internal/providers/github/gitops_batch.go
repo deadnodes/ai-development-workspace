@@ -236,7 +236,7 @@ func (p *Provider) ProposeGitOpsBatchGuarded(ctx context.Context, c delivery.Con
 		if !r.batchExpires.After(p.now().Add(time.Minute)) {
 			return errors.New("batch session expired; outcome unresolved")
 		}
-		raw, h, _, e := p.do(ctx, http.MethodPost, r.base+path, r.token, input)
+		raw, h, _, e := p.do(r.ctx, http.MethodPost, r.base+path, r.token, input)
 		if e != nil {
 			return e
 		}

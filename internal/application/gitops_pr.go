@@ -11,9 +11,9 @@ func gitOpsPRApply(op domain.ExternalOperation) delivery.GitOpsApply {
 	return delivery.GitOpsApply{Request: op.Snapshot.GitOpsRequest, ExpectedHeadSHA: op.GitOpsBase.HeadSHA, ExpectedBlobSHA: op.GitOpsBase.BlobSHA, Digest: op.Artifact.Digest, OperationID: op.ID, Message: "release-control: " + op.ID}
 }
 func (s *Service) proposeGitOpsPR(callCtx, ctx context.Context, op domain.ExternalOperation, token string) error {
-	p, ok := s.provider.(delivery.GitOpsPRProvider)
-	if !ok {
-		return s.finish(ctx, op, token, "BLOCKED", "provider does not support GitOps pull requests", nil)
+	p, err := gitHostPart[delivery.GitOpsPRProvider](s, op.Snapshot.GitOpsConnection, "create GitOps pull requests")
+	if err != nil {
+		return s.finish(ctx, op, token, "BLOCKED", err.Error(), nil)
 	}
 	pr, e := p.ProposeGitOps(callCtx, op.Snapshot.GitOpsConnection, gitOpsPRApply(op))
 	if e != nil {
@@ -33,8 +33,7 @@ func (s *Service) waitGitOpsPR(callCtx, ctx context.Context, op domain.ExternalO
 	if devActivationParent(&state, op) != nil {
 		return s.waitDevActivationGroup(callCtx, ctx, op, token)
 	}
-	p, ok := s.provider.(delivery.GitOpsPRProvider)
-	if !ok || op.GitOpsPR == nil || op.GitOpsBase == nil || op.Artifact == nil {
+	if op.GitOpsPR == nil || op.GitOpsBase == nil || op.Artifact == nil {
 		return s.finish(ctx, op, token, "FAILED", "missing GitOps PR evidence/provider", nil)
 	}
 	st, e := s.State(ctx)
@@ -44,6 +43,10 @@ func (s *Service) waitGitOpsPR(callCtx, ctx context.Context, op domain.ExternalO
 	target := environmentBinding(&st, op.EnvironmentID, op.ApplicationID)
 	if target == nil || !reflect.DeepEqual(*target, op.Snapshot.Target) || !target.AllowDeploy {
 		return s.finish(ctx, op, token, "BLOCKED", "GitOps policy changed while PR awaiting merge", nil)
+	}
+	p, e := gitHostPart[delivery.GitOpsPRProvider](s, op.Snapshot.GitOpsConnection, "create GitOps pull requests")
+	if e != nil {
+		return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
 	}
 	pr, e := p.ObserveGitOpsPR(callCtx, op.Snapshot.GitOpsConnection, gitOpsPRApply(op), *op.GitOpsPR)
 	if e != nil {
@@ -58,7 +61,11 @@ func (s *Service) waitGitOpsPR(callCtx, ctx context.Context, op domain.ExternalO
 	}
 	req := op.Snapshot.GitOpsRequest
 	req.ExpectedHeadSHA = ""
-	current, e := s.provider.ReadGitOps(callCtx, op.Snapshot.GitOpsConnection, req)
+	gitops, e := gitHostPart[delivery.GitOpsWriter](s, op.Snapshot.GitOpsConnection, "write GitOps")
+	if e != nil {
+		return s.finish(ctx, op, token, "BLOCKED", e.Error(), nil)
+	}
+	current, e := gitops.ReadGitOps(callCtx, op.Snapshot.GitOpsConnection, req)
 	if e != nil {
 		return s.retry(ctx, op, token, e.Error())
 	}

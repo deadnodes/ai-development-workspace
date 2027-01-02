@@ -22,7 +22,7 @@ func buildActionFixture(t *testing.T, kind, result string, components int, baseO
 	t.Cleanup(func() { f.store.Close() })
 	headB := strings.Repeat("e", 40)
 	provider := &fakeFlow{main: shaBase, branches: map[string]string{"feature/work": shaHead, "feature/b": headB}, parents: map[string][]string{shaHead: {shaBase}, headB: {shaBase}}, deployments: map[string]string{}, applyCounts: map[string]int{}}
-	f.s.provider = provider
+	setGitHubProvider(f.s, provider)
 	exec(t, f.s, domain.Command{Action: "create_feature", ID: "build-action-fb", ProductID: "p", Data: map[string]any{"title": "B", "goal": "Preserve B"}})
 	exec(t, f.s, domain.Command{Action: "create_integration", ID: "build-action-ib", FeatureID: "build-action-fb", Data: map[string]any{"title": "B", "objective": "Keep B"}})
 	exec(t, f.s, domain.Command{Action: "record_integration_revision", ID: "build-action-rb", IntegrationID: "build-action-ib", Data: map[string]any{"repository_id": "source", "branch": "feature/b", "base_commit": shaBase, "head_commit": headB, "commits": []string{headB}}})

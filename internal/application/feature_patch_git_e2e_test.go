@@ -248,7 +248,7 @@ func TestFeaturePatchRealGitPreservesOtherFeatureAndPinnedBase(t *testing.T) {
 	t.Setenv("RCP_GITHUB_API_URL", server.URL)
 	s, store, fake := flowFixture(t)
 	provider := &featurePatchGitProvider{fakeFlow: fake, github: githubprovider.NewWithClient(server.Client()), conn: delivery.Connection{AppID: 1, InstallationID: 2, Owner: "owner", APIURL: server.URL, PrivateKeyRef: "env:RCP_FEATURE_PATCH_FIXTURE_KEY"}}
-	s.provider = provider
+	setGitHubProvider(s, provider)
 	fake.main = m2
 	exec(t, s, domain.Command{Action: "configure_environment", ProductID: "p", Data: map[string]any{"environment_id": "dev", "application_id": "component", "purpose": "DEV", "connection_id": "conn", "repository_id": "gitops", "ref": "main", "path": "app.yaml", "image_field": "spec.values.image.repository", "digest_field": "spec.values.image.tag", "allow_deploy": true, "gitops_mode": "PR"}})
 	exec(t, s, domain.Command{Action: "create_feature", ID: "fb", ProductID: "p", Data: map[string]any{"title": "B", "goal": "Preserve B"}})
