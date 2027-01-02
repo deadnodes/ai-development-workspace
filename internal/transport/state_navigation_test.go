@@ -168,7 +168,8 @@ func TestBoundedStateNavigationMCP(t *testing.T) {
 			if err := json.Unmarshal(body, &summary); err != nil || response.StatusCode != http.StatusOK {
 				t.Fatalf("state summary: %d %v", response.StatusCode, err)
 			}
-			if len(summary.Features) != 121 || summary.Truncated || len(body) > 64<<10 || strings.Contains(string(body), "PRIVATE_") {
+			// Full-length titles, widened by JSON escapes, still fit in 1 KiB each.
+			if len(summary.Features) != 121 || summary.Truncated || len(body) > 121<<10 || strings.Contains(string(body), "PRIVATE_") {
 				t.Fatalf("state summary: %d features, %d bytes, truncated=%v", len(summary.Features), len(body), summary.Truncated)
 			}
 			last := summary.Features[120]
