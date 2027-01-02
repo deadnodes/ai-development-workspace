@@ -12,10 +12,12 @@ import (
 const uiCollectionLimit = 1000
 const uiHistoryLimit = 100
 
-var uiOmitted = []string{"plugin_choices", "runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "execution_events", "git_observations", "merge_request_observations", "commit_status_observations", "repository_history_syncs", "base_commits", "history_links", "jenkins_build_observations", "argocd_sync_events", "runtime_snapshots"}
+const uiCompactIntegrationSQL = `jsonb_build_object('id',id,'product_id',product_id,'feature_id',feature_id,'title',document->'title','status',document->'status','position',document->'position','kind',coalesce(document->>'kind','')) || CASE WHEN jsonb_array_length(coalesce(nullif(document->'branches','null'::jsonb),'[]'::jsonb))>0 THEN jsonb_build_object('branches',jsonb_build_array(document->'branches'->0)) WHEN jsonb_array_length(coalesce(nullif(document->'pull_requests','null'::jsonb),'[]'::jsonb))>0 THEN jsonb_build_object('pull_requests',jsonb_build_array(document->'pull_requests'->0)) WHEN jsonb_array_length(coalesce(nullif(document->'commits','null'::jsonb),'[]'::jsonb))>0 THEN jsonb_build_object('commits',jsonb_build_array(document->'commits'->0)) WHEN jsonb_array_length(coalesce(nullif(document->'repositories','null'::jsonb),'[]'::jsonb))>0 THEN jsonb_build_object('repositories',jsonb_build_array(document->'repositories'->0)) ELSE '{}'::jsonb END`
+
+var uiOmitted = []string{"plugin_choices", "runtime_observations", "project_knowledge", "local_checkouts", "workspace_documents", "worker_jobs", "worker_attempts", "operation_steps", "memories", "events", "execution_events", "git_observations", "merge_request_observations", "commit_status_observations", "repository_history_syncs", "base_commits", "history_links", "jenkins_build_observations", "argocd_sync_events", "runtime_snapshots", "builds", "deployments", "build_receipts", "feature_dependencies", "user_orchestrators", "product_agent_skills", "integration_executions", "execution_groups", "artifact_signatures", "deployment_receipts", "registry_inventories", "artifact_pins", "native_quarantines", "review_syncs", "delivery_build_runs", "jenkins_jobs"}
 
 func uiProjection(q domain.UIStateRequest) domain.UIProjection {
-	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; selected feature memories show at most 100 per kind and events show at most 100. Background refresh history and raw runtime/audit payloads are omitted. Full history remains in operator snapshots/backups and scoped context queries."}
+	return domain.UIProjection{Kind: "bounded_browser", ProductID: q.ProductID, FeatureID: q.FeatureID, CollectionLimit: uiCollectionLimit, HistoryLimit: uiHistoryLimit, Truncated: []string{}, Guidance: "Browser view only. Collections show at most 1000 recent records; the open Feature and its Integrations are loaded separately. Selected feature memories show at most 100 per kind and events show at most 100. Only selected background refresh results are included. Full history remains in operator snapshots/backups and scoped context queries."}
 }
 func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domain.UIState, error) {
 	out := domain.UIState{State: domain.EmptyState()}
@@ -58,10 +60,10 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 	out.Projection = uiProjection(q)
 	// Filtering and limits are applied in SQL before documents cross the connection.
 	rows, err := tx.Query(ctx, `WITH selected AS (
- SELECT kind,CASE WHEN kind='features' THEN jsonb_build_object('id',id,'product_id',product_id,'title',left(coalesce(document->>'title',''),512),'status',document->>'status','owner',left(coalesce(document->>'owner',''),512),'jira_keys',document->'jira_keys','filled_from',document->'filled_from','reviewed_at',document->'reviewed_at','created_at',document->'created_at','updated_at',document->'updated_at') WHEN kind='products' AND id<>$1 THEN jsonb_build_object('id',id,'name',left(coalesce(document->>'name',''),512),'created_at',document->'created_at','updated_at',document->'updated_at') ELSE document END AS document,position,id,row_number() OVER(PARTITION BY kind ORDER BY (kind='products' AND id=$1) DESC,position DESC,id) AS n FROM records
+ SELECT kind,CASE WHEN kind='features' THEN jsonb_build_object('id',id,'product_id',product_id,'title',left(coalesce(document->>'title',''),512),'status',document->>'status','owner',left(coalesce(document->>'owner',''),512),'jira_keys',document->'jira_keys','filled_from',document->'filled_from','reviewed_at',document->'reviewed_at','created_at',document->'created_at','updated_at',document->'updated_at') WHEN kind='integrations' AND feature_id<>$7 THEN `+uiCompactIntegrationSQL+` WHEN kind='products' AND id<>$1 THEN jsonb_build_object('id',id,'name',left(coalesce(document->>'name',''),512),'created_at',document->'created_at','updated_at',document->'updated_at') ELSE document END AS document,position,id,row_number() OVER(PARTITION BY kind ORDER BY (kind='products' AND id=$1) DESC,position DESC,id) AS n FROM records
  WHERE (CASE WHEN kind='products' THEN id ELSE coalesce(product_id,'') END) <> ALL($6::text[]) AND ((kind IN ('products','features') AND (NOT $2::boolean OR (CASE WHEN kind='products' THEN id ELSE product_id END)=ANY($3::text[])))
  OR (kind<>ALL($4::text[]) AND kind NOT IN ('products','features','operations') AND (product_id=$1 OR coalesce(product_id,'')='')))
-	) SELECT kind,document,n FROM selected WHERE n<=CASE WHEN kind='prod_promotions' THEN 101 ELSE $5 END ORDER BY kind,position,id`, q.ProductID, q.RestrictProducts, q.AllowedProductIDs, uiOmitted, uiCollectionLimit+1, hidden)
+	) SELECT kind,document,n FROM selected WHERE n<=CASE WHEN kind='prod_promotions' THEN 101 ELSE $5 END ORDER BY kind,position,id`, q.ProductID, q.RestrictProducts, q.AllowedProductIDs, uiOmitted, uiCollectionLimit+1, hidden, q.FeatureID)
 	if err != nil {
 		return out, err
 	}
@@ -75,16 +77,15 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 			rows.Close()
 			return out, err
 		}
+		if kind == "features" && uiDocumentID(doc) == q.FeatureID || kind == "integrations" && q.FeatureID != "" && uiDocumentFeatureID(doc) == q.FeatureID {
+			continue // The full open records are loaded outside the compact window.
+		}
 		limit := uiCollectionLimit
 		if kind == "prod_promotions" {
 			limit = 100
 		}
 		if n > limit {
-			out.Projection.Truncated = append(out.Projection.Truncated, kind)
-			continue
-		}
-		if kind == "features" && uiDocumentID(doc) == q.FeatureID {
-			// The full selected Feature is loaded below, outside the compact window.
+			markUITruncated(&out.Projection, kind)
 			continue
 		}
 		budget.add(kind, json.RawMessage(doc))
@@ -145,8 +146,8 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 		return out, err
 	}
 	rows.Close()
-	// Only recent refresh statuses per integration/environment, rather than every historical scan.
-	rows, err = tx.Query(ctx, `SELECT id FROM (SELECT DISTINCT ON (document->>'kind',coalesce(document->>'integration_id',''),coalesce(document->>'environment_id','')) id,position FROM records WHERE kind='operations' AND product_id=$1 AND document->>'kind' IN ('REFRESH_GIT','REFRESH_RUNTIME') ORDER BY document->>'kind',coalesce(document->>'integration_id',''),coalesce(document->>'environment_id',''),position DESC) latest ORDER BY position DESC LIMIT 100`, q.ProductID)
+	// Separate limits keep Git integrations and runtime environments from evicting one another.
+	rows, err = tx.Query(ctx, `SELECT id FROM (SELECT DISTINCT ON (coalesce(document->>'environment_id','')) id,position FROM records WHERE kind='operations' AND product_id=$1 AND document->>'kind'='REFRESH_RUNTIME' ORDER BY coalesce(document->>'environment_id',''),position DESC,id DESC) latest ORDER BY position DESC LIMIT 100`, q.ProductID)
 	if err != nil {
 		return out, err
 	}
@@ -161,6 +162,24 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 		return out, err
 	}
 	rows.Close()
+	if q.FeatureID != "" {
+		rows, err = tx.Query(ctx, `SELECT id FROM (SELECT (SELECT o.id FROM records o WHERE o.kind='operations' AND o.product_id=$1 AND o.document->>'kind' IN ('REFRESH_GIT','REFRESH_RUNTIME') AND o.document->>'kind'='REFRESH_GIT' AND coalesce(o.document->>'integration_id','')=coalesce(i.id,'') AND coalesce(o.document->>'environment_id','')='' AND o.document->>'status'='SUCCEEDED' ORDER BY o.position DESC,o.id DESC LIMIT 1) AS id FROM records i WHERE i.kind='integrations' AND i.product_id=$1 AND i.feature_id=$2 ORDER BY i.position DESC,i.id DESC LIMIT 100) latest WHERE id IS NOT NULL`, q.ProductID, q.FeatureID)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				rows.Close()
+				return out, err
+			}
+			ids = append(ids, id)
+		}
+		if err = rows.Err(); err != nil {
+			return out, err
+		}
+		rows.Close()
+	}
 	// Consumers expect append order after the newest windows have been chosen.
 	rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='operations' AND product_id=$2 AND id=ANY($1::text[]) ORDER BY position,id`, ids, q.ProductID)
 	if err != nil {
@@ -276,6 +295,24 @@ func (s *Store) ReadUIState(ctx context.Context, q domain.UIStateRequest) (domai
 		if err != nil {
 			return out, err
 		}
+	}
+	if q.FeatureID != "" {
+		rows, err = tx.Query(ctx, `SELECT document FROM records WHERE kind='integrations' AND product_id=$1 AND feature_id=$2 ORDER BY position,id`, q.ProductID, q.FeatureID)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var d []byte
+			if err = rows.Scan(&d); err != nil {
+				rows.Close()
+				return out, err
+			}
+			budget.add("integrations", json.RawMessage(d))
+		}
+		if err = rows.Err(); err != nil {
+			return out, err
+		}
+		rows.Close()
 	}
 	// Argo history is displayed newest first; trim its oldest end first.
 	slices.Reverse(groups["argocd_sync_events"])

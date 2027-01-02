@@ -13,6 +13,7 @@ import (
 	"releasecontrol/internal/persistence"
 	"releasecontrol/internal/transport"
 	"testing"
+	"time"
 )
 
 func TestBrowserSnapshotUsesBoundedProjectionAndAuth(t *testing.T) {
@@ -126,5 +127,141 @@ func TestBrowserSnapshotIsCompressedAndCarriesTheOpenFeature(t *testing.T) {
 	// The page relies on this: without feature_id the record is short.
 	if f, _ := get("/api/ui-state?product_id=p", "gzip"); f.Goal != "" || len(f.JiraIssues) != 0 {
 		t.Fatalf("the Feature list is no longer short: %+v", f)
+	}
+}
+
+func TestBrowserSnapshotETagIgnoresUnfinishedAndForeignRefreshes(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			var store application.Store
+			if backend == "sqlite" {
+				s, err := persistence.OpenSQLite(ctx, filepath.Join(t.TempDir(), "etag.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				store = s
+			} else {
+				s, err := persistence.Open(ctx, isolatedDatabase(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				store = s
+			}
+			if err := store.Update(ctx, func(st *domain.State) error {
+				st.Products = []domain.Product{{Meta: domain.Meta{ID: "p"}, Name: "P"}}
+				st.Features = []domain.Feature{{Meta: domain.Meta{ID: "f", ProductID: "p"}, Title: "Open", Status: "active"}, {Meta: domain.Meta{ID: "g", ProductID: "p"}, Title: "Other", Status: "active"}}
+				st.Integrations = []domain.Integration{{Meta: domain.Meta{ID: "i", ProductID: "p", FeatureID: "f"}, Title: "I", Objective: "Full objective", Status: "working"}, {Meta: domain.Meta{ID: "j", ProductID: "p", FeatureID: "g"}, Title: "J", Objective: "Hidden objective", Status: "working", Commits: []domain.Commit{{RepositoryID: "repo", SHA: "one"}, {RepositoryID: "repo", SHA: "two"}}}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			handler := transport.New(application.New(store), transport.Options{AllowedHosts: []string{"example.com"}})
+			read := func(tag string) (int, string) {
+				t.Helper()
+				r := httptest.NewRequest("GET", "/api/ui-state?product_id=p&feature_id=f", nil)
+				r.Header.Set("If-None-Match", tag)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != 200 && w.Code != 304 {
+					t.Fatalf("HTTP %d: %s", w.Code, w.Body.String())
+				}
+				return w.Code, w.Header().Get("ETag")
+			}
+			_, tag := read("")
+			raw := httptest.NewRecorder()
+			handler.ServeHTTP(raw, httptest.NewRequest("GET", "/api/ui-state?product_id=p&feature_id=f", nil))
+			var payload struct {
+				Integrations []map[string]json.RawMessage `json:"integrations"`
+			}
+			if err := json.Unmarshal(raw.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			for _, integration := range payload.Integrations {
+				var id string
+				_ = json.Unmarshal(integration["id"], &id)
+				if id == "i" && integration["objective"] == nil {
+					t.Fatal("open Integration was shortened")
+				}
+				if id == "j" {
+					var commits []json.RawMessage
+					if err := json.Unmarshal(integration["commits"], &commits); err != nil || len(commits) != 1 || len(integration) != 8 || integration["objective"] != nil {
+						t.Fatalf("short HTTP Integration shape: %v, %v", integration, err)
+					}
+				}
+			}
+			mutate := func(id, integration, status string) {
+				t.Helper()
+				if err := store.Update(ctx, func(st *domain.State) error {
+					st.Operations = append(st.Operations, domain.ExternalOperation{Meta: domain.Meta{ID: id, ProductID: "p", FeatureID: "g"}, Kind: "REFRESH_GIT", IntegrationID: integration, Status: status})
+					st.OperationSteps = append(st.OperationSteps, domain.OperationStep{Meta: domain.Meta{ID: "step-" + id, ProductID: "p"}, OperationID: id, Status: status})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if code, _ := read(tag); code != 304 {
+					t.Fatalf("%s %s changed ETag", integration, status)
+				}
+			}
+			advance := func(id, status string) {
+				t.Helper()
+				if err := store.Update(ctx, func(st *domain.State) error {
+					for n := range st.Operations {
+						if st.Operations[n].ID == id {
+							st.Operations[n].Status = status
+							st.Operations[n].Attempts++
+							st.Operations[n].LeaseUntil = time.Now().UTC()
+						}
+					}
+					for n := range st.OperationSteps {
+						if st.OperationSteps[n].OperationID == id {
+							st.OperationSteps[n].Status = status
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if code, _ := read(tag); code != 304 {
+					t.Fatalf("%s %s changed ETag", id, status)
+				}
+			}
+			mutate("foreign", "j", "PENDING")
+			advance("foreign", "RUNNING")
+			advance("foreign", "SUCCEEDED")
+			mutate("open", "i", "PENDING")
+			advance("open", "RUNNING")
+			advance("open", "FAILED")
+			if err := store.Update(ctx, func(st *domain.State) error {
+				st.IntegrationExecutions = []domain.IntegrationExecution{{ID: "execution", ProductID: "p", IntegrationID: "i", DesiredState: "ready", State: "running", Fence: 1}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := read(tag); code != 304 {
+				t.Fatal("execution heartbeat changed ETag")
+			}
+			if err := store.Update(ctx, func(st *domain.State) error {
+				heartbeat := time.Now().UTC()
+				st.IntegrationExecutions[0].LastHeartbeat = &heartbeat
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := read(tag); code != 304 {
+				t.Fatal("later execution heartbeat changed ETag")
+			}
+			if err := store.Update(ctx, func(st *domain.State) error {
+				st.Operations = append(st.Operations, domain.ExternalOperation{Meta: domain.Meta{ID: "open-success", ProductID: "p", FeatureID: "g"}, Kind: "REFRESH_GIT", IntegrationID: "i", Status: "SUCCEEDED"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if code, next := read(tag); code != 200 || next == tag {
+				t.Fatal("successful open Feature refresh did not change ETag")
+			}
+		})
 	}
 }
