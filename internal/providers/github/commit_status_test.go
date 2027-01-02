@@ -359,3 +359,19 @@ func TestCommitStatusLimitKeepsUnfinishedChecks(t *testing.T) {
 		t.Fatalf("state=%s items=%d first=%+v err=%v", got.State, len(got.Statuses), got.Statuses[0], err)
 	}
 }
+
+func TestIncompleteCommitStatusKeepsOnlyFailure(t *testing.T) {
+	for conclusion, want := range map[string]string{"success": "unknown", "cancelled": "unknown", "failure": "failed"} {
+		p, c := statusFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/check-runs") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": conclusion}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "statuses": []any{}})
+		})
+		got, err := p.CommitStatus(context.Background(), c, "owner/repo", strings.Repeat("a", 40))
+		if err != nil || got.State != want {
+			t.Fatalf("%s: state=%s want=%s err=%v", conclusion, got.State, want, err)
+		}
+	}
+}

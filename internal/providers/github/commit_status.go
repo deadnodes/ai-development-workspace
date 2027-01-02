@@ -158,7 +158,8 @@ func (p *Provider) CommitStatus(ctx context.Context, c delivery.Connection, repo
 		}
 	}
 	out.State = delivery.AggregateStatus(states)
-	if incomplete && (out.State == "passed" || out.State == "skipped") {
+	// A check that was not read can still outrank these states, but never a failure.
+	if incomplete && (out.State == "passed" || out.State == "skipped" || out.State == "canceled") {
 		out.State = "unknown"
 	}
 	return out, nil
