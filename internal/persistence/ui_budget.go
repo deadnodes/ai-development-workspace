@@ -47,6 +47,14 @@ func uiDocumentID(doc json.RawMessage) string {
 	return v.ID
 }
 
+func uiDocumentFeatureID(doc json.RawMessage) string {
+	var v struct {
+		FeatureID string `json:"feature_id"`
+	}
+	_ = json.Unmarshal(doc, &v)
+	return v.FeatureID
+}
+
 func (b *uiGroupBudget) trim() {
 	for b.total+b.reserved > uiByteLimit {
 		kind, heaviest := "", -1
